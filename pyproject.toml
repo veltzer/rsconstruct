@@ -1,0 +1,45 @@
+# For `uv sync`: the Python tools this repo's test suite runs. The crate
+# itself is built by cargo and has no Python dependency, but the tests under
+# tests/processor/ run every Python-based processor against the real tool,
+# and a missing tool fails its tests rather than skipping them. The tools
+# therefore come from this repo's own .venv like in every other repo, never
+# from whichever environment the build happens to be started in.
+#
+# The dev group is every pip package the tool registry names (uv excepted:
+# rsconstruct.lock pins the uv that builds the .venv). The test
+# `pyproject_dev_group_covers_registry_pip_packages` in src/tools.rs keeps
+# the two in step, so a new Python processor fails there until its tool is
+# added here.
+#
+# pip is the one entry the registry does not ask for: the pip processor
+# installs into the active environment, and a venv built by uv has no pip of
+# its own, so without it the processor's tests reach the system pip, which
+# refuses to install into the OS Python (PEP 668).
+
+[project]
+name = "rsconstruct"
+version = "0.0.0"
+requires-python = ">=3.14"
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "black",
+    "cmakelint",
+    "cpplint",
+    "demjson3",
+    "mako",
+    "mypy",
+    "pip",
+    "pylint",
+    "pyrefly",
+    "pytest",
+    "ruff",
+    "sphinx",
+    "yamllint",
+    "yq",
+]
+
+[tool.uv]
+# A Rust crate: not an installable Python package.
+package = false

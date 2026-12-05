@@ -2378,6 +2378,37 @@ mod registry_tests {
         bad.sort();
         assert!(bad.is_empty(), "tool registry ownership: {bad:#?}");
     }
+
+    /// This repo's test suite runs every Python-based processor against the
+    /// real tool, and those tools come from the repo's own `.venv`, which uv
+    /// builds from pyproject.toml. So every pip package the registry
+    /// installs into a project must be in pyproject.toml's dev group: a new
+    /// Python processor fails here until its tool is added there (`uv add
+    /// --dev <package>`), instead of passing only where some other
+    /// environment on PATH happens to carry the tool.
+    #[test]
+    fn pyproject_dev_group_covers_registry_pip_packages() {
+        let declared: std::collections::BTreeSet<String> =
+            crate::config::pyproject_python_deps(std::path::Path::new("pyproject.toml"))
+                .unwrap()
+                .iter()
+                .map(|requirement| crate::config::normalized_distribution_name(requirement))
+                .collect();
+        let mut missing: Vec<&str> = all_tools()
+            .filter_map(|tool| tool.project.as_ref())
+            .filter(|method| method.method == "pip")
+            .map(|method| method.package)
+            .filter(|package| {
+                !declared.contains(&crate::config::normalized_distribution_name(package))
+            })
+            .collect();
+        missing.sort_unstable();
+        missing.dedup();
+        assert!(
+            missing.is_empty(),
+            "pip packages of the tool registry missing from pyproject.toml's dev group: {missing:?}"
+        );
+    }
 }
 
 /// Return the default install command for a tool, if known.
