@@ -803,7 +803,7 @@ pub fn is_hash_key(doc: &Doc, elem: Id) -> bool {
 }
 
 /// `is_included_module_name`.
-fn is_included_module_name(doc: &Doc, elem: Id) -> bool {
+pub fn is_included_module_name(doc: &Doc, elem: Id) -> bool {
     let Some(statement) = doc.statement(elem) else {
         return false;
     };
@@ -845,7 +845,7 @@ fn is_package_declaration(doc: &Doc, elem: Id) -> bool {
 }
 
 /// `is_subroutine_name`.
-fn is_subroutine_name(doc: &Doc, elem: Id) -> bool {
+pub fn is_subroutine_name(doc: &Doc, elem: Id) -> bool {
     let Some(sib) = doc.sprevious_sibling(elem) else {
         return false;
     };

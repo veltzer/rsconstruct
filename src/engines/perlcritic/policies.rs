@@ -95,6 +95,12 @@ pub enum Policy {
     ProhibitComplexMappings,
     ProhibitHardTabs,
     ProhibitReusedNames,
+    RequireTestLabels,
+    ProhibitConditionalUseStatements,
+    ProhibitAmbiguousNames,
+    ProhibitPackageVars,
+    ProhibitNegativeExpressionsInUnlessAndUntilConditions,
+    ProhibitManyArgs,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -119,7 +125,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 77] = [
+    pub const ALL: [Self; 83] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -197,6 +203,12 @@ impl Policy {
         Self::ProhibitComplexMappings,
         Self::ProhibitHardTabs,
         Self::ProhibitReusedNames,
+        Self::RequireTestLabels,
+        Self::ProhibitConditionalUseStatements,
+        Self::ProhibitAmbiguousNames,
+        Self::ProhibitPackageVars,
+        Self::ProhibitNegativeExpressionsInUnlessAndUntilConditions,
+        Self::ProhibitManyArgs,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -291,6 +303,14 @@ impl Policy {
             Self::ProhibitComplexMappings => "BuiltinFunctions::ProhibitComplexMappings",
             Self::ProhibitHardTabs => "CodeLayout::ProhibitHardTabs",
             Self::ProhibitReusedNames => "Variables::ProhibitReusedNames",
+            Self::RequireTestLabels => "TestingAndDebugging::RequireTestLabels",
+            Self::ProhibitConditionalUseStatements => "Modules::ProhibitConditionalUseStatements",
+            Self::ProhibitAmbiguousNames => "NamingConventions::ProhibitAmbiguousNames",
+            Self::ProhibitPackageVars => "Variables::ProhibitPackageVars",
+            Self::ProhibitNegativeExpressionsInUnlessAndUntilConditions => {
+                "ControlStructures::ProhibitNegativeExpressionsInUnlessAndUntilConditions"
+            }
+            Self::ProhibitManyArgs => "Subroutines::ProhibitManyArgs",
         }
     }
 
@@ -307,7 +327,14 @@ impl Policy {
         match self {
             Self::RequireGlobFunction | Self::ProhibitExplicitStdin => Class::QuoteLikeReadline,
             Self::ProhibitImplicitNewlines => Class::Quote,
-            Self::ProhibitAutoloading | Self::ProhibitExcessComplexity => Class::StatementSub,
+            Self::ProhibitAutoloading | Self::ProhibitExcessComplexity | Self::ProhibitManyArgs => {
+                Class::StatementSub
+            }
+            Self::ProhibitConditionalUseStatements => Class::StatementInclude,
+            // And `PPI::Statement::Variable`: see `elements`.
+            Self::ProhibitAmbiguousNames => Class::StatementSub,
+            // And `PPI::Statement::Variable` and `PPI::Statement::Include`.
+            Self::ProhibitPackageVars => Class::Symbol,
             Self::ProhibitExcessMainComplexity => Class::Document,
             Self::ProhibitCascadingIfElse | Self::ProhibitDeepNests => Class::StatementCompound,
             Self::ProhibitHardTabs => Class::Token,
@@ -462,6 +489,18 @@ impl Policy {
             Self::ProhibitComplexMappings => Explanation::Pages(&[113]),
             Self::ProhibitHardTabs => Explanation::Pages(&[20]),
             Self::ProhibitReusedNames => Explanation::Text("Invent unique variable names"),
+            Self::RequireTestLabels => {
+                Explanation::Text("Add a label argument to all Test::More functions")
+            }
+            Self::ProhibitConditionalUseStatements => {
+                Explanation::Text("Use \"require\" to conditionally include a module.")
+            }
+            Self::ProhibitAmbiguousNames => Explanation::Pages(&[48]),
+            Self::ProhibitPackageVars => Explanation::Pages(&[73, 75]),
+            Self::ProhibitNegativeExpressionsInUnlessAndUntilConditions => {
+                Explanation::Pages(&[99])
+            }
+            Self::ProhibitManyArgs => Explanation::Pages(&[182]),
         }
     }
 
@@ -500,6 +539,10 @@ impl Policy {
             Self::ProhibitComplexMappings => &["max_statements"],
             Self::ProhibitHardTabs => &["allow_leading_tabs"],
             Self::ProhibitReusedNames => &["allow"],
+            Self::RequireTestLabels => &["modules"],
+            Self::ProhibitAmbiguousNames => &["forbid"],
+            Self::ProhibitPackageVars => &["packages", "add_packages"],
+            Self::ProhibitManyArgs => &["max_arguments", "skip_object"],
             _ => &[],
         }
     }
@@ -544,6 +587,17 @@ pub struct Settings {
     pub max_statements: usize,
     pub allow_leading_tabs: bool,
     pub reused_allow: HashSet<Vec<u8>>,
+    pub test_modules: HashSet<Vec<u8>>,
+    pub ambiguous_forbid: HashSet<Vec<u8>>,
+    pub packages: HashSet<Vec<u8>>,
+    pub many_args: ManyArgs,
+}
+
+/// `ProhibitManyArgs`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct ManyArgs {
+    pub max_arguments: usize,
+    pub skip_object: bool,
 }
 
 /// `RequireArgUnpacking`'s parameters.
@@ -623,6 +677,15 @@ pub fn elements(policy: Policy, critic: &CriticDoc) -> Vec<Id> {
         class if policy == Policy::ProhibitMatchVars => {
             [critic.find(class), critic.find(Class::StatementInclude)].concat()
         }
+        class if policy == Policy::ProhibitAmbiguousNames => {
+            [critic.find(class), critic.find(Class::StatementVariable)].concat()
+        }
+        class if policy == Policy::ProhibitPackageVars => [
+            critic.find(class),
+            critic.find(Class::StatementVariable),
+            critic.find(Class::StatementInclude),
+        ]
+        .concat(),
         class if policy == Policy::ProhibitBacktickOperators => {
             [critic.find(class), critic.find(Class::QuoteLikeCommand)].concat()
         }
@@ -1009,10 +1072,10 @@ fn prohibit_nested_subs(critic: &CriticDoc, elem: Id) -> Vec<Found> {
 }
 
 /// `ProhibitSubroutinePrototypes`.
-fn prohibit_subroutine_prototypes(critic: &CriticDoc, elem: Id) -> Vec<Found> {
-    let doc = &critic.doc;
-    let prototype = doc
-        .children(elem)
+/// `PPI::Statement::Sub::prototype`: the prototype's content without
+/// its parentheses and whitespace.
+pub fn sub_prototype(doc: &Doc, elem: Id) -> Option<Vec<u8>> {
+    doc.children(elem)
         .iter()
         .copied()
         .find(|&c| doc.isa(c, Class::Prototype))
@@ -1025,7 +1088,12 @@ fn prohibit_subroutine_prototypes(critic: &CriticDoc, elem: Id) -> Vec<Found> {
                 .copied()
                 .filter(|&c| !super::ppi::is_space(c))
                 .collect::<Vec<u8>>()
-        });
+        })
+}
+
+fn prohibit_subroutine_prototypes(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let prototype = sub_prototype(doc, elem);
     match prototype {
         Some(p) if !p.is_empty() && p != b"0" => found("Subroutine prototypes used", elem),
         _ => Vec::new(),

@@ -588,6 +588,32 @@ fn severity_four_settings(
         Policy::ProhibitHardTabs => {
             settings.allow_leading_tabs = truthy(get("allow_leading_tabs").unwrap_or("1"));
         }
+        Policy::RequireTestLabels => {
+            settings.test_modules = words(get("modules").unwrap_or(""))
+                .into_iter()
+                .chain([b"Test::More".to_vec()])
+                .collect();
+        }
+        Policy::ProhibitAmbiguousNames => {
+            settings.ambiguous_forbid = words(get("forbid").unwrap_or(
+                "abstract bases close contract last left no record right second set",
+            ))
+            .into_iter()
+            .collect();
+        }
+        Policy::ProhibitPackageVars => {
+            settings.packages = words(get("packages").unwrap_or(
+                "Data::Dumper File::Find FindBin Log::Log4perl Test::Builder Text::Wrap",
+            ))
+            .into_iter()
+            .chain(words(get("add_packages").unwrap_or("")))
+            .collect();
+        }
+        Policy::ProhibitManyArgs => {
+            settings.many_args.max_arguments =
+                integer_parameter(policy, "max_arguments", get("max_arguments"), "5", 1)?;
+            settings.many_args.skip_object = truthy(get("skip_object").unwrap_or("0"));
+        }
         Policy::ProhibitReusedNames => {
             settings.reused_allow = words(get("allow").unwrap_or("$self $class"))
                 .into_iter()

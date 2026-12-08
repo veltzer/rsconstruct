@@ -4,11 +4,12 @@
 use std::collections::HashSet;
 
 use super::document::CriticDoc;
-use super::policies::{Found, Policy, Settings, found, our_variables};
+use super::policies::{Found, Policy, Settings, found, our_variables, sub_prototype};
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id};
 use super::utils::{
-    Arg, Fatal, Node, first_arg, is_function_call, is_hash_key, parse_arg_list, precedence_of,
+    Arg, Fatal, Node, first_arg, is_function_call, is_hash_key, is_included_module_name,
+    is_method_call, is_subroutine_name, parse_arg_list, precedence_of,
 };
 
 /// `violates` for the policies of severity 3.
@@ -50,6 +51,16 @@ pub fn violates(
         Policy::ProhibitComplexMappings => prohibit_complex_mappings(settings, critic, elem),
         Policy::ProhibitHardTabs => prohibit_hard_tabs(settings, critic, elem),
         Policy::ProhibitReusedNames => prohibit_reused_names(settings, critic, elem),
+        Policy::RequireTestLabels => require_test_labels(settings, critic, elem),
+        Policy::ProhibitConditionalUseStatements => {
+            prohibit_conditional_use_statements(critic, elem)?
+        }
+        Policy::ProhibitAmbiguousNames => prohibit_ambiguous_names(settings, critic, elem),
+        Policy::ProhibitPackageVars => prohibit_package_vars(settings, critic, elem),
+        Policy::ProhibitNegativeExpressionsInUnlessAndUntilConditions => {
+            prohibit_negative_expressions(critic, elem)
+        }
+        Policy::ProhibitManyArgs => prohibit_many_args(settings, critic, elem)?,
         _ => unreachable!("{} is not a policy of severity 3", policy.short_name()),
     })
 }
@@ -765,4 +776,374 @@ fn prohibit_reused_names(settings: &Settings, critic: &CriticDoc, elem: Id) -> V
         }
     }
     out
+}
+
+/// `RequireTestLabels`.
+fn require_test_labels(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let position = match doc.text(elem) {
+        b"pass" | b"fail" => 0,
+        b"ok" => 1,
+        b"is" | b"isnt" | b"like" | b"unlike" | b"is_deeply" => 2,
+        b"cmp_ok" => 3,
+        _ => return Vec::new(),
+    };
+    if !is_function_call(doc, elem) {
+        return Vec::new();
+    }
+    let has_test_more = critic
+        .find(Class::StatementInclude)
+        .iter()
+        .any(|&include| settings.test_modules.contains(&doc.include_module(include)));
+    if !has_test_more || parse_arg_list(doc, elem).len() > position {
+        return Vec::new();
+    }
+    found("Test without a label", elem)
+}
+
+/// `ProhibitConditionalUseStatements`.
+fn prohibit_conditional_use_statements(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    let module = doc.include_module(elem);
+    if doc.include_type(elem).as_deref() != Some(b"use")
+        || !doc.include_pragma(elem).is_empty()
+        || module.is_empty()
+        || module == b"0"
+    {
+        return Ok(Vec::new());
+    }
+    let mut cursor = elem;
+    while let Some(parent) = doc.parent(cursor) {
+        cursor = parent;
+        if cursor == DOCUMENT {
+            break;
+        }
+        if doc.isa(cursor, Class::StatementCompound) && doc.compound_type(cursor)? != Some("continue")
+        {
+            return Ok(found("Conditional \"use\" statement", elem));
+        }
+        if doc.isa(cursor, Class::Statement) {
+            let first = doc.first_element(cursor).ok_or_else(|| {
+                "Can't call method \"isa\" on an undefined value".to_string()
+            })?;
+            if doc.isa(first, Class::Word) && doc.text(first) == b"eval" {
+                return Ok(found("Conditional \"use\" statement", elem));
+            }
+        }
+        if doc.isa(cursor, Class::StructureBlock)
+            && let Some(prev) = doc.sprevious_sibling(cursor)
+            && doc.isa(prev, Class::Word)
+            && doc.text(prev) == b"do"
+        {
+            if doc
+                .snext_sibling(cursor)
+                .is_some_and(|n| doc.isa(n, Class::Word))
+            {
+                return Ok(found("Conditional \"use\" statement", elem));
+            }
+            if doc.sprevious_sibling(prev).is_some_and(|op| {
+                doc.isa(op, Class::Operator) && matches!(doc.text(op), b"||" | b"&&" | b"or" | b"and")
+            }) {
+                return Ok(found("Conditional \"use\" statement", elem));
+            }
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// `m/ (\w+) \z /xms`: the word characters a name ends with.
+fn trailing_word(text: &[u8]) -> Option<&[u8]> {
+    let n = text
+        .iter()
+        .rev()
+        .take_while(|&&c| super::ppi::is_word(c))
+        .count();
+    (n > 0).then(|| &text[text.len() - n..])
+}
+
+/// `ProhibitAmbiguousNames`.
+fn prohibit_ambiguous_names(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let message = |what: &str, name: &[u8]| {
+        let mut d = format!("Ambiguously named {what} \"").into_bytes();
+        d.extend_from_slice(name);
+        d.push(b'"');
+        d
+    };
+    if doc.isa(elem, Class::StatementSub) {
+        for word in doc.schildren(elem) {
+            if !doc.isa(word, Class::Word) {
+                continue;
+            }
+            if let Some(name) = trailing_word(doc.text(word))
+                && settings.ambiguous_forbid.contains(name)
+            {
+                return found(message("subroutine", name), elem);
+            }
+        }
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for symbol in doc.find(elem, |d, e| Some(d.isa(e, Class::Symbol))) {
+        if let Some(name) = trailing_word(doc.text(symbol))
+            && settings.ambiguous_forbid.contains(name)
+        {
+            out.extend(found(message("variable", name), elem));
+        }
+    }
+    out
+}
+
+/// `_all_upcase`.
+fn all_upcase<'a>(mut names: impl Iterator<Item = &'a [u8]>) -> bool {
+    names.all(|n| !n.iter().any(u8::is_ascii_lowercase))
+}
+
+/// `ProhibitPackageVars`.
+fn prohibit_package_vars(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let hit = if doc.isa(elem, Class::Symbol) {
+        // `\A [@\$%] (.*) :: (\w+) \z`.
+        let text = doc.text(elem);
+        let name = trailing_word(text).filter(|_| matches!(text.first(), Some(b'@' | b'$' | b'%')));
+        name.is_some_and(|name| {
+            let end = text.len() - name.len();
+            // The name's `\w+` may start later than the trailing word run
+            // when the run itself contains `::`; it cannot (`:` is not a
+            // word character), so the package ends right before it.
+            end >= 3
+                && &text[end - 2..end] == b"::"
+                && !all_upcase(std::iter::once(name))
+                && !settings.packages.contains(&text[1..end - 2])
+        })
+    } else if doc.isa(elem, Class::StatementVariable) {
+        doc.declaration_type(elem, true).as_deref() == Some(b"our") && {
+            let variables = our_variables(doc, elem);
+            !all_upcase(variables.iter().map(Vec::as_slice))
+        }
+    } else {
+        doc.include_pragma(elem) == b"vars" && {
+            let content = doc.content(elem);
+            let names = sigil_names(&content);
+            !names.is_empty() && !all_upcase(names.into_iter())
+        }
+    };
+    if !hit {
+        return Vec::new();
+    }
+    found("Package variable declared or used", elem)
+}
+
+/// `m{ [@\$%&] (\w+) }gxms`.
+fn sigil_names(content: &[u8]) -> Vec<&[u8]> {
+    let mut names = Vec::new();
+    let mut i = 0;
+    while i < content.len() {
+        if matches!(content[i], b'@' | b'$' | b'%' | b'&') {
+            let n = content[i + 1..]
+                .iter()
+                .take_while(|&&c| super::ppi::is_word(c))
+                .count();
+            if n > 0 {
+                names.push(&content[i + 1..=i + n]);
+                i += n + 1;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    names
+}
+
+/// `ProhibitNegativeExpressionsInUnlessAndUntilConditions`.
+fn prohibit_negative_expressions(critic: &CriticDoc, token: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let keyword = doc.text(token);
+    if !matches!(keyword, b"until" | b"unless")
+        || is_hash_key(doc, token)
+        || is_subroutine_name(doc, token)
+        || is_method_call(doc, token)
+        || is_included_module_name(doc, token)
+    {
+        return Vec::new();
+    }
+    let is_negative = |d: &Doc, e: Id| {
+        d.isa(e, Class::Operator)
+            && matches!(
+                d.text(e),
+                b"!" | b"not"
+                    | b"!~"
+                    | b"ne"
+                    | b"!="
+                    | b"<"
+                    | b">"
+                    | b"<="
+                    | b">="
+                    | b"<=>"
+                    | b"lt"
+                    | b"gt"
+                    | b"le"
+                    | b"ge"
+                    | b"cmp"
+            )
+    };
+    let Some(statement) = doc.statement(token) else {
+        return Vec::new();
+    };
+    let elements = if doc.isa(statement, Class::StatementCompound) {
+        match doc.snext_sibling(token) {
+            Some(c) if doc.isa(c, Class::StructureCondition) => vec![c],
+            _ => Vec::new(),
+        }
+    } else {
+        let mut elements = Vec::new();
+        let mut cursor = token;
+        while let Some(next) = doc.snext_sibling(cursor) {
+            if doc.content(next) == b";" {
+                break;
+            }
+            elements.push(next);
+            cursor = next;
+        }
+        elements
+    };
+    let mut out = Vec::new();
+    for element in elements {
+        let operators = if doc.class(element).is_node() {
+            doc.find(element, |d, e| Some(is_negative(d, e)))
+        } else if is_negative(doc, element) {
+            vec![element]
+        } else {
+            Vec::new()
+        };
+        for operator in operators {
+            let mut d = b"Found \"".to_vec();
+            d.extend_from_slice(doc.text(operator));
+            d.extend_from_slice(b"\" in condition for an \"");
+            d.extend_from_slice(keyword);
+            d.push(b'"');
+            out.extend(found(d, token));
+        }
+    }
+    out
+}
+
+/// `ProhibitManyArgs`.
+fn prohibit_many_args(settings: &Settings, critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    let Some(block) = doc
+        .schild(elem, -1)
+        .filter(|&b| doc.isa(b, Class::StructureBlock))
+    else {
+        return Ok(Vec::new());
+    };
+    let skip_object = settings.many_args.skip_object;
+    let count = match sub_prototype(doc, elem).filter(|p| !p.is_empty() && p != b"0") {
+        Some(prototype) if prototype.iter().any(u8::is_ascii_alphabetic) => {
+            let mut signature = prototype.as_slice();
+            if skip_object {
+                for invocant in [b"$class".as_slice(), b"$self"] {
+                    if let Some(rest) = signature.strip_prefix(invocant) {
+                        signature = rest.strip_prefix(b",").unwrap_or(rest);
+                        break;
+                    }
+                }
+            }
+            signature
+                .iter()
+                .filter(|&&c| matches!(c, b'$' | b'@' | b'%'))
+                .count()
+        }
+        Some(prototype) => {
+            // `s/ \\ [[] .*? []] /*/smxg`.
+            let mut grouped = Vec::new();
+            let mut i = 0;
+            while i < prototype.len() {
+                if prototype[i..].starts_with(b"\\[")
+                    && let Some(close) = prototype[i + 2..].iter().position(|&c| c == b']')
+                {
+                    grouped.push(b'*');
+                    i += close + 3;
+                    continue;
+                }
+                grouped.push(prototype[i]);
+                i += 1;
+            }
+            grouped
+                .iter()
+                .filter(|&&c| matches!(c, b'$' | b'@' | b'%' | b'&' | b'*' | b'_' | b'+'))
+                .count()
+        }
+        None => count_args(doc, skip_object, &doc.schildren(block))?,
+    };
+    if settings.many_args.max_arguments >= count {
+        return Ok(Vec::new());
+    }
+    Ok(found("Too many arguments", elem))
+}
+
+/// `_count_args`.
+fn count_args(doc: &Doc, skip_object: bool, statements: &[Id]) -> Result<usize, Fatal> {
+    let Some((&statement, rest)) = statements.split_first() else {
+        return Ok(0);
+    };
+    let mut elements = doc.schildren(statement);
+    let mut operand = elements.pop();
+    while operand.is_some_and(|o| doc.isa(o, Class::StructureToken) && doc.text(o) == b";") {
+        operand = elements.pop();
+    }
+    let Some(operand) = operand else {
+        return Ok(0);
+    };
+    let Some(operator) = elements.pop() else {
+        return Ok(0);
+    };
+    if !doc.isa(operator, Class::Operator) || doc.text(operator) != b"=" {
+        return Ok(0);
+    }
+    if doc.isa(operand, Class::Magic) && doc.text(operand) == b"@_" {
+        return count_list_elements(doc, skip_object, &mut elements);
+    }
+    if doc.isa(operand, Class::Word) && doc.text(operand) == b"shift" {
+        let first = if skip_object {
+            usize::from(!is_object_arg(doc, elements.pop().map(Node::Elem).as_ref()))
+        } else {
+            1
+        };
+        return Ok(first + count_args(doc, false, rest)?);
+    }
+    Ok(0)
+}
+
+/// `_count_list_elements`.
+fn count_list_elements(doc: &Doc, skip_object: bool, elements: &mut Vec<Id>) -> Result<usize, Fatal> {
+    let Some(list) = elements.pop() else {
+        return Ok(0);
+    };
+    if !doc.isa(list, Class::StructureList) {
+        return Ok(0);
+    }
+    let mut inner = doc.schildren(list);
+    if inner.len() == 1 && doc.isa(inner[0], Class::StatementExpression) {
+        inner = doc.schildren(inner[0]);
+    }
+    let nodes: Vec<Node> = inner.into_iter().map(Node::Elem).collect();
+    let args = super::utils::split_nodes_on_comma(doc, &nodes);
+    if !skip_object || args.is_empty() {
+        return Ok(args.len());
+    }
+    let Arg::Nodes(Some(first)) = &args[0] else {
+        return Err("Can't use an undefined value as an ARRAY reference".to_string());
+    };
+    if first.len() != 1 {
+        return Ok(args.len());
+    }
+    Ok(args.len() - usize::from(is_object_arg(doc, first.first())))
+}
+
+/// `_is_object_arg`.
+fn is_object_arg(doc: &Doc, symbol: Option<&Node>) -> bool {
+    symbol.is_some_and(|s| {
+        s.isa(doc, Class::Symbol) && matches!(s.content(doc).as_slice(), b"$self" | b"$class")
+    })
 }

@@ -728,6 +728,18 @@ severity = 5
 severity = 5
 [Variables::ProhibitReusedNames]
 severity = 5
+[TestingAndDebugging::RequireTestLabels]
+severity = 5
+[Modules::ProhibitConditionalUseStatements]
+severity = 5
+[NamingConventions::ProhibitAmbiguousNames]
+severity = 5
+[Variables::ProhibitPackageVars]
+severity = 5
+[ControlStructures::ProhibitNegativeExpressionsInUnlessAndUntilConditions]
+severity = 5
+[Subroutines::ProhibitManyArgs]
+severity = 5
 ",
         true,
     );
@@ -769,6 +781,20 @@ allow_leading_tabs = 0
 [Variables::ProhibitReusedNames]
 severity = 5
 allow = $x
+[TestingAndDebugging::RequireTestLabels]
+severity = 5
+modules = My::Test
+[NamingConventions::ProhibitAmbiguousNames]
+severity = 5
+forbid = x y self
+[Variables::ProhibitPackageVars]
+severity = 5
+packages = Some::Pkg
+add_packages = Other
+[Subroutines::ProhibitManyArgs]
+severity = 5
+max_arguments = 2
+skip_object = 1
 ",
         true,
     );
