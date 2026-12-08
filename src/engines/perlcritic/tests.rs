@@ -570,6 +570,10 @@ severity = 5
 severity = 5
 [Modules::ProhibitAutomaticExportation]
 severity = 5
+[Subroutines::RequireFinalReturn]
+severity = 5
+[ValuesAndExpressions::ProhibitCommaSeparatedStatements]
+severity = 5
 ",
         true,
     );
@@ -598,6 +602,10 @@ allow = open allowed index
 [Objects::ProhibitIndirectSyntax]
 severity = 5
 forbid = create build
+[Subroutines::RequireFinalReturn]
+severity = 5
+terminal_funcs = my_die print
+terminal_methods = fatal
 [Variables::RequireLocalizedPunctuationVars]
 severity = 5
 allow = $/ @ARGV %ENV $allowed::thing $0
@@ -620,6 +628,9 @@ maximum_violations_per_document = no_limit
 [TestingAndDebugging::ProhibitNoWarnings]
 severity = 5
 allow_with_category_restriction = 1
+[ValuesAndExpressions::ProhibitCommaSeparatedStatements]
+severity = 5
+allow_last_statement_to_be_comma_separated_in_map_and_grep = 1
 [TestingAndDebugging::ProhibitProlongedStrictureOverride]
 severity = 5
 statements = 1

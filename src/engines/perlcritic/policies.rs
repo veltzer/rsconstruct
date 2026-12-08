@@ -1,5 +1,5 @@
 //! The policies of `Perl::Critic` 1.156 that are ported: the 22 of severity 5
-//! (the core policies a default profile enables) and, so far, 23 of the 28
+//! (the core policies a default profile enables) and, so far, 25 of the 28
 //! of severity 4. Each is ported from its module.
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,8 @@ use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
 use super::utils::{
     Arg, Fatal, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
-    is_perl_builtin, is_perl_global, parse_arg_list,
+    is_perl_builtin, is_perl_builtin_with_multiple_arguments,
+    is_perl_builtin_with_zero_and_or_one_arguments, is_perl_global, parse_arg_list,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -60,6 +61,8 @@ pub enum Policy {
     RequireNegativeIndices,
     RequireLocalizedPunctuationVars,
     ProhibitAutomaticExportation,
+    RequireFinalReturn,
+    ProhibitCommaSeparatedStatements,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -84,7 +87,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -130,6 +133,8 @@ impl Policy {
         Self::RequireNegativeIndices,
         Self::RequireLocalizedPunctuationVars,
         Self::ProhibitAutomaticExportation,
+        Self::RequireFinalReturn,
+        Self::ProhibitCommaSeparatedStatements,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -190,6 +195,10 @@ impl Policy {
             Self::RequireNegativeIndices => "Variables::RequireNegativeIndices",
             Self::RequireLocalizedPunctuationVars => "Variables::RequireLocalizedPunctuationVars",
             Self::ProhibitAutomaticExportation => "Modules::ProhibitAutomaticExportation",
+            Self::RequireFinalReturn => "Subroutines::RequireFinalReturn",
+            Self::ProhibitCommaSeparatedStatements => {
+                "ValuesAndExpressions::ProhibitCommaSeparatedStatements"
+            }
         }
     }
 
@@ -214,7 +223,9 @@ impl Policy {
             | Self::ProhibitConstantPragma
             | Self::ProhibitNoWarnings
             | Self::ProhibitProlongedStrictureOverride => Class::StatementInclude,
-            Self::ProhibitMixedBooleanOperators => Class::Statement,
+            Self::ProhibitMixedBooleanOperators | Self::ProhibitCommaSeparatedStatements => {
+                Class::Statement
+            }
             // And `PPI::Statement::Include`: see `elements`.
             Self::ProhibitMatchVars => Class::Symbol,
             Self::RequireFilenameMatchesPackage
@@ -228,7 +239,8 @@ impl Policy {
             Self::ProhibitLabelsWithSpecialBlockNames => Class::Label,
             Self::ProhibitNestedSubs
             | Self::ProhibitSubroutinePrototypes
-            | Self::ProhibitBuiltinHomonyms => Class::StatementSub,
+            | Self::ProhibitBuiltinHomonyms
+            | Self::RequireFinalReturn => Class::StatementSub,
             Self::ProhibitLeadingZeros => Class::NumberOctal,
             Self::ProhibitConditionalDeclarations
             | Self::ProhibitAugmentedAssignmentInDeclaration => Class::StatementVariable,
@@ -298,6 +310,8 @@ impl Policy {
             Self::ProhibitMixedBooleanOperators => Explanation::Pages(&[70]),
             Self::ProhibitMatchVars => Explanation::Pages(&[82]),
             Self::RequireNegativeIndices => Explanation::Pages(&[88]),
+            Self::RequireFinalReturn => Explanation::Pages(&[197]),
+            Self::ProhibitCommaSeparatedStatements => Explanation::Pages(&[68, 71]),
             Self::RequireLocalizedPunctuationVars => Explanation::Pages(&[81, 82]),
             Self::ProhibitAutomaticExportation => {
                 Explanation::Text("Use '@EXPORT_OK' or '%EXPORT_TAGS' instead")
@@ -315,6 +329,10 @@ impl Policy {
             | Self::ProhibitBuiltinHomonyms
             | Self::RequireLocalizedPunctuationVars => &["allow"],
             Self::ProhibitIndirectSyntax => &["forbid"],
+            Self::RequireFinalReturn => &["terminal_funcs", "terminal_methods"],
+            Self::ProhibitCommaSeparatedStatements => {
+                &["allow_last_statement_to_be_comma_separated_in_map_and_grep"]
+            }
             Self::ProhibitProlongedStrictureOverride => &["statements"],
             Self::ProhibitAugmentedAssignmentInDeclaration => &["allow_our"],
             Self::RequireUseStrict | Self::RequireUseWarnings => &["equivalent_modules"],
@@ -349,6 +367,8 @@ pub struct Settings {
     pub no_warnings: NoWarnings,
     pub homonyms_allow: HashSet<Vec<u8>>,
     pub punctuation_allow: HashSet<Vec<u8>>,
+    pub terminal_funcs: HashSet<Vec<u8>>,
+    pub terminal_methods: HashSet<Vec<u8>>,
     pub indirect_forbid: HashSet<Vec<u8>>,
     pub strict_off_statements: usize,
     pub augmented_allow_our: bool,
@@ -470,6 +490,10 @@ pub fn violates(
             require_localized_punctuation_vars(settings, critic, elem)
         }
         Policy::ProhibitAutomaticExportation => prohibit_automatic_exportation(critic),
+        Policy::RequireFinalReturn => require_final_return(settings, critic, elem)?,
+        Policy::ProhibitCommaSeparatedStatements => {
+            prohibit_comma_separated_statements(critic, elem)
+        }
     })
 }
 
@@ -1540,6 +1564,240 @@ fn prohibit_automatic_exportation(critic: &CriticDoc) -> Vec<Found> {
     export.map_or_else(Vec::new, |export| {
         found("Symbols are exported by default", export)
     })
+}
+
+/// `_is_return_or_goto_stmnt`.
+fn is_return_or_goto(doc: &Doc, statement: Id) -> bool {
+    doc.isa(statement, Class::StatementBreak)
+        && doc
+            .schild(statement, 0)
+            .is_some_and(|first| matches!(doc.content(first).as_slice(), b"return" | b"goto"))
+}
+
+/// `_is_terminal_stmnt`: a call of a function or a method that does not
+/// return.
+fn is_terminal_statement(settings: &Settings, doc: &Doc, statement: Id) -> bool {
+    if !doc.isa(statement, Class::Statement) {
+        return false;
+    }
+    let Some(first) = doc.schild(statement, 0) else {
+        return false;
+    };
+    if settings.terminal_funcs.contains(&doc.content(first)) {
+        return true;
+    }
+    let Some(second) = doc.schild(statement, 1) else {
+        return false;
+    };
+    if !doc.isa(second, Class::Operator) || doc.content(second) != b"->" {
+        return false;
+    }
+    doc.schild(statement, 2)
+        .is_some_and(|third| settings.terminal_methods.contains(&doc.content(third)))
+}
+
+/// The blocks of an `if`, `given` or `when` statement: its children that
+/// are neither tokens nor the condition. `Perl::Critic` dies if one of them
+/// is not a block.
+fn branch_blocks(doc: &Doc, statement: Id, condition: Class, what: &str) -> Result<Vec<Id>, Fatal> {
+    let blocks: Vec<Id> = doc
+        .schildren(statement)
+        .into_iter()
+        .filter(|&child| !doc.isa(child, condition) && !doc.class(child).is_token())
+        .collect();
+    if blocks.iter().any(|&b| !doc.isa(b, Class::StructureBlock)) {
+        return Err(what.to_string());
+    }
+    Ok(blocks)
+}
+
+/// `_block_has_return`: the block's last statement returns, in every
+/// branch if it is an `if` or a `given`.
+fn block_has_return(settings: &Settings, doc: &Doc, block: Id) -> Result<bool, Fatal> {
+    let Some(&last) = doc.schildren(block).last() else {
+        return Ok(false);
+    };
+    // `_is_explicit_return`.
+    let conditional = doc.isa(last, Class::Statement)
+        && doc.schildren(last).into_iter().any(|child| {
+            doc.isa(child, Class::Word)
+                && matches!(
+                    doc.content(child).as_slice(),
+                    b"if" | b"unless" | b"for" | b"foreach"
+                )
+        });
+    if !conditional && (is_return_or_goto(doc, last) || is_terminal_statement(settings, doc, last))
+    {
+        return Ok(true);
+    }
+    if is_given_when_return(settings, doc, last)? {
+        return Ok(true);
+    }
+    // `_is_compound_return`.
+    if !doc.isa(last, Class::StatementCompound) {
+        return Ok(false);
+    }
+    let begins = doc.schild(last, 0).is_some_and(|begin| {
+        doc.isa(begin, Class::Word) && matches!(doc.content(begin).as_slice(), b"if" | b"unless")
+    });
+    if !begins {
+        return Ok(false);
+    }
+    let blocks = branch_blocks(
+        doc,
+        last,
+        Class::StructureCondition,
+        "Expected only conditions, blocks and tokens in the if statement",
+    )?;
+    for block in blocks {
+        if !block_has_return(settings, doc, block)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// `_is_given_when_return`: a `given` whose every `when` returns and which
+/// has a `default`.
+fn is_given_when_return(settings: &Settings, doc: &Doc, last: Id) -> Result<bool, Fatal> {
+    if !doc.isa(last, Class::StatementGiven) {
+        return Ok(false);
+    }
+    let begins = doc
+        .schild(last, 0)
+        .is_some_and(|begin| doc.isa(begin, Class::Word) && doc.content(begin) == b"given");
+    if !begins {
+        return Ok(false);
+    }
+    let blocks = branch_blocks(
+        doc,
+        last,
+        Class::StructureGiven,
+        "Expected only givens, blocks and tokens in the given statement",
+    )?;
+    if blocks.len() > 1 {
+        return Err("Given statement should have no more than one block".to_string());
+    }
+    let Some(&block) = blocks.first() else {
+        return Ok(false);
+    };
+    let mut have_default = false;
+    for statement in doc.schildren(block) {
+        if doc.isa(statement, Class::StatementWhen) {
+            if doc
+                .schild(statement, 0)
+                .is_some_and(|first| doc.content(first) == b"default")
+            {
+                have_default = true;
+            }
+            // `_is_when_stmnt_with_return`.
+            let inner = branch_blocks(
+                doc,
+                statement,
+                Class::StructureWhen,
+                "When statement should contain only tokens, conditions, and blocks",
+            )?;
+            if inner.len() > 1 {
+                return Err("When statement should have no more than one block".to_string());
+            }
+            let Some(&inner) = inner.first() else {
+                return Ok(false);
+            };
+            if !block_has_return(settings, doc, inner)? {
+                return Ok(false);
+            }
+        } else {
+            // `_is_suffix_when_with_return`.
+            let suffix_when = doc.isa(statement, Class::Statement)
+                && doc
+                    .schildren(statement)
+                    .into_iter()
+                    .any(|child| doc.isa(child, Class::Word) && doc.content(child) == b"when");
+            if !suffix_when
+                || !(is_return_or_goto(doc, statement)
+                    || is_terminal_statement(settings, doc, statement))
+            {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(have_default)
+}
+
+/// `RequireFinalReturn`.
+fn require_final_return(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    if doc.isa(elem, Class::StatementScheduled) {
+        return Ok(Vec::new());
+    }
+    let blocks: Vec<Id> = doc
+        .schildren(elem)
+        .into_iter()
+        .filter(|&child| doc.isa(child, Class::StructureBlock))
+        .collect();
+    if blocks.len() > 1 {
+        return Err("Subroutine should have no more than one block".to_string());
+    }
+    let Some(&block) = blocks.first() else {
+        return Ok(Vec::new());
+    };
+    if doc.schildren(block).is_empty() || block_has_return(settings, doc, block)? {
+        return Ok(Vec::new());
+    }
+    let name = doc.sub_name(elem);
+    let description = if is_true(&name) {
+        let mut d = b"Subroutine \"".to_vec();
+        d.extend(&name);
+        d.extend(b"\" does not end with \"return\"");
+        d
+    } else {
+        b"Subroutine does not end with \"return\"".to_vec()
+    };
+    Ok(found(description, elem))
+}
+
+/// `ProhibitCommaSeparatedStatements`, without
+/// `allow_last_statement_to_be_comma_separated_in_map_and_grep` (with it
+/// the policy reports nothing, and the profile does not load it).
+fn prohibit_comma_separated_statements(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    // `is_ppi_statement_subclass`: only a plain statement.
+    if doc.class(elem) != Class::Statement {
+        return Vec::new();
+    }
+    if let Some(parent) = doc.parent(elem) {
+        if doc.isa(parent, Class::StructureConstructor) || doc.isa(parent, Class::StructureList) {
+            return Vec::new();
+        }
+        // One statement in the parentheses: not a C-style loop.
+        if doc.isa(parent, Class::StructureFor) && doc.schildren(parent).len() == 1 {
+            return Vec::new();
+        }
+    }
+    for child in doc.schildren(elem) {
+        if doc.isa(child, Class::Word) {
+            // `_succeeding_commas_are_list_element_separators`.
+            let name = doc.content(child);
+            if is_perl_builtin_with_zero_and_or_one_arguments(&name)
+                && !is_perl_builtin_with_multiple_arguments(&name)
+            {
+                continue;
+            }
+            if doc
+                .snext_sibling(child)
+                .is_none_or(|sibling| !doc.isa(sibling, Class::StructureList))
+            {
+                return Vec::new();
+            }
+        } else if doc.isa(child, Class::Operator) && doc.content(child) == b"," {
+            return found("Comma used to separate statements", elem);
+        }
+    }
+    Vec::new()
 }
 
 /// Perl's truth of a string.

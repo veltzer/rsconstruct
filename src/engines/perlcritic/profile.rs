@@ -457,6 +457,19 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
         Policy::ProhibitLeadingZeros => {
             settings.leading_zeros_strict = truthy(get("strict").unwrap_or("0"));
         }
+        _ => return severity_four_settings(policy, params),
+    }
+    Ok(Some(settings))
+}
+
+/// `policy_settings` for the policies of severity 4.
+fn severity_four_settings(
+    policy: Policy,
+    params: &HashMap<String, String>,
+) -> Result<Option<Settings>> {
+    let mut settings = Settings::default();
+    let get = |name: &str| params.get(name).map(String::as_str);
+    match policy {
         Policy::RequireUseWarnings => {
             // `@WARNINGS_EQUIVALENT_MODULES` is the strict list.
             settings.equivalent_modules = equivalent_modules(get("equivalent_modules"), "warnings");
@@ -481,6 +494,37 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
                 words(get("allow").unwrap_or("")).into_iter().collect();
             allow.extend([b"$_".to_vec(), b"$ARG".to_vec(), b"@_".to_vec()]);
             settings.punctuation_allow = allow;
+        }
+        Policy::RequireFinalReturn => {
+            settings.terminal_funcs = words(get("terminal_funcs").unwrap_or(""))
+                .into_iter()
+                .chain(
+                    [
+                        "croak",
+                        "confess",
+                        "die",
+                        "exec",
+                        "exit",
+                        "throw",
+                        "Carp::confess",
+                        "Carp::croak",
+                        "...",
+                    ]
+                    .map(|f| f.as_bytes().to_vec()),
+                )
+                .collect();
+            settings.terminal_methods = words(get("terminal_methods").unwrap_or(""))
+                .into_iter()
+                .collect();
+        }
+        Policy::ProhibitCommaSeparatedStatements => {
+            // With the parameter set, the policy's own logic reports
+            // nothing at all.
+            if truthy(
+                get("allow_last_statement_to_be_comma_separated_in_map_and_grep").unwrap_or("0"),
+            ) {
+                return Ok(None);
+            }
         }
         Policy::ProhibitIndirectSyntax => {
             let mut forbid: HashSet<Vec<u8>> =
