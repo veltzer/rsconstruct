@@ -31,7 +31,33 @@ src_dirs = [""]
 
 The 22 policies of severity 5 (`gentle`), which are what Perl::Critic's default profile and the fleet's shared `.perlcriticrc` enable: `BuiltinFunctions::ProhibitSleepViaSelect`, `ProhibitStringyEval`, `RequireGlobFunction`, `ClassHierarchies::ProhibitOneArgBless`, `ControlStructures::ProhibitMutatingListFunctions`, `InputOutput::ProhibitBarewordDirHandles`, `ProhibitBarewordFileHandles`, `ProhibitInteractiveTest`, `ProhibitTwoArgOpen`, `RequireEncodingWithUTF8Layer`, `Modules::ProhibitEvilModules`, `RequireBarewordIncludes`, `RequireFilenameMatchesPackage`, `Subroutines::ProhibitExplicitReturnUndef`, `ProhibitNestedSubs`, `ProhibitReturnSort`, `ProhibitSubroutinePrototypes`, `TestingAndDebugging::ProhibitNoStrict`, `RequireUseStrict`, `ValuesAndExpressions::ProhibitLeadingZeros`, `Variables::ProhibitConditionalDeclarations` and `RequireLexicalLoopIterators`, each with all its parameters, plus `severity` and `maximum_violations_per_document`.
 
-Of the 28 policies of severity 4 (`stern`), twenty are implemented so far: `BuiltinFunctions::RequireBlockGrep`, `RequireBlockMap`, `ControlStructures::ProhibitLabelsWithSpecialBlockNames`, `ProhibitUnreachableCode`, `ProhibitYadaOperator`, `InputOutput::ProhibitExplicitStdin`, `ProhibitOneArgSelect`, `ProhibitReadlineInForLoop`, `Modules::ProhibitMultiplePackages`, `RequireEndWithOne`, `RequireExplicitPackage`, `Objects::ProhibitIndirectSyntax`, `Subroutines::ProhibitBuiltinHomonyms`, `TestingAndDebugging::ProhibitNoWarnings`, `ProhibitProlongedStrictureOverride`, `RequireUseWarnings`, `ValuesAndExpressions::ProhibitConstantPragma`, `ProhibitMixedBooleanOperators`, `Variables::ProhibitAugmentedAssignmentInDeclaration` and `ProhibitMatchVars`, each with all its parameters. Until the other eight are in, `severity = 4` is still an error (it enables them); a profile turns the implemented ones on by name, raising each to its threshold:
+Of the 28 policies of severity 4 (`stern`), 23 are implemented so far, each with all its parameters:
+
+- `BuiltinFunctions::RequireBlockGrep`
+- `BuiltinFunctions::RequireBlockMap`
+- `ControlStructures::ProhibitLabelsWithSpecialBlockNames`
+- `ControlStructures::ProhibitUnreachableCode`
+- `ControlStructures::ProhibitYadaOperator`
+- `InputOutput::ProhibitExplicitStdin`
+- `InputOutput::ProhibitOneArgSelect`
+- `InputOutput::ProhibitReadlineInForLoop`
+- `Modules::ProhibitAutomaticExportation`
+- `Modules::ProhibitMultiplePackages`
+- `Modules::RequireEndWithOne`
+- `Modules::RequireExplicitPackage`
+- `Objects::ProhibitIndirectSyntax`
+- `Subroutines::ProhibitBuiltinHomonyms`
+- `TestingAndDebugging::ProhibitNoWarnings`
+- `TestingAndDebugging::ProhibitProlongedStrictureOverride`
+- `TestingAndDebugging::RequireUseWarnings`
+- `ValuesAndExpressions::ProhibitConstantPragma`
+- `ValuesAndExpressions::ProhibitMixedBooleanOperators`
+- `Variables::ProhibitAugmentedAssignmentInDeclaration`
+- `Variables::ProhibitMatchVars`
+- `Variables::RequireLocalizedPunctuationVars`
+- `Variables::RequireNegativeIndices`
+
+Until the other five are in, `severity = 4` is still an error (it enables them); a profile turns the implemented ones on by name, raising each to its threshold:
 
 ```ini
 severity = 5

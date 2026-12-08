@@ -1,5 +1,5 @@
 //! The policies of `Perl::Critic` 1.156 that are ported: the 22 of severity 5
-//! (the core policies a default profile enables) and, so far, twenty of the 28
+//! (the core policies a default profile enables) and, so far, 23 of the 28
 //! of severity 4. Each is ported from its module.
 
 use std::collections::{HashMap, HashSet};
@@ -9,7 +9,7 @@ use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
 use super::utils::{
     Arg, Fatal, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
-    is_perl_builtin, parse_arg_list,
+    is_perl_builtin, is_perl_global, parse_arg_list,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -57,6 +57,9 @@ pub enum Policy {
     ProhibitAugmentedAssignmentInDeclaration,
     ProhibitMixedBooleanOperators,
     ProhibitMatchVars,
+    RequireNegativeIndices,
+    RequireLocalizedPunctuationVars,
+    ProhibitAutomaticExportation,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -81,7 +84,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 45] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -124,6 +127,9 @@ impl Policy {
         Self::ProhibitAugmentedAssignmentInDeclaration,
         Self::ProhibitMixedBooleanOperators,
         Self::ProhibitMatchVars,
+        Self::RequireNegativeIndices,
+        Self::RequireLocalizedPunctuationVars,
+        Self::ProhibitAutomaticExportation,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -181,6 +187,9 @@ impl Policy {
                 "ValuesAndExpressions::ProhibitMixedBooleanOperators"
             }
             Self::ProhibitMatchVars => "Variables::ProhibitMatchVars",
+            Self::RequireNegativeIndices => "Variables::RequireNegativeIndices",
+            Self::RequireLocalizedPunctuationVars => "Variables::RequireLocalizedPunctuationVars",
+            Self::ProhibitAutomaticExportation => "Modules::ProhibitAutomaticExportation",
         }
     }
 
@@ -196,7 +205,9 @@ impl Policy {
     const fn applies_to(self) -> Class {
         match self {
             Self::RequireGlobFunction | Self::ProhibitExplicitStdin => Class::QuoteLikeReadline,
-            Self::ProhibitInteractiveTest | Self::ProhibitYadaOperator => Class::Operator,
+            Self::ProhibitInteractiveTest
+            | Self::ProhibitYadaOperator
+            | Self::RequireLocalizedPunctuationVars => Class::Operator,
             Self::ProhibitEvilModules
             | Self::RequireBarewordIncludes
             | Self::ProhibitNoStrict
@@ -211,7 +222,9 @@ impl Policy {
             | Self::ProhibitMultiplePackages
             | Self::RequireEndWithOne
             | Self::RequireUseWarnings
-            | Self::RequireExplicitPackage => Class::Document,
+            | Self::RequireExplicitPackage
+            | Self::ProhibitAutomaticExportation => Class::Document,
+            Self::RequireNegativeIndices => Class::StructureSubscript,
             Self::ProhibitLabelsWithSpecialBlockNames => Class::Label,
             Self::ProhibitNestedSubs
             | Self::ProhibitSubroutinePrototypes
@@ -284,6 +297,11 @@ impl Policy {
             }
             Self::ProhibitMixedBooleanOperators => Explanation::Pages(&[70]),
             Self::ProhibitMatchVars => Explanation::Pages(&[82]),
+            Self::RequireNegativeIndices => Explanation::Pages(&[88]),
+            Self::RequireLocalizedPunctuationVars => Explanation::Pages(&[81, 82]),
+            Self::ProhibitAutomaticExportation => {
+                Explanation::Text("Use '@EXPORT_OK' or '%EXPORT_TAGS' instead")
+            }
         }
     }
 
@@ -293,7 +311,9 @@ impl Policy {
             Self::ProhibitStringyEval => &["allow_includes"],
             Self::ProhibitMutatingListFunctions => &["list_funcs", "add_list_funcs"],
             Self::ProhibitEvilModules => &["modules", "modules_file"],
-            Self::ProhibitNoStrict | Self::ProhibitBuiltinHomonyms => &["allow"],
+            Self::ProhibitNoStrict
+            | Self::ProhibitBuiltinHomonyms
+            | Self::RequireLocalizedPunctuationVars => &["allow"],
             Self::ProhibitIndirectSyntax => &["forbid"],
             Self::ProhibitProlongedStrictureOverride => &["statements"],
             Self::ProhibitAugmentedAssignmentInDeclaration => &["allow_our"],
@@ -328,6 +348,7 @@ pub struct Settings {
     pub leading_zeros_strict: bool,
     pub no_warnings: NoWarnings,
     pub homonyms_allow: HashSet<Vec<u8>>,
+    pub punctuation_allow: HashSet<Vec<u8>>,
     pub indirect_forbid: HashSet<Vec<u8>>,
     pub strict_off_statements: usize,
     pub augmented_allow_our: bool,
@@ -444,6 +465,11 @@ pub fn violates(
         }
         Policy::ProhibitMixedBooleanOperators => prohibit_mixed_boolean_operators(critic, elem),
         Policy::ProhibitMatchVars => prohibit_match_vars(critic, elem),
+        Policy::RequireNegativeIndices => require_negative_indices(critic, elem)?,
+        Policy::RequireLocalizedPunctuationVars => {
+            require_localized_punctuation_vars(settings, critic, elem)
+        }
+        Policy::ProhibitAutomaticExportation => prohibit_automatic_exportation(critic),
     })
 }
 
@@ -1205,6 +1231,315 @@ fn use_english_imports_match_vars(content: &[u8]) -> bool {
         regex::bytes::Regex::new(r"(?s-u)\$(?:PRE|POST|)MATCH").expect("a valid pattern")
     });
     !BARE.is_match(content) && MATCH.is_match(content)
+}
+
+/// A variable's name after its `$` (`m/\A \$ (.*) \z/xms`).
+fn after_sigil(content: &[u8], sigil: &[u8]) -> Option<Vec<u8>> {
+    content.strip_prefix(sigil).map(<[u8]>::to_vec)
+}
+
+/// `_is_bad_var_in_index`: the array an index expression counts from
+/// (`$#arr`, `$#{$arr}`, `$#$arr`, `@arr`, `@{$arr}`, `@$arr`), whether it
+/// is a reference and whether it is a last index. Takes what it reads off
+/// the front of `expr`.
+fn bad_var_in_index(doc: &Doc, expr: &mut Vec<Id>) -> Result<Option<(Vec<u8>, bool, bool)>, Fatal> {
+    let first = expr.remove(0);
+    if doc.isa(first, Class::ArrayIndex) {
+        return Ok(after_sigil(&doc.content(first), b"$#").map(|name| (name, false, true)));
+    }
+    if doc.isa(first, Class::Cast) {
+        let cast = doc.content(first);
+        if cast != b"$#" && cast != b"@" {
+            return Ok(None);
+        }
+        let is_index = cast == b"$#";
+        if expr.is_empty() {
+            return Err("Can't call method \"isa\" on an undefined value".to_string());
+        }
+        let variable = expr.remove(0);
+        let symbol = if doc.isa(variable, Class::StructureBlock) {
+            let [statement] = doc.schildren(variable)[..] else {
+                return Ok(None);
+            };
+            if !doc.isa(statement, Class::Statement) {
+                return Ok(None);
+            }
+            let [symbol] = doc.schildren(statement)[..] else {
+                return Ok(None);
+            };
+            if !doc.isa(symbol, Class::Symbol) {
+                return Ok(None);
+            }
+            symbol
+        } else if doc.isa(variable, Class::Symbol) {
+            variable
+        } else {
+            return Ok(None);
+        };
+        return Ok(after_sigil(&doc.content(symbol), b"$").map(|name| (name, true, is_index)));
+    }
+    if doc.isa(first, Class::Symbol) {
+        return Ok(after_sigil(&doc.content(first), b"@").map(|name| (name, false, false)));
+    }
+    Ok(None)
+}
+
+/// `_is_dereferencer`.
+fn is_dereferencer(doc: &Doc, elem: Option<Id>) -> bool {
+    elem.is_some_and(|e| {
+        doc.isa(e, Class::Operator) && doc.content(e) == b"->" || doc.isa(e, Class::Cast)
+    })
+}
+
+/// `RequireNegativeIndices`: `$arr[$#arr]` and `$arr[@arr - 1]` for
+/// `$arr[-1]`.
+fn require_negative_indices(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    if doc.braces(elem) != Some("[]") {
+        return Ok(Vec::new());
+    }
+    // `_is_bad_index`.
+    let [expression] = doc.schildren(elem)[..] else {
+        return Ok(Vec::new());
+    };
+    if !doc.isa(expression, Class::StatementExpression) {
+        return Ok(Vec::new());
+    }
+    let mut expr = doc.schildren(expression);
+    if expr.is_empty() || expr.len() > 4 {
+        return Ok(Vec::new());
+    }
+    let Some((name, is_ref, is_index)) = bad_var_in_index(doc, &mut expr)? else {
+        return Ok(Vec::new());
+    };
+    if !is_true(&name) {
+        return Ok(Vec::new());
+    }
+    if !(expr.is_empty() && is_index) {
+        // `_is_minus_number`.
+        let [op, number] = expr[..] else {
+            return Ok(Vec::new());
+        };
+        if !doc.isa(op, Class::Operator)
+            || doc.content(op) != b"-"
+            || !doc.isa(number, Class::Number)
+        {
+            return Ok(Vec::new());
+        }
+    }
+    // `_is_array_name`.
+    let mut is_ref = is_ref;
+    let Some(mut sib) = doc.sprevious_sibling(elem) else {
+        return Ok(Vec::new());
+    };
+    if doc.isa(sib, Class::Operator) && doc.content(sib) == b"->" {
+        if !is_ref {
+            return Ok(Vec::new());
+        }
+        is_ref = false;
+        let Some(previous) = doc.sprevious_sibling(sib) else {
+            return Ok(Vec::new());
+        };
+        sib = previous;
+    }
+    if !doc.isa(sib, Class::Symbol) || after_sigil(&doc.content(sib), b"$").as_ref() != Some(&name)
+    {
+        return Ok(Vec::new());
+    }
+    let cousin = doc.sprevious_sibling(sib);
+    if is_ref != is_dereferencer(doc, cousin) {
+        return Ok(Vec::new());
+    }
+    if is_ref && is_dereferencer(doc, cousin.and_then(|c| doc.sprevious_sibling(c))) {
+        return Ok(Vec::new());
+    }
+    Ok(found("Negative array index should be used", elem))
+}
+
+/// `PPI::Token::Symbol::canonical`: without its first run of whitespace,
+/// `'` as `::`, and `main` put before a leading `::`.
+fn canonical_symbol(content: &[u8]) -> Vec<u8> {
+    let mut symbol = Vec::with_capacity(content.len());
+    let space = content.iter().position(|&c| is_space(c));
+    let space_end = space.map_or(0, |start| {
+        start
+            + content[start..]
+                .iter()
+                .take_while(|&&c| is_space(c))
+                .count()
+    });
+    for (i, &c) in content.iter().enumerate() {
+        if space.is_some_and(|start| i >= start && i < space_end) {
+            continue;
+        }
+        if c == b'\'' {
+            symbol.extend(b"::");
+        } else {
+            symbol.push(c);
+        }
+    }
+    if let Some(at) = (1..symbol.len()).find(|&i| {
+        symbol[i..].starts_with(b"::") && matches!(symbol[i - 1], b'$' | b'@' | b'%' | b'&' | b'*')
+    }) {
+        symbol.splice(at..at, *b"main");
+    }
+    symbol
+}
+
+/// `PPI::Token::Symbol::symbol`: the variable a symbol token refers to
+/// (`$foo[0]` is `@foo`).
+fn symbol_name(doc: &Doc, elem: Id) -> Vec<u8> {
+    let mut symbol = canonical_symbol(&doc.content(elem));
+    let Some(&sigil) = symbol.first() else {
+        return symbol;
+    };
+    if sigil == b'&' {
+        return symbol;
+    }
+    let Some(braces) = doc
+        .snext_sibling(elem)
+        .filter(|&after| doc.class(after).is_structure())
+        .and_then(|after| doc.braces(after))
+    else {
+        return symbol;
+    };
+    match sigil {
+        b'$' => {
+            let cast = doc.sprevious_sibling(elem).is_some_and(|before| {
+                doc.isa(before, Class::Cast)
+                    && matches!(doc.content(before).as_slice(), b"$" | b"@" | b"%")
+            });
+            if !cast {
+                match braces {
+                    "[]" => symbol[0] = b'@',
+                    "{}" => symbol[0] = b'%',
+                    _ => {}
+                }
+            }
+        }
+        b'@' if braces == "{}" => symbol[0] = b'%',
+        b'%' if braces == "[]" => symbol[0] = b'@',
+        _ => {}
+    }
+    symbol
+}
+
+/// `_is_non_local_magic_dest`: the magic variable an assignment's
+/// destination names without `local` or `my`.
+fn non_local_magic_dest(settings: &Settings, doc: &Doc, elem: Id) -> Option<Id> {
+    if doc.sprevious_sibling(elem).is_some_and(|modifier| {
+        doc.isa(modifier, Class::Word)
+            && matches!(doc.content(modifier).as_slice(), b"local" | b"my")
+    }) {
+        return None;
+    }
+    if doc.isa(elem, Class::Symbol) {
+        // `_is_magic_var`.
+        if settings.punctuation_allow.contains(&symbol_name(doc, elem)) {
+            return None;
+        }
+        return (doc.isa(elem, Class::Magic) || is_perl_global(&doc.content(elem))).then_some(elem);
+    }
+    if doc.isa(elem, Class::StructureList) || doc.isa(elem, Class::StatementExpression) {
+        return doc
+            .schildren(elem)
+            .into_iter()
+            .find_map(|child| non_local_magic_dest(settings, doc, child));
+    }
+    None
+}
+
+/// `RequireLocalizedPunctuationVars`.
+fn require_localized_punctuation_vars(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.content(elem) != b"=" {
+        return Vec::new();
+    }
+    let Some(mut destination) = doc.sprevious_sibling(elem) else {
+        return Vec::new();
+    };
+    while doc.isa(destination, Class::StructureSubscript) {
+        let Some(previous) = doc.sprevious_sibling(destination) else {
+            return Vec::new();
+        };
+        destination = previous;
+    }
+    let Some(variable) = non_local_magic_dest(settings, doc, destination) else {
+        return Vec::new();
+    };
+    let mut description = b"Magic variable \"".to_vec();
+    description.extend(doc.content(variable));
+    description.extend(b"\" should be assigned as \"local\"");
+    found(description, elem)
+}
+
+/// `PPI::Statement::Variable::variables` for an `our` declaration: the
+/// canonical names it declares.
+fn our_variables(doc: &Doc, elem: Id) -> Vec<Vec<u8>> {
+    let mut schildren = doc.schildren(elem);
+    if schildren.first().is_some_and(|&f| doc.isa(f, Class::Label)) {
+        schildren.remove(0);
+    }
+    let Some(&second) = schildren.get(1) else {
+        return Vec::new();
+    };
+    let symbols = if doc.isa(second, Class::Symbol) {
+        vec![second]
+    } else if doc.isa(second, Class::StructureList) {
+        match doc.schild(second, 0) {
+            Some(expression) if doc.isa(expression, Class::StatementExpression) => doc
+                .schildren(expression)
+                .into_iter()
+                .filter(|&child| doc.isa(child, Class::Symbol))
+                .collect(),
+            _ => Vec::new(),
+        }
+    } else {
+        Vec::new()
+    };
+    symbols
+        .into_iter()
+        .map(|symbol| canonical_symbol(&doc.content(symbol)))
+        .collect()
+}
+
+/// `ProhibitAutomaticExportation`: a module that uses Exporter and fills
+/// `@EXPORT`.
+fn prohibit_automatic_exportation(critic: &CriticDoc) -> Vec<Found> {
+    static EXPORTER: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?s-u)\bExporter\b").expect("a valid pattern")
+    });
+    static VARS: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?s-u)@EXPORT\b").expect("a valid pattern")
+    });
+    static PACKAGE: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?s-u)\A@\S+::EXPORT\z").expect("a valid pattern")
+    });
+    let doc = &critic.doc;
+    if !critic
+        .find(Class::StatementInclude)
+        .iter()
+        .any(|&include| EXPORTER.is_match(&doc.content(include)))
+    {
+        return Vec::new();
+    }
+    let export = doc.find_first(DOCUMENT, |d, e| {
+        let our = d.isa(e, Class::StatementVariable)
+            && d.declaration_type(e, true).as_deref() == Some(b"our")
+            && our_variables(d, e).iter().any(|v| v == b"@EXPORT");
+        let vars = d.isa(e, Class::StatementInclude)
+            && d.include_pragma(e) == b"vars"
+            && VARS.is_match(&d.content(e));
+        let package = d.isa(e, Class::Symbol) && PACKAGE.is_match(&d.content(e));
+        Some(our || vars || package)
+    });
+    export.map_or_else(Vec::new, |export| {
+        found("Symbols are exported by default", export)
+    })
 }
 
 /// Perl's truth of a string.

@@ -564,6 +564,12 @@ severity = 5
 severity = 5
 [Variables::ProhibitMatchVars]
 severity = 5
+[Variables::RequireNegativeIndices]
+severity = 5
+[Variables::RequireLocalizedPunctuationVars]
+severity = 5
+[Modules::ProhibitAutomaticExportation]
+severity = 5
 ",
         true,
     );
@@ -592,6 +598,9 @@ allow = open allowed index
 [Objects::ProhibitIndirectSyntax]
 severity = 5
 forbid = create build
+[Variables::RequireLocalizedPunctuationVars]
+severity = 5
+allow = $/ @ARGV %ENV $allowed::thing $0
 [TestingAndDebugging::ProhibitProlongedStrictureOverride]
 severity = 5
 statements = 5

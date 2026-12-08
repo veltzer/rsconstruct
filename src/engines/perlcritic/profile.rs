@@ -452,32 +452,14 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
                 .collect();
         }
         Policy::RequireUseStrict => {
-            let mut modules: HashSet<Vec<u8>> = words(get("equivalent_modules").unwrap_or(""))
-                .into_iter()
-                .collect();
-            modules.insert(b"strict".to_vec());
-            modules.extend(
-                STRICT_EQUIVALENT_MODULES
-                    .iter()
-                    .map(|m| m.as_bytes().to_vec()),
-            );
-            settings.equivalent_modules = modules;
+            settings.equivalent_modules = equivalent_modules(get("equivalent_modules"), "strict");
         }
         Policy::ProhibitLeadingZeros => {
             settings.leading_zeros_strict = truthy(get("strict").unwrap_or("0"));
         }
         Policy::RequireUseWarnings => {
-            let mut modules: HashSet<Vec<u8>> = words(get("equivalent_modules").unwrap_or(""))
-                .into_iter()
-                .collect();
-            modules.insert(b"warnings".to_vec());
             // `@WARNINGS_EQUIVALENT_MODULES` is the strict list.
-            modules.extend(
-                STRICT_EQUIVALENT_MODULES
-                    .iter()
-                    .map(|m| m.as_bytes().to_vec()),
-            );
-            settings.equivalent_modules = modules;
+            settings.equivalent_modules = equivalent_modules(get("equivalent_modules"), "warnings");
         }
         Policy::ProhibitNoWarnings => {
             // `m/ (experimental::\w+|\w+) /gxms` over the lowercased value.
@@ -493,6 +475,12 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
         }
         Policy::ProhibitBuiltinHomonyms => {
             settings.homonyms_allow = words(get("allow").unwrap_or("")).into_iter().collect();
+        }
+        Policy::RequireLocalizedPunctuationVars => {
+            let mut allow: HashSet<Vec<u8>> =
+                words(get("allow").unwrap_or("")).into_iter().collect();
+            allow.extend([b"$_".to_vec(), b"$ARG".to_vec(), b"@_".to_vec()]);
+            settings.punctuation_allow = allow;
         }
         Policy::ProhibitIndirectSyntax => {
             let mut forbid: HashSet<Vec<u8>> =
@@ -523,6 +511,20 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
         _ => {}
     }
     Ok(Some(settings))
+}
+
+/// The modules that stand for a pragma: the pragma, the profile's
+/// `equivalent_modules` and `@STRICT_EQUIVALENT_MODULES`.
+fn equivalent_modules(parameter: Option<&str>, pragma: &str) -> HashSet<Vec<u8>> {
+    words(parameter.unwrap_or(""))
+        .into_iter()
+        .chain([pragma.as_bytes().to_vec()])
+        .chain(
+            STRICT_EQUIVALENT_MODULES
+                .iter()
+                .map(|m| m.as_bytes().to_vec()),
+        )
+        .collect()
 }
 
 /// `policy_long_name` / `policy_short_name`.
