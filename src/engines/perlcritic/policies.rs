@@ -5,6 +5,7 @@
 use std::collections::{HashMap, HashSet};
 
 use super::document::CriticDoc;
+use super::severity3;
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
 use super::utils::{
@@ -66,6 +67,34 @@ pub enum Policy {
     RequireBriefOpen,
     RequireArgUnpacking,
     RequireConsistentNewlines,
+    // Severity 3.
+    ProhibitImplicitNewlines,
+    ProhibitFormats,
+    ProhibitUniversalCan,
+    ProhibitUniversalIsa,
+    ProhibitVoidGrep,
+    ProhibitVoidMap,
+    ProhibitAutoloading,
+    ProhibitExplicitIsa,
+    ProtectPrivateVars,
+    RequireQuotedHeredocTerminator,
+    ProhibitJoinedReadline,
+    ProhibitUnrestrictedNoCritic,
+    ProhibitSpecialLiteralHeredocTerminator,
+    RequireInitializationForLocalVars,
+    ProhibitVersionStrings,
+    RequireCheckedOpen,
+    RequireSimpleSortBlock,
+    ProhibitBacktickOperators,
+    ProhibitLvalueSubstr,
+    ProhibitShiftRef,
+    ProhibitExcessMainComplexity,
+    ProhibitExcessComplexity,
+    ProhibitCascadingIfElse,
+    ProhibitDeepNests,
+    ProhibitComplexMappings,
+    ProhibitHardTabs,
+    ProhibitReusedNames,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -90,7 +119,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 77] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -141,6 +170,33 @@ impl Policy {
         Self::RequireBriefOpen,
         Self::RequireArgUnpacking,
         Self::RequireConsistentNewlines,
+        Self::ProhibitImplicitNewlines,
+        Self::ProhibitFormats,
+        Self::ProhibitUniversalCan,
+        Self::ProhibitUniversalIsa,
+        Self::ProhibitVoidGrep,
+        Self::ProhibitVoidMap,
+        Self::ProhibitAutoloading,
+        Self::ProhibitExplicitIsa,
+        Self::ProtectPrivateVars,
+        Self::RequireQuotedHeredocTerminator,
+        Self::ProhibitJoinedReadline,
+        Self::ProhibitUnrestrictedNoCritic,
+        Self::ProhibitSpecialLiteralHeredocTerminator,
+        Self::RequireInitializationForLocalVars,
+        Self::ProhibitVersionStrings,
+        Self::RequireCheckedOpen,
+        Self::RequireSimpleSortBlock,
+        Self::ProhibitBacktickOperators,
+        Self::ProhibitLvalueSubstr,
+        Self::ProhibitShiftRef,
+        Self::ProhibitExcessMainComplexity,
+        Self::ProhibitExcessComplexity,
+        Self::ProhibitCascadingIfElse,
+        Self::ProhibitDeepNests,
+        Self::ProhibitComplexMappings,
+        Self::ProhibitHardTabs,
+        Self::ProhibitReusedNames,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -208,6 +264,33 @@ impl Policy {
             Self::RequireBriefOpen => "InputOutput::RequireBriefOpen",
             Self::RequireArgUnpacking => "Subroutines::RequireArgUnpacking",
             Self::RequireConsistentNewlines => "CodeLayout::RequireConsistentNewlines",
+            Self::ProhibitImplicitNewlines => "ValuesAndExpressions::ProhibitImplicitNewlines",
+            Self::ProhibitFormats => "Miscellanea::ProhibitFormats",
+            Self::ProhibitUniversalCan => "BuiltinFunctions::ProhibitUniversalCan",
+            Self::ProhibitUniversalIsa => "BuiltinFunctions::ProhibitUniversalIsa",
+            Self::ProhibitVoidGrep => "BuiltinFunctions::ProhibitVoidGrep",
+            Self::ProhibitVoidMap => "BuiltinFunctions::ProhibitVoidMap",
+            Self::ProhibitAutoloading => "ClassHierarchies::ProhibitAutoloading",
+            Self::ProhibitExplicitIsa => "ClassHierarchies::ProhibitExplicitISA",
+            Self::ProtectPrivateVars => "Variables::ProtectPrivateVars",
+            Self::RequireQuotedHeredocTerminator => "ValuesAndExpressions::RequireQuotedHeredocTerminator",
+            Self::ProhibitJoinedReadline => "InputOutput::ProhibitJoinedReadline",
+            Self::ProhibitUnrestrictedNoCritic => "Miscellanea::ProhibitUnrestrictedNoCritic",
+            Self::ProhibitSpecialLiteralHeredocTerminator => "ValuesAndExpressions::ProhibitSpecialLiteralHeredocTerminator",
+            Self::RequireInitializationForLocalVars => "Variables::RequireInitializationForLocalVars",
+            Self::ProhibitVersionStrings => "ValuesAndExpressions::ProhibitVersionStrings",
+            Self::RequireCheckedOpen => "InputOutput::RequireCheckedOpen",
+            Self::RequireSimpleSortBlock => "BuiltinFunctions::RequireSimpleSortBlock",
+            Self::ProhibitBacktickOperators => "InputOutput::ProhibitBacktickOperators",
+            Self::ProhibitLvalueSubstr => "BuiltinFunctions::ProhibitLvalueSubstr",
+            Self::ProhibitShiftRef => "BuiltinFunctions::ProhibitShiftRef",
+            Self::ProhibitExcessMainComplexity => "Modules::ProhibitExcessMainComplexity",
+            Self::ProhibitExcessComplexity => "Subroutines::ProhibitExcessComplexity",
+            Self::ProhibitCascadingIfElse => "ControlStructures::ProhibitCascadingIfElse",
+            Self::ProhibitDeepNests => "ControlStructures::ProhibitDeepNests",
+            Self::ProhibitComplexMappings => "BuiltinFunctions::ProhibitComplexMappings",
+            Self::ProhibitHardTabs => "CodeLayout::ProhibitHardTabs",
+            Self::ProhibitReusedNames => "Variables::ProhibitReusedNames",
         }
     }
 
@@ -223,6 +306,21 @@ impl Policy {
     const fn applies_to(self) -> Class {
         match self {
             Self::RequireGlobFunction | Self::ProhibitExplicitStdin => Class::QuoteLikeReadline,
+            Self::ProhibitImplicitNewlines => Class::Quote,
+            Self::ProhibitAutoloading | Self::ProhibitExcessComplexity => Class::StatementSub,
+            Self::ProhibitExcessMainComplexity => Class::Document,
+            Self::ProhibitCascadingIfElse | Self::ProhibitDeepNests => Class::StatementCompound,
+            Self::ProhibitHardTabs => Class::Token,
+            Self::ProhibitReusedNames => Class::StatementVariable,
+            Self::ProhibitExplicitIsa | Self::ProtectPrivateVars => Class::Symbol,
+            Self::RequireQuotedHeredocTerminator | Self::ProhibitSpecialLiteralHeredocTerminator => {
+                Class::HereDoc
+            }
+            Self::ProhibitUnrestrictedNoCritic => Class::Document,
+            Self::RequireInitializationForLocalVars => Class::StatementVariable,
+            Self::ProhibitVersionStrings => Class::StatementInclude,
+            // And `PPI::Token::QuoteLike::Command`: see `elements`.
+            Self::ProhibitBacktickOperators => Class::QuoteLikeBacktick,
             Self::ProhibitInteractiveTest
             | Self::ProhibitYadaOperator
             | Self::RequireLocalizedPunctuationVars => Class::Operator,
@@ -332,6 +430,38 @@ impl Policy {
             Self::ProhibitAutomaticExportation => {
                 Explanation::Text("Use '@EXPORT_OK' or '%EXPORT_TAGS' instead")
             }
+            Self::ProhibitImplicitNewlines => Explanation::Pages(&[60, 61]),
+            Self::ProhibitFormats => Explanation::Pages(&[449]),
+            Self::ProhibitUniversalCan => Explanation::Text("Use eval{$obj->can($pkg)} instead"),
+            Self::ProhibitUniversalIsa => Explanation::Text("Use eval{$obj->isa($pkg)} instead"),
+            Self::ProhibitVoidGrep | Self::ProhibitVoidMap => {
+                Explanation::Text("Use a \"for\" loop instead")
+            }
+            Self::ProhibitAutoloading => Explanation::Pages(&[393]),
+            Self::ProhibitExplicitIsa => Explanation::Pages(&[360]),
+            Self::ProtectPrivateVars => Explanation::Text("Use published APIs"),
+            Self::RequireQuotedHeredocTerminator => Explanation::Pages(&[64]),
+            Self::ProhibitJoinedReadline => Explanation::Pages(&[213]),
+            Self::ProhibitUnrestrictedNoCritic => {
+                Explanation::Text("Only disable the Policies you really need to disable")
+            }
+            // The violation carries its own.
+            Self::ProhibitSpecialLiteralHeredocTerminator => Explanation::Text(""),
+            Self::RequireInitializationForLocalVars => Explanation::Pages(&[78]),
+            Self::ProhibitVersionStrings => Explanation::Text("Use a real number instead"),
+            Self::RequireCheckedOpen => {
+                Explanation::Text("Check the return value of \"open\" for success")
+            }
+            Self::RequireSimpleSortBlock => Explanation::Pages(&[149]),
+            Self::ProhibitBacktickOperators => Explanation::Text("Use IPC::Open3 instead"),
+            Self::ProhibitLvalueSubstr | Self::ProhibitShiftRef => Explanation::Pages(&[165]),
+            Self::ProhibitExcessMainComplexity
+            | Self::ProhibitExcessComplexity
+            | Self::ProhibitDeepNests => Explanation::Text("Consider refactoring"),
+            Self::ProhibitCascadingIfElse => Explanation::Pages(&[117, 118]),
+            Self::ProhibitComplexMappings => Explanation::Pages(&[113]),
+            Self::ProhibitHardTabs => Explanation::Pages(&[20]),
+            Self::ProhibitReusedNames => Explanation::Text("Invent unique variable names"),
         }
     }
 
@@ -362,6 +492,14 @@ impl Policy {
             Self::ProhibitNoWarnings => &["allow", "allow_with_category_restriction"],
             Self::RequireExplicitPackage => &["exempt_scripts", "allow_import_of"],
             Self::ProhibitLeadingZeros => &["strict"],
+            Self::RequireCheckedOpen => &["autodie_modules"],
+            Self::ProhibitBacktickOperators => &["only_in_void_context"],
+            Self::ProhibitExcessMainComplexity | Self::ProhibitExcessComplexity => &["max_mccabe"],
+            Self::ProhibitCascadingIfElse => &["max_elsif"],
+            Self::ProhibitDeepNests => &["max_nests"],
+            Self::ProhibitComplexMappings => &["max_statements"],
+            Self::ProhibitHardTabs => &["allow_leading_tabs"],
+            Self::ProhibitReusedNames => &["allow"],
             _ => &[],
         }
     }
@@ -398,6 +536,14 @@ pub struct Settings {
     pub strict_off_statements: usize,
     pub augmented_allow_our: bool,
     pub explicit_package: ExplicitPackage,
+    pub autodie_modules: HashSet<Vec<u8>>,
+    pub only_in_void_context: bool,
+    pub max_mccabe: usize,
+    pub max_elsif: usize,
+    pub max_nests: usize,
+    pub max_statements: usize,
+    pub allow_leading_tabs: bool,
+    pub reused_allow: HashSet<Vec<u8>>,
 }
 
 /// `RequireArgUnpacking`'s parameters.
@@ -430,6 +576,8 @@ pub struct Found {
     /// Set by the one policy that reports on a token of its own making
     /// instead of an element of the tree.
     pub newline: Option<Newline>,
+    /// An explanation of the violation's own, in place of the policy's.
+    pub explanation: Option<Vec<u8>>,
 }
 
 /// The `PPI::Token::Whitespace` `RequireConsistentNewlines` makes for a
@@ -442,11 +590,12 @@ pub struct Newline {
     pub content: Vec<u8>,
 }
 
-fn found(description: impl Into<Vec<u8>>, element: Id) -> Vec<Found> {
+pub fn found(description: impl Into<Vec<u8>>, element: Id) -> Vec<Found> {
     vec![Found {
         description: description.into(),
         element,
         newline: None,
+        explanation: None,
     }]
 }
 
@@ -457,6 +606,10 @@ pub fn prepare_to_scan_document(policy: Policy, critic: &CriticDoc) -> Result<bo
         Policy::RequireLexicalLoopIterators => {
             let version = critic.highest_explicit_perl_version()?;
             Ok(version.is_none_or(|v| v >= Version::decimal(5, 4)))
+        }
+        Policy::ProhibitLvalueSubstr => severity3::perl_at_least(critic, &Version::decimal(5, 5)),
+        Policy::ProhibitShiftRef => {
+            severity3::perl_at_least(critic, &Version::dotted(&[5, 8, 8]))
         }
         _ => Ok(true),
     }
@@ -469,6 +622,9 @@ pub fn elements(policy: Policy, critic: &CriticDoc) -> Vec<Id> {
         // `applies_to` names two classes: each in turn.
         class if policy == Policy::ProhibitMatchVars => {
             [critic.find(class), critic.find(Class::StatementInclude)].concat()
+        }
+        class if policy == Policy::ProhibitBacktickOperators => {
+            [critic.find(class), critic.find(Class::QuoteLikeCommand)].concat()
         }
         class => critic.find(class).to_vec(),
     }
@@ -545,6 +701,7 @@ pub fn violates(
         Policy::RequireBriefOpen => require_brief_open(settings, critic, elem)?,
         Policy::RequireArgUnpacking => require_arg_unpacking(settings, critic, elem)?,
         Policy::RequireConsistentNewlines => require_consistent_newlines(critic),
+        _ => severity3::violates(policy, settings, critic, elem)?,
     })
 }
 
@@ -1554,7 +1711,7 @@ fn require_localized_punctuation_vars(
 
 /// `PPI::Statement::Variable::variables` for an `our` declaration: the
 /// canonical names it declares.
-fn our_variables(doc: &Doc, elem: Id) -> Vec<Vec<u8>> {
+pub fn our_variables(doc: &Doc, elem: Id) -> Vec<Vec<u8>> {
     let mut schildren = doc.schildren(elem);
     if schildren.first().is_some_and(|&f| doc.isa(f, Class::Label)) {
         schildren.remove(0);
@@ -2331,6 +2488,7 @@ fn require_consistent_newlines(critic: &CriticDoc) -> Vec<Found> {
                     column: code,
                     content: newline.to_vec(),
                 }),
+                explanation: None,
             });
         }
         line += 1;

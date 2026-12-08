@@ -564,6 +564,35 @@ fn severity_four_settings(
                 .into_iter()
                 .collect();
         }
+        Policy::RequireCheckedOpen => {
+            settings.autodie_modules = words(get("autodie_modules").unwrap_or("autodie"))
+                .into_iter()
+                .collect();
+        }
+        Policy::ProhibitBacktickOperators => {
+            settings.only_in_void_context = truthy(get("only_in_void_context").unwrap_or("0"));
+        }
+        Policy::ProhibitExcessMainComplexity | Policy::ProhibitExcessComplexity => {
+            settings.max_mccabe = integer_parameter(policy, "max_mccabe", get("max_mccabe"), "20", 1)?;
+        }
+        Policy::ProhibitCascadingIfElse => {
+            settings.max_elsif = integer_parameter(policy, "max_elsif", get("max_elsif"), "2", 1)?;
+        }
+        Policy::ProhibitDeepNests => {
+            settings.max_nests = integer_parameter(policy, "max_nests", get("max_nests"), "5", 1)?;
+        }
+        Policy::ProhibitComplexMappings => {
+            settings.max_statements =
+                integer_parameter(policy, "max_statements", get("max_statements"), "1", 1)?;
+        }
+        Policy::ProhibitHardTabs => {
+            settings.allow_leading_tabs = truthy(get("allow_leading_tabs").unwrap_or("1"));
+        }
+        Policy::ProhibitReusedNames => {
+            settings.reused_allow = words(get("allow").unwrap_or("$self $class"))
+                .into_iter()
+                .collect();
+        }
         _ => {}
     }
     Ok(Some(settings))

@@ -26,6 +26,9 @@ pub struct CriticDoc {
     elements_of: HashMap<Class, Vec<Id>>,
     disabled: HashMap<usize, Disabled>,
     is_module: bool,
+    /// The `## no critic` comments, each with whether it disables every
+    /// policy (`annotations` and `disables_all_policies`).
+    pub annotations: Vec<(Id, bool)>,
     /// `_highest_explicit_perl_version`, computed once.
     highest_version: std::sync::OnceLock<Result<Option<Version>, String>>,
 }
@@ -47,6 +50,7 @@ impl CriticDoc {
             elements_of,
             disabled: HashMap::new(),
             is_module: true,
+            annotations: Vec::new(),
             highest_version: std::sync::OnceLock::new(),
         };
         critic.disable_shebang_fix();
@@ -128,6 +132,7 @@ impl CriticDoc {
                 continue;
             }
             let disabled = parse_annotation(&text, policy_names);
+            self.annotations.push((comment, disabled.is_none()));
             let (start, end) = self.effective_range(comment);
             for line in start..=end {
                 let entry = self.disabled.entry(line).or_default();

@@ -15,6 +15,7 @@ pub mod document;
 pub mod policies;
 pub mod ppi;
 pub mod profile;
+mod severity3;
 mod site;
 pub mod utils;
 
@@ -49,6 +50,8 @@ struct Violation {
     /// The content of the newline token the violation is on, when it is on
     /// one the policy made (see `policies::Newline`).
     newline: Option<Vec<u8>>,
+    /// The violation's own explanation, when it has one.
+    explanation: Option<Vec<u8>>,
 }
 
 /// Critique one file.
@@ -115,6 +118,7 @@ fn critique_policy(
             description,
             element,
             newline,
+            explanation,
         } in violates(policy, &config.settings, critic, element)?
         {
             // The policy's own token carries `[$line, $col, $col, $line,
@@ -137,7 +141,10 @@ fn critique_policy(
                     logical_file: 0,
                 },
             );
-            if critic.line_is_disabled(location.line, &long_name) {
+            // `ProhibitUnrestrictedNoCritic` cannot be disabled.
+            if policy != Policy::ProhibitUnrestrictedNoCritic
+                && critic.line_is_disabled(location.line, &long_name)
+            {
                 continue;
             }
             out.push(Violation {
@@ -147,6 +154,7 @@ fn critique_policy(
                 location,
                 element,
                 newline: newline.map(|n| n.content),
+                explanation,
             });
             if config
                 .maximum_violations
@@ -209,10 +217,10 @@ fn render(format: &str, v: &Violation, doc: &Doc, filename: &str) -> Vec<u8> {
                 |_| b"PPI::Token::Whitespace".to_vec(),
             ),
             'm' => v.description.clone(),
-            'e' => {
-                let rendered = v.policy.explanation().render();
-                chomp_periods(rendered.as_bytes())
-            }
+            'e' => v.explanation.as_ref().map_or_else(
+                || chomp_periods(v.policy.explanation().render().as_bytes()),
+                |e| chomp_periods(e),
+            ),
             's' => v.severity.to_string().into_bytes(),
             // An orphan token is its own statement: the first line of
             // its content.

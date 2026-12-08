@@ -667,6 +667,125 @@ maximum_violations_per_document = 3
     );
 }
 
+/// The ported policies of severity 3, raised to the threshold one by one.
+#[test]
+fn ported_severity_three_policies_match_perl_critic() {
+    critique_matches_perl_critic(
+        "severity = 5
+verbose = %f:%l:%c: [%p] %m (%e) (%s)\\n
+
+[ValuesAndExpressions::ProhibitImplicitNewlines]
+severity = 5
+[Miscellanea::ProhibitFormats]
+severity = 5
+[BuiltinFunctions::ProhibitUniversalCan]
+severity = 5
+[BuiltinFunctions::ProhibitUniversalIsa]
+severity = 5
+[BuiltinFunctions::ProhibitVoidGrep]
+severity = 5
+[BuiltinFunctions::ProhibitVoidMap]
+severity = 5
+[ClassHierarchies::ProhibitAutoloading]
+severity = 5
+[ClassHierarchies::ProhibitExplicitISA]
+severity = 5
+[Variables::ProtectPrivateVars]
+severity = 5
+[ValuesAndExpressions::RequireQuotedHeredocTerminator]
+severity = 5
+[InputOutput::ProhibitJoinedReadline]
+severity = 5
+[Miscellanea::ProhibitUnrestrictedNoCritic]
+severity = 5
+[ValuesAndExpressions::ProhibitSpecialLiteralHeredocTerminator]
+severity = 5
+[Variables::RequireInitializationForLocalVars]
+severity = 5
+[ValuesAndExpressions::ProhibitVersionStrings]
+severity = 5
+[InputOutput::RequireCheckedOpen]
+severity = 5
+[BuiltinFunctions::RequireSimpleSortBlock]
+severity = 5
+[InputOutput::ProhibitBacktickOperators]
+severity = 5
+[BuiltinFunctions::ProhibitLvalueSubstr]
+severity = 5
+[BuiltinFunctions::ProhibitShiftRef]
+severity = 5
+[Modules::ProhibitExcessMainComplexity]
+severity = 5
+[Subroutines::ProhibitExcessComplexity]
+severity = 5
+[ControlStructures::ProhibitCascadingIfElse]
+severity = 5
+[ControlStructures::ProhibitDeepNests]
+severity = 5
+[BuiltinFunctions::ProhibitComplexMappings]
+severity = 5
+[CodeLayout::ProhibitHardTabs]
+severity = 5
+[Variables::ProhibitReusedNames]
+severity = 5
+",
+        true,
+    );
+}
+
+/// The parameters of the severity-3 policies.
+#[test]
+fn severity_three_parameters_match_perl_critic() {
+    critique_matches_perl_critic(
+        "only = 1
+verbose = %f:%l:%c: [%p] %m (%e)\\n
+
+[InputOutput::ProhibitBacktickOperators]
+severity = 5
+only_in_void_context = 1
+[InputOutput::RequireCheckedOpen]
+severity = 5
+autodie_modules = My::Autodie
+[Miscellanea::ProhibitUnrestrictedNoCritic]
+severity = 5
+[Modules::ProhibitExcessMainComplexity]
+severity = 5
+max_mccabe = 3
+[Subroutines::ProhibitExcessComplexity]
+severity = 5
+max_mccabe = 2
+[ControlStructures::ProhibitCascadingIfElse]
+severity = 5
+max_elsif = 1
+[ControlStructures::ProhibitDeepNests]
+severity = 5
+max_nests = 2
+[BuiltinFunctions::ProhibitComplexMappings]
+severity = 5
+max_statements = 2
+[CodeLayout::ProhibitHardTabs]
+severity = 5
+allow_leading_tabs = 0
+[Variables::ProhibitReusedNames]
+severity = 5
+allow = $x
+",
+        true,
+    );
+    critique_matches_perl_critic(
+        "only = 1
+force = 1
+verbose = %f:%l:%c: [%p] %m\\n
+
+[Miscellanea::ProhibitUnrestrictedNoCritic]
+severity = 5
+[InputOutput::ProhibitBacktickOperators]
+severity = 5
+",
+        false,
+    );
+}
+
 /// `only`, `include`, `exclude`, `force`, `top`, program extensions and a
 /// numbered format.
 #[test]
@@ -729,10 +848,10 @@ fn profiles_enabling_unported_policies_are_errors() {
         format!("{err:#}").contains("does not implement policy"),
         "{err:#}"
     );
-    let err = profile::load("[CodeLayout::ProhibitHardTabs]\nseverity = 5\n")
+    let err = profile::load("[ValuesAndExpressions::ProhibitMagicNumbers]\nseverity = 5\n")
         .expect_err("an unported policy raised to the threshold");
     assert!(
-        format!("{err:#}").contains("CodeLayout::ProhibitHardTabs"),
+        format!("{err:#}").contains("ValuesAndExpressions::ProhibitMagicNumbers"),
         "{err:#}"
     );
     let err = profile::load("theme = core\n").expect_err("themes");
