@@ -516,6 +516,39 @@ severity = gentle
     );
 }
 
+/// The severity-4 policies ported so far, raised to the threshold the way a
+/// profile enables them one by one.
+#[test]
+fn ported_severity_four_policies_match_perl_critic() {
+    critique_matches_perl_critic(
+        "severity = 5
+verbose = %f:%l:%c: [%p] %m (%e) (%s)\\n
+
+[InputOutput::ProhibitExplicitStdin]
+severity = 5
+[Modules::ProhibitMultiplePackages]
+severity = 5
+[ValuesAndExpressions::ProhibitConstantPragma]
+severity = 5
+[BuiltinFunctions::RequireBlockGrep]
+severity = 5
+[BuiltinFunctions::RequireBlockMap]
+severity = 5
+[ControlStructures::ProhibitLabelsWithSpecialBlockNames]
+severity = 5
+[InputOutput::ProhibitOneArgSelect]
+severity = 5
+[ControlStructures::ProhibitYadaOperator]
+severity = 5
+[InputOutput::ProhibitReadlineInForLoop]
+severity = 5
+[Modules::RequireEndWithOne]
+severity = 5
+",
+        true,
+    );
+}
+
 /// `only`, `include`, `exclude`, `force`, `top`, program extensions and a
 /// numbered format.
 #[test]
@@ -544,7 +577,13 @@ verbose = 9
 #[test]
 fn fixtures_exercise_every_policy_and_failure() {
     let corpus = corpus(false);
-    let profile = profile::load("verbose = [%p]\\n\n").expect("the profile");
+    // Every ported policy, whatever its severity: each is raised to the
+    // threshold by name.
+    let mut profile_text = String::from("verbose = [%p]\\n\n");
+    for policy in super::policies::Policy::ALL {
+        writeln!(profile_text, "[{}]\nseverity = 5", policy.short_name()).expect("write");
+    }
+    let profile = profile::load(&profile_text).expect("the profile");
     let mut all = String::new();
     for name in &corpus.files {
         let source = std::fs::read(corpus.dir.path().join(name)).expect("read");

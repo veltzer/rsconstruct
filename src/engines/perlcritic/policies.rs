@@ -1,11 +1,12 @@
-//! The severity-5 policies of `Perl::Critic` 1.156 (the core policies a
-//! default profile enables), each ported from its module.
+//! The policies of `Perl::Critic` 1.156 that are ported: the 22 of severity 5
+//! (the core policies a default profile enables) and, so far, ten of the 28
+//! of severity 4. Each is ported from its module.
 
 use std::collections::{HashMap, HashSet};
 
 use super::document::CriticDoc;
 use super::ppi::version::Version;
-use super::ppi::{Class, DOCUMENT, Doc, Id, is_word, parse};
+use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
 use super::utils::{
     Arg, Fatal, first_arg, is_function_call, is_hash_key, is_method_call, parse_arg_list,
 };
@@ -34,6 +35,17 @@ pub enum Policy {
     ProhibitLeadingZeros,
     ProhibitConditionalDeclarations,
     RequireLexicalLoopIterators,
+    // Severity 4.
+    ProhibitExplicitStdin,
+    ProhibitMultiplePackages,
+    ProhibitConstantPragma,
+    RequireBlockGrep,
+    RequireBlockMap,
+    ProhibitLabelsWithSpecialBlockNames,
+    ProhibitOneArgSelect,
+    ProhibitYadaOperator,
+    ProhibitReadlineInForLoop,
+    RequireEndWithOne,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -58,7 +70,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 32] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -81,6 +93,16 @@ impl Policy {
         Self::ProhibitLeadingZeros,
         Self::ProhibitConditionalDeclarations,
         Self::RequireLexicalLoopIterators,
+        Self::ProhibitExplicitStdin,
+        Self::ProhibitMultiplePackages,
+        Self::ProhibitConstantPragma,
+        Self::RequireBlockGrep,
+        Self::RequireBlockMap,
+        Self::ProhibitLabelsWithSpecialBlockNames,
+        Self::ProhibitOneArgSelect,
+        Self::ProhibitYadaOperator,
+        Self::ProhibitReadlineInForLoop,
+        Self::RequireEndWithOne,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -110,6 +132,18 @@ impl Policy {
             Self::ProhibitLeadingZeros => "ValuesAndExpressions::ProhibitLeadingZeros",
             Self::ProhibitConditionalDeclarations => "Variables::ProhibitConditionalDeclarations",
             Self::RequireLexicalLoopIterators => "Variables::RequireLexicalLoopIterators",
+            Self::ProhibitExplicitStdin => "InputOutput::ProhibitExplicitStdin",
+            Self::ProhibitMultiplePackages => "Modules::ProhibitMultiplePackages",
+            Self::ProhibitConstantPragma => "ValuesAndExpressions::ProhibitConstantPragma",
+            Self::RequireBlockGrep => "BuiltinFunctions::RequireBlockGrep",
+            Self::RequireBlockMap => "BuiltinFunctions::RequireBlockMap",
+            Self::ProhibitLabelsWithSpecialBlockNames => {
+                "ControlStructures::ProhibitLabelsWithSpecialBlockNames"
+            }
+            Self::ProhibitOneArgSelect => "InputOutput::ProhibitOneArgSelect",
+            Self::ProhibitYadaOperator => "ControlStructures::ProhibitYadaOperator",
+            Self::ProhibitReadlineInForLoop => "InputOutput::ProhibitReadlineInForLoop",
+            Self::RequireEndWithOne => "Modules::RequireEndWithOne",
         }
     }
 
@@ -124,16 +158,23 @@ impl Policy {
     /// `applies_to`.
     const fn applies_to(self) -> Class {
         match self {
-            Self::RequireGlobFunction => Class::QuoteLikeReadline,
-            Self::ProhibitInteractiveTest => Class::Operator,
-            Self::ProhibitEvilModules | Self::RequireBarewordIncludes | Self::ProhibitNoStrict => {
-                Class::StatementInclude
-            }
-            Self::RequireFilenameMatchesPackage | Self::RequireUseStrict => Class::Document,
+            Self::RequireGlobFunction | Self::ProhibitExplicitStdin => Class::QuoteLikeReadline,
+            Self::ProhibitInteractiveTest | Self::ProhibitYadaOperator => Class::Operator,
+            Self::ProhibitEvilModules
+            | Self::RequireBarewordIncludes
+            | Self::ProhibitNoStrict
+            | Self::ProhibitConstantPragma => Class::StatementInclude,
+            Self::RequireFilenameMatchesPackage
+            | Self::RequireUseStrict
+            | Self::ProhibitMultiplePackages
+            | Self::RequireEndWithOne => Class::Document,
+            Self::ProhibitLabelsWithSpecialBlockNames => Class::Label,
             Self::ProhibitNestedSubs | Self::ProhibitSubroutinePrototypes => Class::StatementSub,
             Self::ProhibitLeadingZeros => Class::NumberOctal,
             Self::ProhibitConditionalDeclarations => Class::StatementVariable,
-            Self::RequireLexicalLoopIterators => Class::StatementCompound,
+            Self::RequireLexicalLoopIterators | Self::ProhibitReadlineInForLoop => {
+                Class::StatementCompound
+            }
             _ => Class::Word,
         }
     }
@@ -172,6 +213,19 @@ impl Policy {
                 Explanation::Text("Declare variables outside of the condition")
             }
             Self::RequireLexicalLoopIterators => Explanation::Pages(&[108]),
+            Self::ProhibitExplicitStdin => Explanation::Pages(&[216, 220, 221]),
+            Self::ProhibitMultiplePackages => Explanation::Text("Limit to one per file"),
+            Self::ProhibitConstantPragma => Explanation::Pages(&[55]),
+            Self::RequireBlockGrep | Self::RequireBlockMap => Explanation::Pages(&[169]),
+            Self::ProhibitLabelsWithSpecialBlockNames => Explanation::Text(
+                "Use a label that cannot be confused with BEGIN, END, CHECK, INIT, or UNITCHECK blocks.",
+            ),
+            Self::ProhibitOneArgSelect => Explanation::Pages(&[224]),
+            Self::ProhibitYadaOperator => Explanation::Text(
+                "The yada operator is a placeholder for code you have not yet written.",
+            ),
+            Self::ProhibitReadlineInForLoop => Explanation::Pages(&[211]),
+            Self::RequireEndWithOne => Explanation::Text("Must end with a recognizable true value"),
         }
     }
 
@@ -225,7 +279,7 @@ fn found(description: impl Into<Vec<u8>>, element: Id) -> Vec<Found> {
 /// `prepare_to_scan_document`.
 pub fn prepare_to_scan_document(policy: Policy, critic: &CriticDoc) -> Result<bool, Fatal> {
     match policy {
-        Policy::RequireFilenameMatchesPackage => Ok(critic.is_module()),
+        Policy::RequireFilenameMatchesPackage | Policy::RequireEndWithOne => Ok(critic.is_module()),
         Policy::RequireLexicalLoopIterators => {
             let version = critic.highest_explicit_perl_version()?;
             Ok(version.is_none_or(|v| v >= Version::decimal(5, 4)))
@@ -275,6 +329,18 @@ pub fn violates(
         Policy::ProhibitLeadingZeros => prohibit_leading_zeros(settings, critic, elem),
         Policy::ProhibitConditionalDeclarations => prohibit_conditional_declarations(critic, elem),
         Policy::RequireLexicalLoopIterators => require_lexical_loop_iterators(critic, elem)?,
+        Policy::ProhibitExplicitStdin => prohibit_explicit_stdin(critic, elem),
+        Policy::ProhibitMultiplePackages => prohibit_multiple_packages(critic),
+        Policy::ProhibitConstantPragma => prohibit_constant_pragma(critic, elem),
+        Policy::RequireBlockGrep => require_block_form(critic, elem, b"grep"),
+        Policy::RequireBlockMap => require_block_form(critic, elem, b"map"),
+        Policy::ProhibitLabelsWithSpecialBlockNames => {
+            prohibit_labels_with_special_block_names(critic, elem)
+        }
+        Policy::ProhibitOneArgSelect => prohibit_one_arg_select(critic, elem),
+        Policy::ProhibitYadaOperator => prohibit_yada_operator(critic, elem),
+        Policy::ProhibitReadlineInForLoop => prohibit_readline_in_for_loop(critic, elem)?,
+        Policy::RequireEndWithOne => require_end_with_one(critic),
     })
 }
 
@@ -688,6 +754,146 @@ fn require_lexical_loop_iterators(critic: &CriticDoc, elem: Id) -> Result<Vec<Fo
         return Ok(Vec::new());
     }
     Ok(found("Loop iterator is not lexical", elem))
+}
+
+/// `ProhibitExplicitStdin`.
+fn prohibit_explicit_stdin(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    if critic.doc.content(elem) != b"<STDIN>" {
+        return Vec::new();
+    }
+    found(
+        "Use \"<>\" or \"<ARGV>\" or a prompting module instead of \"<STDIN>\"",
+        elem,
+    )
+}
+
+/// `ProhibitMultiplePackages`: every `package` statement after the first.
+fn prohibit_multiple_packages(critic: &CriticDoc) -> Vec<Found> {
+    critic
+        .find(Class::StatementPackage)
+        .iter()
+        .skip(1)
+        .flat_map(|&package| found("Multiple \"package\" declarations", package))
+        .collect()
+}
+
+/// `ProhibitConstantPragma`.
+fn prohibit_constant_pragma(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.include_type(elem).as_deref() == Some(b"use") && doc.include_pragma(elem) == b"constant"
+    {
+        found("Pragma \"constant\" used", elem)
+    } else {
+        Vec::new()
+    }
+}
+
+/// `RequireBlockGrep` and `RequireBlockMap`: the function's first argument
+/// is a block.
+fn require_block_form(critic: &CriticDoc, elem: Id, function: &[u8]) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.content(elem) != function || !is_function_call(doc, elem) {
+        return Vec::new();
+    }
+    let Some(arg) = first_arg(doc, elem) else {
+        return Vec::new();
+    };
+    if doc.isa(arg, Class::StructureBlock) {
+        return Vec::new();
+    }
+    let mut description = b"Expression form of \"".to_vec();
+    description.extend(function);
+    description.push(b'"');
+    found(description, elem)
+}
+
+/// `ProhibitLabelsWithSpecialBlockNames`.
+fn prohibit_labels_with_special_block_names(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let content = critic.doc.content(elem);
+    // `s/ \s* : \z //xms`
+    let label = content
+        .strip_suffix(b":")
+        .map_or(content.as_slice(), |rest| {
+            let end = rest
+                .iter()
+                .rposition(|&c| !is_space(c))
+                .map_or(0, |i| i + 1);
+            &rest[..end]
+        });
+    if matches!(label, b"BEGIN" | b"END" | b"INIT" | b"CHECK" | b"UNITCHECK") {
+        found("Special block name used as label.", elem)
+    } else {
+        Vec::new()
+    }
+}
+
+/// `ProhibitOneArgSelect`.
+fn prohibit_one_arg_select(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.content(elem) != b"select" || !is_function_call(doc, elem) {
+        return Vec::new();
+    }
+    if parse_arg_list(doc, elem).len() == 1 {
+        found("One-argument \"select\" used", elem)
+    } else {
+        Vec::new()
+    }
+}
+
+/// `ProhibitYadaOperator`: `...` with something significant on both sides
+/// is taken for the range operator.
+fn prohibit_yada_operator(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.content(elem) != b"..." {
+        return Vec::new();
+    }
+    if doc.snext_sibling(elem).is_some() && doc.sprevious_sibling(elem).is_some() {
+        return Vec::new();
+    }
+    found("yada operator (...) used", elem)
+}
+
+/// `ProhibitReadlineInForLoop`.
+fn prohibit_readline_in_for_loop(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    if doc.compound_type(elem)? != Some("foreach") {
+        return Ok(Vec::new());
+    }
+    let Some(list) = doc
+        .schildren(elem)
+        .into_iter()
+        .find(|&child| doc.isa(child, Class::StructureList))
+    else {
+        return Ok(Vec::new());
+    };
+    let readline = doc.find_first(list, |d, e| Some(d.isa(e, Class::QuoteLikeReadline)));
+    Ok(readline.map_or_else(Vec::new, |readline| {
+        found("Readline inside \"for\" loop", readline)
+    }))
+}
+
+/// `RequireEndWithOne`: the last statement before `__END__` or `__DATA__`
+/// is `1;`.
+fn require_end_with_one(critic: &CriticDoc) -> Vec<Found> {
+    let doc = &critic.doc;
+    let last = doc.schildren(DOCUMENT).into_iter().rfind(|&child| {
+        !doc.isa(child, Class::StatementEnd) && !doc.isa(child, Class::StatementData)
+    });
+    let Some(last) = last else {
+        return Vec::new();
+    };
+    if doc.class(last) == Class::Statement && is_one_statement(&doc.content(last)) {
+        return Vec::new();
+    }
+    found("Module does not end with \"1;\"", last)
+}
+
+/// `m{\A 1 \s* ; \z}xms`.
+fn is_one_statement(content: &[u8]) -> bool {
+    content
+        .strip_prefix(b"1")
+        .and_then(|rest| rest.strip_suffix(b";"))
+        .is_some_and(|middle| middle.iter().all(|&c| is_space(c)))
 }
 
 /// `$arg->[0] eq $word` (Perl dies for an argument that is not a list).

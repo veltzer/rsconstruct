@@ -4,12 +4,12 @@
 //! the element methods the policies call); `document` the critic's view of
 //! a parsed file (the class index, `## no critic` annotations); `profile`
 //! the `.perlcriticrc`; `policies` the policies of severity 5, the core
-//! set a default profile enables. `check_file` returns what `perlcritic`
+//! set a default profile enables, and those of severity 4 ported so far. `check_file` returns what `perlcritic`
 //! prints for one file: its violations in the profile's format, or the
 //! reason it could not critique the file.
 //!
-//! Not here: policies of lower severities (a profile enabling one is an
-//! error naming it), themes, `%d` diagnostics in the format, and the
+//! Not here: the other policies of severity 4 and those of lower
+//! severities (a profile enabling one is an error naming it), themes, `%d` diagnostics in the format, and the
 //! statistics and colour options.
 
 pub mod document;

@@ -31,6 +31,15 @@ src_dirs = [""]
 
 The 22 policies of severity 5 (`gentle`), which are what Perl::Critic's default profile and the fleet's shared `.perlcriticrc` enable: `BuiltinFunctions::ProhibitSleepViaSelect`, `ProhibitStringyEval`, `RequireGlobFunction`, `ClassHierarchies::ProhibitOneArgBless`, `ControlStructures::ProhibitMutatingListFunctions`, `InputOutput::ProhibitBarewordDirHandles`, `ProhibitBarewordFileHandles`, `ProhibitInteractiveTest`, `ProhibitTwoArgOpen`, `RequireEncodingWithUTF8Layer`, `Modules::ProhibitEvilModules`, `RequireBarewordIncludes`, `RequireFilenameMatchesPackage`, `Subroutines::ProhibitExplicitReturnUndef`, `ProhibitNestedSubs`, `ProhibitReturnSort`, `ProhibitSubroutinePrototypes`, `TestingAndDebugging::ProhibitNoStrict`, `RequireUseStrict`, `ValuesAndExpressions::ProhibitLeadingZeros`, `Variables::ProhibitConditionalDeclarations` and `RequireLexicalLoopIterators`, each with all its parameters, plus `severity` and `maximum_violations_per_document`.
 
+Of the 28 policies of severity 4 (`stern`), ten are implemented so far: `BuiltinFunctions::RequireBlockGrep`, `RequireBlockMap`, `ControlStructures::ProhibitLabelsWithSpecialBlockNames`, `ProhibitYadaOperator`, `InputOutput::ProhibitExplicitStdin`, `ProhibitOneArgSelect`, `ProhibitReadlineInForLoop`, `Modules::ProhibitMultiplePackages`, `RequireEndWithOne` and `ValuesAndExpressions::ProhibitConstantPragma`. Until the other 18 are in, `severity = 4` is still an error (it enables them); a profile turns the implemented ones on by name, raising each to its threshold:
+
+```ini
+severity = 5
+
+[Modules::RequireEndWithOne]
+severity = 5
+```
+
 The profile's global options `severity`, `verbose` (a number or a format, every `%` field except `%d`), `force`, `only`, `include`, `exclude`, `top` and `program-extensions` work as in perlcritic, as do `[Policy]` and `[-Policy]` sections. A profile that enables a policy this port does not implement (say `severity = 4`, or `[CodeLayout::ProhibitHardTabs]` raised to `severity = 5`) is an error naming it, as are `theme` and `single-policy`, so a profile either runs as perlcritic runs it or does not run. Without a profile file, Perl::Critic's defaults apply (severity 5); perlcritic's fallback to `~/.perlcriticrc` is not taken, so the build does not depend on the home directory.
 
 ### Fidelity
