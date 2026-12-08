@@ -232,6 +232,24 @@ impl Comments {
     }
 }
 
+impl Comments {
+    /// The first comment that starts after `start` and before `end`
+    /// (1-based line, 0-based column), and whether it is a block comment:
+    /// the comment node checkstyle would put first in a block that holds
+    /// nothing else.
+    pub fn first_between(&self, start: (i64, i64), end: (i64, i64)) -> Option<(&Comment, bool)> {
+        let single = self.single_line.values().map(|c| (c, false));
+        let block = self.block.values().flatten().map(|c| (c, true));
+        single
+            .chain(block)
+            .filter(|(c, _)| {
+                let at = (c.start_line, c.start_col);
+                start < at && at < end
+            })
+            .min_by_key(|(c, _)| (c.start_line, c.start_col))
+    }
+}
+
 /// `FileContents`: the text and the comments the lexer reported.
 pub struct FileContents {
     pub text: FileText,

@@ -31,6 +31,14 @@ use super::tables::{
     SL_ASSIGN, SLIST, SR_ASSIGN, STAR_ASSIGN, STATIC_IMPORT, STRING_LITERAL, SWITCH_RULE,
     TEXT_BLOCK_LITERAL_BEGIN, TYPE, VARIABLE_DEF,
 };
+use super::tables::{
+    ANNOTATION, AT, INSTANCE_INIT, LCURLY, LITERAL_PRIVATE, LITERAL_THROWS, LITERAL_VOID,
+    STATIC_INIT,
+};
+use super::tables::{
+    ANNOTATION_MEMBER_VALUE_PAIR, BAND, BOR, COMMA, EXTENDS_CLAUSE, FINAL, GE, GT, LE,
+    LITERAL_ELSE, LITERAL_PUBLIC, LT, RESOURCE,
+};
 
 /// A Java exception, as its stack trace's first line prints it.
 pub type Crash = String;
@@ -41,6 +49,8 @@ const NPE: &str = "java.lang.NullPointerException";
 pub struct Ctx<'a> {
     pub ast: &'a Ast,
     pub contents: &'a FileContents,
+    /// The file's path as given: `FileContents.getFileName`.
+    pub file_name: &'a str,
 }
 
 impl Ctx<'_> {
@@ -468,6 +478,35 @@ enum State {
         lambda_statement_end: i32,
         last_variable_resource_statement_end: i32,
     },
+    MutableException {
+        checking_stack: Vec<bool>,
+        checking: bool,
+    },
+    OuterTypeFilename {
+        seen_first_token: bool,
+        has_public: bool,
+        wrong_type: Option<NodeId>,
+    },
+    FinalClass {
+        classes: Vec<ClassDesc>,
+        package_name: String,
+    },
+}
+
+/// `FinalClassCheck.ClassDesc`: what is known of a class being walked.
+struct ClassDesc {
+    qualified_name: String,
+    declared_as_final: bool,
+    declared_as_abstract: bool,
+    constructors: Constructors,
+    with_nested_subclass: bool,
+}
+
+/// The constructors a class declares.
+#[derive(Default)]
+struct Constructors {
+    private: bool,
+    non_private: bool,
 }
 
 /// One configured check, with its state and messages for the current file.
@@ -477,6 +516,51 @@ pub struct Check<'c> {
     pub violations: Vec<Violation>,
 }
 
+const INNER_ASSIGNMENT_TOKENS: [u16; 12] = [
+    ASSIGN,
+    DIV_ASSIGN,
+    PLUS_ASSIGN,
+    MINUS_ASSIGN,
+    STAR_ASSIGN,
+    MOD_ASSIGN,
+    SR_ASSIGN,
+    BSR_ASSIGN,
+    SL_ASSIGN,
+    BXOR_ASSIGN,
+    BOR_ASSIGN,
+    BAND_ASSIGN,
+];
+
+const EMPTY_BLOCK_TOKENS: [u16; 11] = [
+    LITERAL_WHILE,
+    LITERAL_TRY,
+    LITERAL_FINALLY,
+    LITERAL_DO,
+    LITERAL_IF,
+    LITERAL_ELSE,
+    LITERAL_FOR,
+    INSTANCE_INIT,
+    STATIC_INIT,
+    LITERAL_SWITCH,
+    LITERAL_SYNCHRONIZED,
+];
+
+const UNNECESSARY_SEMICOLON_TOKENS: [u16; 13] = [
+    CLASS_DEF,
+    INTERFACE_DEF,
+    ENUM_DEF,
+    ANNOTATION_DEF,
+    VARIABLE_DEF,
+    ANNOTATION_FIELD_DEF,
+    STATIC_INIT,
+    INSTANCE_INIT,
+    CTOR_DEF,
+    METHOD_DEF,
+    ENUM_CONSTANT_DEF,
+    COMPACT_CTOR_DEF,
+    RECORD_DEF,
+];
+
 /// The token types a check is registered for (its default tokens).
 pub const fn tokens(kind: &CheckKind) -> &'static [u16] {
     match kind {
@@ -484,7 +568,7 @@ pub const fn tokens(kind: &CheckKind) -> &'static [u16] {
         CheckKind::CovariantEquals => &[CLASS_DEF, LITERAL_NEW, ENUM_DEF, RECORD_DEF],
         CheckKind::DefaultComesLast { .. } => &[LITERAL_DEFAULT],
         CheckKind::EmptyStatement => &[EMPTY_STAT],
-        CheckKind::EqualsHashCode => &[METHOD_DEF],
+        CheckKind::EqualsHashCode | CheckKind::NoClone | CheckKind::NoFinalizer => &[METHOD_DEF],
         CheckKind::FallThrough { .. } => &[CASE_GROUP],
         CheckKind::ModifiedControlVariable { .. } => &[
             OBJBLOCK,
@@ -531,6 +615,25 @@ pub const fn tokens(kind: &CheckKind) -> &'static [u16] {
             COMPACT_CTOR_DEF,
         ],
         CheckKind::UpperEll => &[NUM_LONG],
+        CheckKind::InnerAssignment => &INNER_ASSIGNMENT_TOKENS,
+        CheckKind::MissingSwitchDefault => &[LITERAL_SWITCH],
+        CheckKind::MultipleVariableDeclarations => &[VARIABLE_DEF],
+        CheckKind::MutableException { .. } => &[CLASS_DEF, VARIABLE_DEF],
+        CheckKind::EmptyBlock { .. } => &EMPTY_BLOCK_TOKENS,
+        CheckKind::EmptyCatchBlock { .. } => &[LITERAL_CATCH],
+        CheckKind::FinalClass => &[CLASS_DEF, CTOR_DEF, PACKAGE_DEF],
+        CheckKind::IllegalThrows { .. } => &[LITERAL_THROWS],
+        CheckKind::ModifierOrder => &[MODIFIERS],
+        CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration => &UNNECESSARY_SEMICOLON_TOKENS,
+        // `beginTree` does all its work.
+        CheckKind::OneTopLevelClass => &[],
+        CheckKind::OuterTypeFilename => &[
+            CLASS_DEF,
+            INTERFACE_DEF,
+            ENUM_DEF,
+            ANNOTATION_DEF,
+            RECORD_DEF,
+        ],
     }
 }
 
@@ -565,7 +668,7 @@ impl<'c> Check<'c> {
     }
 
     /// `beginTree`.
-    pub fn begin_tree(&mut self) {
+    pub fn begin_tree(&mut self, ctx: &Ctx, root: Option<NodeId>) -> Result<(), Crash> {
         self.violations.clear();
         self.state = match &self.module.kind {
             CheckKind::RedundantImport => State::RedundantImport {
@@ -594,8 +697,25 @@ impl<'c> Check<'c> {
                 lambda_statement_end: -1,
                 last_variable_resource_statement_end: -1,
             },
+            CheckKind::MutableException { .. } => State::MutableException {
+                checking_stack: Vec::new(),
+                checking: false,
+            },
+            CheckKind::OuterTypeFilename => State::OuterTypeFilename {
+                seen_first_token: false,
+                has_public: false,
+                wrong_type: None,
+            },
+            CheckKind::FinalClass => State::FinalClass {
+                classes: Vec::new(),
+                package_name: String::new(),
+            },
             _ => State::Stateless,
         };
+        if matches!(self.module.kind, CheckKind::OneTopLevelClass) {
+            self.one_top_level_class(ctx, root)?;
+        }
+        Ok(())
     }
 
     /// `visitToken`.
@@ -647,6 +767,47 @@ impl<'c> Check<'c> {
             CheckKind::UnusedImports { process_javadoc } => {
                 self.unused_imports_visit(ctx, ast, *process_javadoc)
             }
+            CheckKind::InnerAssignment => self.inner_assignment(ctx, ast),
+            CheckKind::MissingSwitchDefault => self.missing_switch_default(ctx, ast),
+            CheckKind::MultipleVariableDeclarations => {
+                self.multiple_variable_declarations(ctx, ast)
+            }
+            CheckKind::MutableException {
+                format,
+                extended_class_name_format,
+            } => self.mutable_exception_visit(ctx, ast, format, extended_class_name_format),
+            CheckKind::NoClone => self.no_argument_method(ctx, ast, "clone", "avoid.clone.method"),
+            CheckKind::NoFinalizer => {
+                self.no_argument_method(ctx, ast, "finalize", "avoid.finalizer.method")
+            }
+            CheckKind::OneTopLevelClass => Ok(()),
+            CheckKind::OuterTypeFilename => self.outer_type_filename_visit(ctx, ast),
+            CheckKind::EmptyBlock { statement } => self.empty_block(ctx, ast, *statement),
+            CheckKind::EmptyCatchBlock {
+                exception_variable_name,
+                comment_format,
+            } => self.empty_catch_block(ctx, ast, exception_variable_name, comment_format),
+            CheckKind::FinalClass => self.final_class_visit(ctx, ast),
+            CheckKind::IllegalThrows {
+                illegal_class_names,
+                ignored_method_names,
+                ignore_overridden_methods,
+            } => {
+                let method = ctx.parent(ast)?;
+                let name = ctx.ast.text(Ctx::some(ctx.find(method, IDENT))?);
+                if ignored_method_names.contains(name)
+                    || *ignore_overridden_methods
+                        && (has_annotation(ctx, method, "Override")?
+                            || has_annotation(ctx, method, "java.lang.Override")?)
+                {
+                    return Ok(());
+                }
+                self.illegal_throws(ctx, ast, illegal_class_names)
+            }
+            CheckKind::ModifierOrder => self.modifier_order(ctx, ast),
+            CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration => {
+                self.unnecessary_semicolon(ctx, ast)
+            }
         }
     }
 
@@ -658,6 +819,21 @@ impl<'c> Check<'c> {
             } => self.modified_control_variable_leave(ctx, ast, *skip_enhanced_for_loop_variable),
             CheckKind::OneStatementPerLine { .. } => {
                 self.one_statement_leave(ctx, ast);
+                Ok(())
+            }
+            CheckKind::FinalClass => self.final_class_leave(ctx, ast),
+            CheckKind::MutableException { .. } => {
+                if ctx.ty(ast) == CLASS_DEF
+                    && let State::MutableException {
+                        checking_stack,
+                        checking,
+                    } = &mut self.state
+                {
+                    // `ArrayDeque.pop`.
+                    *checking = checking_stack
+                        .pop()
+                        .ok_or_else(|| "java.util.NoSuchElementException".to_string())?;
+                }
                 Ok(())
             }
             _ => Ok(()),
@@ -692,9 +868,488 @@ impl<'c> Check<'c> {
                     }
                 }
             }
+            State::OuterTypeFilename {
+                has_public,
+                wrong_type: Some(wrong_type),
+                ..
+            } if !has_public => self.log(ctx, wrong_type, "type.file.mismatch", vec![])?,
             state @ State::OneStatementPerLine { .. } => self.state = state,
             _ => {}
         }
+        Ok(())
+    }
+
+    fn empty_block(&mut self, ctx: &Ctx, ast: NodeId, statement: bool) -> Result<(), Crash> {
+        let Some(left_curly) = ctx.find(ast, SLIST).or_else(|| ctx.find(ast, LCURLY)) else {
+            return Ok(());
+        };
+        let block = vec![Arg::Str(ctx.ast.text(ast).to_string())];
+        if statement {
+            let empty = if ctx.ty(left_curly) == LCURLY {
+                !matches!(
+                    ctx.ty(ctx.next_sibling(left_curly)?),
+                    CASE_GROUP | SWITCH_RULE
+                )
+            } else {
+                ctx.ast.child_count(left_curly) <= 1
+            };
+            if empty {
+                self.log(ctx, left_curly, "block.noStatement", block)?;
+            }
+        } else if !block_has_text(ctx, left_curly)? {
+            self.log(ctx, left_curly, "block.empty", block)?;
+        }
+        Ok(())
+    }
+
+    fn empty_catch_block(
+        &mut self,
+        ctx: &Ctx,
+        ast: NodeId,
+        exception_variable_name: &Regex,
+        comment_format: &Regex,
+    ) -> Result<(), Crash> {
+        let slist = Ctx::some(ctx.find(ast, SLIST))?;
+        // The tree has no comment nodes: a block of comments alone is one
+        // whose first child is its closing brace.
+        let right_curly = ctx.first_child(slist)?;
+        if ctx.ty(right_curly) != RCURLY {
+            return Ok(());
+        }
+        let position = |node: NodeId| {
+            (
+                i64::from(ctx.ast.line(node)),
+                i64::from(ctx.ast.column(node)),
+            )
+        };
+        let comment = ctx
+            .contents
+            .comments
+            .first_between(position(slist), position(right_curly));
+        let matching_comment = comment.is_some_and(|(comment, is_block)| {
+            let (content, is_empty) = comment_first_line(comment, is_block);
+            !is_empty && comment_format.is_match(&content)
+        });
+        let parameter = Ctx::some(ctx.find(ast, PARAMETER_DEF))?;
+        let variable = ctx.ast.text(Ctx::some(ctx.find(parameter, IDENT))?);
+        if !exception_variable_name.is_match(variable) && !matching_comment {
+            self.log(ctx, slist, "catch.block.empty", vec![])?;
+        }
+        Ok(())
+    }
+
+    fn final_class_visit(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        let State::FinalClass {
+            classes,
+            package_name,
+        } = &mut self.state
+        else {
+            return Ok(());
+        };
+        let modifiers = ctx.find(ast, MODIFIERS);
+        match ctx.ty(ast) {
+            PACKAGE_DEF => {
+                let name = ctx.ast.next_sibling(ctx.first_child(ast)?);
+                *package_name = ctx.full_ident(name)?.0;
+            }
+            CLASS_DEF => {
+                if let Some(extends) = ctx.find(ast, EXTENDS_CLAUSE) {
+                    let super_name = ctx.full_ident(ctx.ast.first_child(extends))?.0;
+                    for desc in classes.iter_mut() {
+                        // An unqualified name in `extends` is compared
+                        // with the class's own name alone.
+                        let name = if super_name.contains('.') {
+                            desc.qualified_name.as_str()
+                        } else {
+                            last_name(&desc.qualified_name)
+                        };
+                        if name == super_name {
+                            desc.with_nested_subclass = true;
+                        }
+                    }
+                }
+                let modifiers = Ctx::some(modifiers)?;
+                let class_name = ctx.ast.text(Ctx::some(ctx.find(ast, IDENT))?);
+                let qualified_name = match classes.last() {
+                    Some(outer) => format!("{}.{class_name}", outer.qualified_name),
+                    None if package_name.is_empty() => class_name.to_string(),
+                    None => format!("{package_name}.{class_name}"),
+                };
+                classes.push(ClassDesc {
+                    qualified_name,
+                    declared_as_final: ctx.find(modifiers, FINAL).is_some(),
+                    declared_as_abstract: ctx.find(modifiers, ABSTRACT).is_some(),
+                    constructors: Constructors::default(),
+                    with_nested_subclass: false,
+                });
+            }
+            _ => {
+                if !is_in_enum_block(ctx, ast) && !is_in_block_of(ctx, ast, RECORD_DEF) {
+                    let private = ctx.find(Ctx::some(modifiers)?, LITERAL_PRIVATE).is_some();
+                    let desc = classes.last_mut().ok_or_else(|| NPE.to_string())?;
+                    if private {
+                        desc.constructors.private = true;
+                    } else {
+                        desc.constructors.non_private = true;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn final_class_leave(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        if ctx.ty(ast) != CLASS_DEF {
+            return Ok(());
+        }
+        let State::FinalClass { classes, .. } = &mut self.state else {
+            return Ok(());
+        };
+        let desc = classes
+            .pop()
+            .ok_or_else(|| "java.util.NoSuchElementException".to_string())?;
+        if desc.constructors.private
+            && !desc.declared_as_abstract
+            && !desc.declared_as_final
+            && !desc.constructors.non_private
+            && !desc.with_nested_subclass
+            && !is_in_block_of(ctx, ast, INTERFACE_DEF)
+            && !is_in_block_of(ctx, ast, ANNOTATION_DEF)
+        {
+            let name = last_name(&desc.qualified_name).to_string();
+            self.log(ctx, ast, "final.class", vec![Arg::Str(name)])?;
+        }
+        Ok(())
+    }
+
+    fn illegal_throws(
+        &mut self,
+        ctx: &Ctx,
+        ast: NodeId,
+        illegal_class_names: &HashSet<String>,
+    ) -> Result<(), Crash> {
+        let mut token = ctx.ast.first_child(ast);
+        while let Some(node) = token {
+            let name = ctx.full_ident(Some(node))?.0;
+            if illegal_class_names.contains(&name) {
+                self.log(ctx, node, "illegal.throw", vec![Arg::Str(name)])?;
+            }
+            token = ctx.ast.next_sibling(node);
+        }
+        Ok(())
+    }
+
+    fn modifier_order(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        const JLS_ORDER: [&str; 12] = [
+            "public",
+            "protected",
+            "private",
+            "abstract",
+            "default",
+            "static",
+            "final",
+            "transient",
+            "volatile",
+            "synchronized",
+            "native",
+            "strictfp",
+        ];
+        // The annotations in front are in place; one that follows a
+        // modifier is not, unless it annotates the type.
+        let mut modifiers = ctx
+            .ast
+            .children(ast)
+            .skip_while(|&m| ctx.ty(m) == ANNOTATION)
+            .peekable();
+        if modifiers.peek().is_none() {
+            return Ok(());
+        }
+        let mut index = 0;
+        let mut offending = None;
+        for modifier in modifiers {
+            if ctx.ty(modifier) == ANNOTATION {
+                if !is_annotation_on_type(ctx, modifier)? {
+                    offending = Some(modifier);
+                }
+                break;
+            }
+            while index < JLS_ORDER.len() && JLS_ORDER[index] != ctx.ast.text(modifier) {
+                index += 1;
+            }
+            if index == JLS_ORDER.len() {
+                offending = Some(modifier);
+                break;
+            }
+        }
+        let Some(error) = offending else {
+            return Ok(());
+        };
+        if ctx.ty(error) == ANNOTATION {
+            let at = ctx.first_child(error)?;
+            let name = format!(
+                "{}{}",
+                ctx.ast.text(at),
+                ctx.ast.text(ctx.next_sibling(at)?)
+            );
+            self.log(ctx, error, "annotation.order", vec![Arg::Str(name)])
+        } else {
+            let text = ctx.ast.text(error).to_string();
+            self.log(ctx, error, "mod.order", vec![Arg::Str(text)])
+        }
+    }
+
+    fn unnecessary_semicolon(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        let is_semicolon =
+            |node: Option<NodeId>| -> Result<bool, Crash> { Ok(ctx.ty(Ctx::some(node)?) == SEMI) };
+        let next = ctx.ast.next_sibling(ast);
+        let mut found = None;
+        match ctx.ty(ast) {
+            CLASS_DEF | INTERFACE_DEF | ENUM_DEF | ANNOTATION_DEF | RECORD_DEF => {
+                if !is_outer_most_type(ctx, ast) && is_semicolon(next)? {
+                    self.log(ctx, Ctx::some(next)?, "unnecessary.semicolon", vec![])?;
+                }
+                let block = Ctx::some(ctx.find(ast, OBJBLOCK))?;
+                let first_member = ctx.ast.next_sibling(ctx.first_child(block)?);
+                if is_semicolon(first_member)? {
+                    let first_member = Ctx::some(first_member)?;
+                    if !is_in_enum_block(ctx, first_member) {
+                        found = Some(first_member);
+                    }
+                }
+            }
+            VARIABLE_DEF => {
+                if is_semicolon(ctx.ast.last_child(ast))? && is_semicolon(next)? {
+                    found = next;
+                }
+            }
+            ENUM_CONSTANT_DEF => {
+                if is_semicolon(next)? {
+                    let after = ctx.ast.next_sibling(Ctx::some(next)?);
+                    if is_semicolon(after)? {
+                        found = after;
+                    }
+                }
+            }
+            _ => {
+                if is_semicolon(next)? {
+                    found = next;
+                }
+            }
+        }
+        if let Some(semicolon) = found {
+            self.log(ctx, semicolon, "unnecessary.semicolon", vec![])?;
+        }
+        Ok(())
+    }
+
+    /// `NoClone` and `NoFinalizer`: a method of that name without
+    /// parameters.
+    fn no_argument_method(
+        &mut self,
+        ctx: &Ctx,
+        ast: NodeId,
+        name: &str,
+        key: &'static str,
+    ) -> Result<(), Crash> {
+        let ident = Ctx::some(ctx.find(ast, IDENT))?;
+        if ctx.ast.text(ident) == name {
+            let params = Ctx::some(ctx.find(ast, PARAMETERS))?;
+            if ctx.find(params, PARAMETER_DEF).is_none() {
+                self.log(ctx, ast, key, vec![])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn missing_switch_default(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        let mut member = ctx
+            .find(ast, CASE_GROUP)
+            .or_else(|| ctx.find(ast, SWITCH_RULE));
+        let mut has_default = false;
+        while let Some(group) = member {
+            if ctx.find(group, LITERAL_DEFAULT).is_some() {
+                has_default = true;
+                break;
+            }
+            member = ctx.ast.next_sibling(group);
+        }
+        // A switch expression has to be exhaustive anyway.
+        if !has_default && ctx.ty(ctx.parent(ast)?) != EXPR {
+            self.log(ctx, ast, "missing.switch.default", vec![])?;
+        }
+        Ok(())
+    }
+
+    fn multiple_variable_declarations(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        let Some(mut next) = ctx.ast.next_sibling(ast) else {
+            return Ok(());
+        };
+        let comma_separated = ctx.ty(next) == COMMA;
+        if comma_separated || ctx.ty(next) == SEMI {
+            let Some(after) = ctx.ast.next_sibling(next) else {
+                return Ok(());
+            };
+            next = after;
+        }
+        if ctx.ty(next) != VARIABLE_DEF {
+            return Ok(());
+        }
+        let first = first_node(ctx, ast);
+        if comma_separated {
+            if ctx.ty(ctx.parent(ast)?) != FOR_INIT {
+                self.log(ctx, first, "multiple.variable.declarations.comma", vec![])?;
+            }
+        } else {
+            let mut last = ast;
+            while let Some(child) = ctx.ast.last_child(last) {
+                last = child;
+            }
+            if ctx.ast.line(first_node(ctx, next)) == ctx.ast.line(last) {
+                self.log(ctx, first, "multiple.variable.declarations", vec![])?;
+            }
+        }
+        Ok(())
+    }
+
+    fn inner_assignment(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        const ALLOWED: &[&[u16]] = &[
+            &[EXPR, SLIST],
+            &[VARIABLE_DEF],
+            &[EXPR, ELIST, FOR_INIT],
+            &[EXPR, ELIST, FOR_ITERATOR],
+            &[ANNOTATION_MEMBER_VALUE_PAIR],
+            &[RESOURCE, RESOURCES, RESOURCE_SPECIFICATION],
+            &[EXPR, LAMBDA],
+        ];
+        const CONTROL: &[&[u16]] = &[
+            &[EXPR, LITERAL_DO],
+            &[EXPR, LITERAL_FOR],
+            &[EXPR, LITERAL_WHILE],
+            &[EXPR, LITERAL_IF],
+            &[EXPR, LITERAL_ELSE],
+        ];
+        if in_context(ctx, ast, ALLOWED, &[])? {
+            return Ok(());
+        }
+        // A control statement without braces: `if (x) a = b;`.
+        if in_context(ctx, ast, CONTROL, &[])? {
+            let after = ctx.next_sibling(ctx.parent(ast)?)?;
+            if ctx.ty(after) == SEMI {
+                return Ok(());
+            }
+        }
+        // The `while ((line = read()) != null)` idiom.
+        let parent = ctx.parent(ast)?;
+        if matches!(ctx.ty(parent), EQUAL | GE | GT | LE | LT | NOT_EQUAL)
+            && in_context(
+                ctx,
+                parent,
+                &[&[EXPR, LITERAL_WHILE]],
+                &[LAND, LOR, LNOT, BOR, BAND],
+            )?
+        {
+            return Ok(());
+        }
+        self.log(ctx, ast, "assignment.inner.avoid", vec![])
+    }
+
+    fn mutable_exception_visit(
+        &mut self,
+        ctx: &Ctx,
+        ast: NodeId,
+        format: &Regex,
+        extended_class_name_format: &Regex,
+    ) -> Result<(), Crash> {
+        let State::MutableException {
+            checking_stack,
+            checking,
+        } = &mut self.state
+        else {
+            return Ok(());
+        };
+        if ctx.ty(ast) == CLASS_DEF {
+            checking_stack.push(*checking);
+            let name = ctx.ast.text(Ctx::some(ctx.find(ast, IDENT))?);
+            let extends_exception = ctx.find(ast, EXTENDS_CLAUSE).is_some_and(|extends| {
+                let mut current = extends;
+                while let Some(child) = ctx.ast.last_child(current) {
+                    current = child;
+                }
+                extended_class_name_format.is_match(ctx.ast.text(current))
+            });
+            *checking = format.is_match(name) && extends_exception;
+            return Ok(());
+        }
+        if *checking && ctx.ty(ctx.parent(ast)?) == OBJBLOCK {
+            let modifiers = Ctx::some(ctx.find(ast, MODIFIERS))?;
+            if ctx.find(modifiers, FINAL).is_none() {
+                let name = ctx.ast.text(Ctx::some(ctx.find(ast, IDENT))?).to_string();
+                self.log(ctx, ast, "mutable.exception", vec![Arg::Str(name)])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// `OneTopLevelClass.beginTree`: every top-level type but the public
+    /// one (or the first) is one too many.
+    fn one_top_level_class(&mut self, ctx: &Ctx, root: Option<NodeId>) -> Result<(), Crash> {
+        let is_public = |node: NodeId| -> Result<bool, Crash> {
+            let modifiers = Ctx::some(ctx.find(node, MODIFIERS))?;
+            Ok(ctx.find(modifiers, LITERAL_PUBLIC).is_some())
+        };
+        let type_name = |node: NodeId| -> Result<Vec<Arg>, Crash> {
+            let ident = Ctx::some(ctx.find(node, IDENT))?;
+            Ok(vec![Arg::Str(ctx.ast.text(ident).to_string())])
+        };
+        let mut public_type_found = false;
+        let mut first_type = None;
+        let mut current = root;
+        while let Some(node) = current {
+            if is_type_declaration(ctx.ty(node)) {
+                if is_public(node)? {
+                    public_type_found = true;
+                }
+                if first_type.is_none() {
+                    first_type = Some(node);
+                } else if !is_public(node)? {
+                    self.log(ctx, node, "one.top.level.class", type_name(node)?)?;
+                }
+            }
+            current = ctx.ast.next_sibling(node);
+        }
+        if public_type_found {
+            let first = Ctx::some(first_type)?;
+            if !is_public(first)? {
+                self.log(ctx, first, "one.top.level.class", type_name(first)?)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn outer_type_filename_visit(&mut self, ctx: &Ctx, ast: NodeId) -> Result<(), Crash> {
+        let State::OuterTypeFilename {
+            seen_first_token,
+            has_public,
+            wrong_type,
+        } = &mut self.state
+        else {
+            return Ok(());
+        };
+        if *seen_first_token {
+            let modifiers = Ctx::some(ctx.find(ast, MODIFIERS))?;
+            if ctx.find(modifiers, LITERAL_PUBLIC).is_some() && ctx.ast.parent(ast).is_none() {
+                *has_public = true;
+            }
+        } else {
+            // The file's name without its directory and its last extension.
+            let name = ctx.file_name.rsplit('/').next().unwrap_or(ctx.file_name);
+            let name = name.rfind('.').map_or(name, |dot| &name[..dot]);
+            let outer = ctx.ast.text(Ctx::some(ctx.find(ast, IDENT))?);
+            if name != outer {
+                *wrong_type = Some(ast);
+            }
+        }
+        *seen_first_token = true;
         Ok(())
     }
 
@@ -1169,6 +1824,187 @@ impl<'c> Check<'c> {
 }
 
 /// `^java\.lang\.[a-zA-Z]+$`.
+/// The part of a qualified name after its last dot.
+fn last_name(qualified_name: &str) -> &str {
+    qualified_name.rsplit('.').next().unwrap_or(qualified_name)
+}
+
+/// `ScopeUtil.isInBlockOf`: the nearest enclosing type, or `new` of an
+/// anonymous class, is of this type.
+fn is_in_block_of(ctx: &Ctx, node: NodeId, ty: u16) -> bool {
+    let mut token = ctx.ast.parent(node);
+    while let Some(t) = token {
+        let found = ctx.ty(t);
+        if found == ty {
+            return true;
+        }
+        if found == LITERAL_NEW || is_type_declaration(found) {
+            return false;
+        }
+        token = ctx.ast.parent(t);
+    }
+    false
+}
+
+/// `ScopeUtil.isInEnumBlock`, which a record does not end.
+fn is_in_enum_block(ctx: &Ctx, node: NodeId) -> bool {
+    let mut token = ctx.ast.parent(node);
+    while let Some(t) = token {
+        match ctx.ty(t) {
+            ENUM_DEF => return true,
+            INTERFACE_DEF | ANNOTATION_DEF | CLASS_DEF | LITERAL_NEW => return false,
+            _ => token = ctx.ast.parent(t),
+        }
+    }
+    false
+}
+
+/// `ScopeUtil.isOuterMostType`: no type encloses the node.
+fn is_outer_most_type(ctx: &Ctx, node: NodeId) -> bool {
+    let mut parent = ctx.ast.parent(node);
+    while let Some(p) = parent {
+        if is_type_declaration(ctx.ty(p)) {
+            return false;
+        }
+        parent = ctx.ast.parent(p);
+    }
+    true
+}
+
+/// `AnnotationUtil.containsAnnotation` for a method or a constructor.
+fn has_annotation(ctx: &Ctx, definition: NodeId, annotation: &str) -> Result<bool, Crash> {
+    let holder = Ctx::some(ctx.find(definition, MODIFIERS))?;
+    for child in ctx.ast.children(holder) {
+        if ctx.ty(child) == ANNOTATION {
+            let at = Ctx::some(ctx.find(child, AT))?;
+            if ctx.full_ident(ctx.ast.next_sibling(at))?.0 == annotation {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+/// `ModifierOrderCheck.isAnnotationOnType`: an annotation after the
+/// modifiers of a variable, a parameter, a constructor or a method that
+/// returns something may belong to the type.
+fn is_annotation_on_type(ctx: &Ctx, modifier: NodeId) -> Result<bool, Crash> {
+    let definition = ctx.parent(ctx.parent(modifier)?)?;
+    Ok(match ctx.ty(definition) {
+        VARIABLE_DEF | PARAMETER_DEF | CTOR_DEF => true,
+        METHOD_DEF => {
+            let return_type = Ctx::some(ctx.find(definition, TYPE))?;
+            ctx.ty(Ctx::some(ctx.ast.last_child(return_type))?) != LITERAL_VOID
+        }
+        _ => false,
+    })
+}
+
+/// `EmptyBlockCheck.hasText`: something other than white space stands
+/// between the braces.
+fn block_has_text(ctx: &Ctx, slist: NodeId) -> Result<bool, Crash> {
+    let right_curly = match ctx.find(slist, RCURLY) {
+        Some(found) => found,
+        None => Ctx::some(ctx.find(ctx.parent(slist)?, RCURLY))?,
+    };
+    let (line, col) = (
+        i64::from(ctx.ast.line(slist)),
+        i64::from(ctx.ast.column(slist)),
+    );
+    let (end_line, end_col) = (
+        i64::from(ctx.ast.line(right_curly)),
+        i64::from(ctx.ast.column(right_curly)),
+    );
+    let first = ctx.contents.line(line - 1)?;
+    if line == end_line {
+        return Ok(!is_blank(substring(first, col + 1, end_col)?));
+    }
+    let first = substring(first, col + 1, crate::numeric::to_i64(first.len()))?;
+    let last = substring(ctx.contents.line(end_line - 1)?, 0, end_col)?;
+    if !(is_blank(first) && is_blank(last)) {
+        return Ok(true);
+    }
+    for index in line..end_line - 1 {
+        if !is_blank(ctx.contents.line(index)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// `EmptyCatchBlockCheck.getCommentFirstLine`: the text of a `//` comment,
+/// or the first line of a block comment that is not empty, and whether
+/// checkstyle's own string is empty. A `//` comment's string ends with its
+/// line terminator, which is left out here so that `$` in `commentFormat`
+/// matches where Java's does.
+fn comment_first_line(comment: &Comment, is_block: bool) -> (String, bool) {
+    let mut lines: Vec<&[u16]> = comment.text.iter().map(Vec::as_slice).collect();
+    if let Some(first) = lines.first_mut() {
+        *first = first.get(2..).unwrap_or_default();
+    }
+    if !is_block {
+        let text = lines.first().copied().unwrap_or_default();
+        return (String::from_utf16_lossy(text), false);
+    }
+    if let Some(last) = lines.last_mut() {
+        *last = last.get(..last.len().saturating_sub(2)).unwrap_or_default();
+    }
+    lines.iter().find(|line| !line.is_empty()).map_or_else(
+        // Lines all empty: the string is its line terminators.
+        || ("\n".repeat(lines.len() - 1), lines.len() == 1),
+        |line| (String::from_utf16_lossy(line), false),
+    )
+}
+
+/// `TokenUtil.isTypeDeclaration`.
+const fn is_type_declaration(ty: u16) -> bool {
+    matches!(
+        ty,
+        CLASS_DEF | INTERFACE_DEF | ANNOTATION_DEF | ENUM_DEF | RECORD_DEF
+    )
+}
+
+/// `CheckUtil.getFirstNode`: the node of a subtree that comes first in the
+/// source.
+fn first_node(ctx: &Ctx, node: NodeId) -> NodeId {
+    let mut current = node;
+    let mut child = ctx.ast.first_child(node);
+    while let Some(c) = child {
+        let candidate = first_node(ctx, c);
+        let (line, current_line) = (ctx.ast.line(candidate), ctx.ast.line(current));
+        if line < current_line
+            || line == current_line && ctx.ast.column(candidate) < ctx.ast.column(current)
+        {
+            current = candidate;
+        }
+        child = ctx.ast.next_sibling(c);
+    }
+    current
+}
+
+/// `InnerAssignmentCheck.isInContext`: the node's ancestors, those of the
+/// `skip` types passed over, are one of the chains.
+fn in_context(ctx: &Ctx, ast: NodeId, contexts: &[&[u16]], skip: &[u16]) -> Result<bool, Crash> {
+    for chain in contexts {
+        let mut current = ast;
+        let mut found = false;
+        for &ty in *chain {
+            current = ctx.parent(current)?;
+            while skip.contains(&ctx.ty(current)) {
+                current = ctx.parent(current)?;
+            }
+            found = ctx.ty(current) == ty;
+            if !found {
+                break;
+            }
+        }
+        if found {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn is_java_lang_type(name: &str) -> bool {
     name.strip_prefix("java.lang.")
         .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphabetic()))
@@ -1388,7 +2224,7 @@ pub fn walk(ctx: &Ctx, root: Option<NodeId>, checks: &mut [Check<'_>]) -> Result
         }
     }
     for check in checks.iter_mut() {
-        check.begin_tree();
+        check.begin_tree(ctx, root)?;
     }
     let mut cur = root;
     while let Some(node) = cur {

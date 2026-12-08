@@ -8,7 +8,7 @@
 //! Only the modules this port implements are accepted; any other module,
 //! and any property whose effect is not reproduced, is an error naming it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use anyhow::{Result, anyhow, bail};
 use regex::Regex;
@@ -46,6 +46,35 @@ pub enum CheckKind {
         process_javadoc: bool,
     },
     UpperEll,
+    InnerAssignment,
+    MissingSwitchDefault,
+    MultipleVariableDeclarations,
+    /// `format` is searched for in the class name; `extended_class_name_format`
+    /// has to match the whole name of the class it extends.
+    MutableException {
+        format: Regex,
+        extended_class_name_format: Regex,
+    },
+    NoClone,
+    NoFinalizer,
+    OneTopLevelClass,
+    OuterTypeFilename,
+    /// `option`: `statement` (true) or `text`.
+    EmptyBlock {
+        statement: bool,
+    },
+    EmptyCatchBlock {
+        exception_variable_name: Regex,
+        comment_format: Regex,
+    },
+    FinalClass,
+    IllegalThrows {
+        illegal_class_names: HashSet<String>,
+        ignored_method_names: HashSet<String>,
+        ignore_overridden_methods: bool,
+    },
+    ModifierOrder,
+    UnnecessarySemicolonAfterTypeMemberDeclaration,
 }
 
 /// The `TreeWalker` checks by name, with their package.
@@ -53,15 +82,32 @@ const CHECKS: &[(&str, &str)] = &[
     ("ArrayTypeStyle", "checks"),
     ("CovariantEquals", "checks.coding"),
     ("DefaultComesLast", "checks.coding"),
+    ("EmptyBlock", "checks.blocks"),
+    ("EmptyCatchBlock", "checks.blocks"),
     ("EmptyStatement", "checks.coding"),
     ("EqualsHashCode", "checks.coding"),
     ("FallThrough", "checks.coding"),
+    ("FinalClass", "checks.design"),
+    ("IllegalThrows", "checks.coding"),
+    ("InnerAssignment", "checks.coding"),
+    ("MissingSwitchDefault", "checks.coding"),
     ("ModifiedControlVariable", "checks.coding"),
+    ("ModifierOrder", "checks.modifier"),
+    ("MultipleVariableDeclarations", "checks.coding"),
+    ("MutableException", "checks.design"),
+    ("NoClone", "checks.coding"),
+    ("NoFinalizer", "checks.coding"),
+    ("OneTopLevelClass", "checks.design"),
     ("OneStatementPerLine", "checks.coding"),
+    ("OuterTypeFilename", "checks"),
     ("RedundantImport", "checks.imports"),
     ("SimplifyBooleanExpression", "checks.coding"),
     ("SimplifyBooleanReturn", "checks.coding"),
     ("StringLiteralEquality", "checks.coding"),
+    (
+        "UnnecessarySemicolonAfterTypeMemberDeclaration",
+        "checks.coding",
+    ),
     ("UnusedImports", "checks.imports"),
     ("UpperEll", "checks"),
 ];
@@ -84,6 +130,22 @@ impl CheckKind {
             Self::StringLiteralEquality => "StringLiteralEquality",
             Self::UnusedImports { .. } => "UnusedImports",
             Self::UpperEll => "UpperEll",
+            Self::InnerAssignment => "InnerAssignment",
+            Self::MissingSwitchDefault => "MissingSwitchDefault",
+            Self::MultipleVariableDeclarations => "MultipleVariableDeclarations",
+            Self::MutableException { .. } => "MutableException",
+            Self::NoClone => "NoClone",
+            Self::NoFinalizer => "NoFinalizer",
+            Self::OneTopLevelClass => "OneTopLevelClass",
+            Self::OuterTypeFilename => "OuterTypeFilename",
+            Self::EmptyBlock { .. } => "EmptyBlock",
+            Self::EmptyCatchBlock { .. } => "EmptyCatchBlock",
+            Self::FinalClass => "FinalClass",
+            Self::IllegalThrows { .. } => "IllegalThrows",
+            Self::ModifierOrder => "ModifierOrder",
+            Self::UnnecessarySemicolonAfterTypeMemberDeclaration => {
+                "UnnecessarySemicolonAfterTypeMemberDeclaration"
+            }
         }
     }
 }
@@ -371,6 +433,166 @@ fn resolve_name<'a>(name: &str, known: &[(&'a str, &str)]) -> Option<&'a str> {
     })
 }
 
+/// The `tokens` property, removed from the list once it is checked.
+fn check_tokens(name: &str, kind: &CheckKind, props: &mut Vec<(String, String)>) -> Result<()> {
+    // These two take more tokens than their defaults, and none is required:
+    // `tokens` would change what they look at, which is not reproduced.
+    if matches!(
+        kind,
+        CheckKind::EmptyBlock { .. } | CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration
+    ) && props.iter().any(|(n, _)| n == "tokens")
+    {
+        bail!("icheckstyle does not implement property 'tokens' of module {name}");
+    }
+    // `tokens`: these checks accept exactly their default tokens, so the
+    // property can only restate them.
+    if let Some(i) = props.iter().position(|(n, _)| n == "tokens") {
+        let (_, value) = props.remove(i);
+        let accepted = super::checks::tokens(kind);
+        for token in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
+            let ty = super::tables::TOKEN_NAMES.iter().position(|n| *n == token);
+            let known = ty.is_some_and(|t| u16::try_from(t).is_ok_and(|t| accepted.contains(&t)))
+                || token_type_name_matches(token, accepted);
+            if !known {
+                bail!(
+                    "cannot initialize module {name} - Token \"{token}\" was not found in Acceptable tokens list in check {name}"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A bool property, removed from the list; `default` when it is not set.
+fn take_bool(
+    props: &mut Vec<(String, String)>,
+    module: &str,
+    prop: &str,
+    default: bool,
+) -> Result<bool> {
+    take(props, prop).map_or(Ok(default), |value| parse_bool(module, prop, &value))
+}
+
+/// The checks added with rsconstruct 0.9.215.
+fn added_check_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<CheckKind> {
+    Ok(match name {
+        "InnerAssignment" => CheckKind::InnerAssignment,
+        "MissingSwitchDefault" => CheckKind::MissingSwitchDefault,
+        "MultipleVariableDeclarations" => CheckKind::MultipleVariableDeclarations,
+        "MutableException" => {
+            const DEFAULT: &str = "^.*Exception$|^.*Error$|^.*Throwable$";
+            let mut pattern = |prop: &str| -> Result<String> {
+                let value = props
+                    .iter()
+                    .position(|(n, _)| n == prop)
+                    .map_or_else(|| DEFAULT.to_string(), |i| props.remove(i).1);
+                Regex::new(&value).map_err(|e| {
+                    anyhow!("cannot initialize module MutableException - {prop} {value:?}: {e}")
+                })?;
+                Ok(value)
+            };
+            let format = pattern("format")?;
+            let extended = pattern("extendedClassNameFormat")?;
+            CheckKind::MutableException {
+                format: Regex::new(&format)?,
+                // `Matcher.matches`: the whole name.
+                extended_class_name_format: Regex::new(&format!("^(?:{extended})$"))?,
+            }
+        }
+        "NoClone" => CheckKind::NoClone,
+        "NoFinalizer" => CheckKind::NoFinalizer,
+        "OneTopLevelClass" => CheckKind::OneTopLevelClass,
+        "OuterTypeFilename" => CheckKind::OuterTypeFilename,
+        "EmptyBlock" => {
+            let option = take(props, "option").unwrap_or_else(|| "statement".to_string());
+            let statement = match option.trim().to_uppercase().as_str() {
+                "STATEMENT" => true,
+                "TEXT" => false,
+                _ => bail!(
+                    "cannot initialize module EmptyBlock - Cannot set property 'option' to '{option}'"
+                ),
+            };
+            CheckKind::EmptyBlock { statement }
+        }
+        "EmptyCatchBlock" => {
+            let mut pattern = |prop: &str, default: &str| -> Result<Regex> {
+                let value = take(props, prop).unwrap_or_else(|| default.to_string());
+                Regex::new(&value).map_err(|e| {
+                    anyhow!("cannot initialize module EmptyCatchBlock - {prop} {value:?}: {e}")
+                })
+            };
+            CheckKind::EmptyCatchBlock {
+                exception_variable_name: pattern("exceptionVariableName", "^$")?,
+                comment_format: pattern("commentFormat", ".*")?,
+            }
+        }
+        "FinalClass" => CheckKind::FinalClass,
+        "IllegalThrows" => {
+            let ignore_overridden_methods =
+                take_bool(props, name, "ignoreOverriddenMethods", true)?;
+            // `CheckUtil.parseClassNames`: a qualified name brings its
+            // short name along.
+            let illegal_class_names = take(props, "illegalClassNames").map_or_else(
+                || {
+                    [
+                        "Error",
+                        "RuntimeException",
+                        "Throwable",
+                        "java.lang.Error",
+                        "java.lang.RuntimeException",
+                        "java.lang.Throwable",
+                    ]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+                },
+                |value| {
+                    let mut names = HashSet::new();
+                    for name in string_array(&value) {
+                        if let Some(dot) = name.rfind('.')
+                            && dot < name.len() - 1
+                        {
+                            names.insert(name[dot + 1..].to_string());
+                        }
+                        names.insert(name);
+                    }
+                    names
+                },
+            );
+            let ignored_method_names = take(props, "ignoredMethodNames").map_or_else(
+                || HashSet::from(["finalize".to_string()]),
+                |value| string_array(&value).into_iter().collect(),
+            );
+            CheckKind::IllegalThrows {
+                illegal_class_names,
+                ignored_method_names,
+                ignore_overridden_methods,
+            }
+        }
+        "ModifierOrder" => CheckKind::ModifierOrder,
+        "UnnecessarySemicolonAfterTypeMemberDeclaration" => {
+            CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration
+        }
+        other => bail!("icheckstyle does not implement module '{other}'"),
+    })
+}
+
+/// Remove a property and give its value.
+fn take(props: &mut Vec<(String, String)>, name: &str) -> Option<String> {
+    let index = props.iter().position(|(n, _)| n == name)?;
+    Some(props.remove(index).1)
+}
+
+/// A `String[]` property: split at commas, trimmed, empty items dropped.
+fn string_array(value: &str) -> Vec<String> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|item| !item.is_empty())
+        .map(ToString::to_string)
+        .collect()
+}
+
 fn unknown_property(module: &str, name: &str) -> anyhow::Error {
     anyhow!(
         "cannot initialize module {module} - Property '{name}' does not exist, please check the documentation"
@@ -454,27 +676,23 @@ fn check_module(element: Element, inherited: &Common) -> Result<CheckModule> {
         );
     }
     let common = common(name, &mut props, inherited, messages)?;
-    let mut get_bool = |prop: &str, default: bool| -> Result<bool> {
-        props.iter().position(|(n, _)| n == prop).map_or_else(
-            || Ok(default),
-            |i| {
-                let (n, v) = props.remove(i);
-                parse_bool(name, &n, &v)
-            },
-        )
-    };
     let kind = match name {
         "ArrayTypeStyle" => CheckKind::ArrayTypeStyle {
-            java_style: get_bool("javaStyle", true)?,
+            java_style: take_bool(&mut props, name, "javaStyle", true)?,
         },
         "CovariantEquals" => CheckKind::CovariantEquals,
         "DefaultComesLast" => CheckKind::DefaultComesLast {
-            skip_if_last_and_shared_with_case: get_bool("skipIfLastAndSharedWithCase", false)?,
+            skip_if_last_and_shared_with_case: take_bool(
+                &mut props,
+                name,
+                "skipIfLastAndSharedWithCase",
+                false,
+            )?,
         },
         "EmptyStatement" => CheckKind::EmptyStatement,
         "EqualsHashCode" => CheckKind::EqualsHashCode,
         "FallThrough" => {
-            let check_last_case_group = get_bool("checkLastCaseGroup", false)?;
+            let check_last_case_group = take_bool(&mut props, name, "checkLastCaseGroup", false)?;
             let pattern = props
                 .iter()
                 .position(|(n, _)| n == "reliefPattern")
@@ -491,36 +709,32 @@ fn check_module(element: Element, inherited: &Common) -> Result<CheckModule> {
             }
         }
         "ModifiedControlVariable" => CheckKind::ModifiedControlVariable {
-            skip_enhanced_for_loop_variable: get_bool("skipEnhancedForLoopVariable", false)?,
+            skip_enhanced_for_loop_variable: take_bool(
+                &mut props,
+                name,
+                "skipEnhancedForLoopVariable",
+                false,
+            )?,
         },
         "OneStatementPerLine" => CheckKind::OneStatementPerLine {
-            treat_try_resources_as_statement: get_bool("treatTryResourcesAsStatement", false)?,
+            treat_try_resources_as_statement: take_bool(
+                &mut props,
+                name,
+                "treatTryResourcesAsStatement",
+                false,
+            )?,
         },
         "RedundantImport" => CheckKind::RedundantImport,
         "SimplifyBooleanExpression" => CheckKind::SimplifyBooleanExpression,
         "SimplifyBooleanReturn" => CheckKind::SimplifyBooleanReturn,
         "StringLiteralEquality" => CheckKind::StringLiteralEquality,
         "UnusedImports" => CheckKind::UnusedImports {
-            process_javadoc: get_bool("processJavadoc", true)?,
+            process_javadoc: take_bool(&mut props, name, "processJavadoc", true)?,
         },
-        _ => CheckKind::UpperEll,
+        "UpperEll" => CheckKind::UpperEll,
+        _ => added_check_kind(name, &mut props)?,
     };
-    // `tokens`: these checks accept exactly their default tokens, so the
-    // property can only restate them.
-    if let Some(i) = props.iter().position(|(n, _)| n == "tokens") {
-        let (_, value) = props.remove(i);
-        let accepted = super::checks::tokens(&kind);
-        for token in value.split(',').map(str::trim).filter(|t| !t.is_empty()) {
-            let ty = super::tables::TOKEN_NAMES.iter().position(|n| *n == token);
-            let known = ty.is_some_and(|t| u16::try_from(t).is_ok_and(|t| accepted.contains(&t)))
-                || token_type_name_matches(token, accepted);
-            if !known {
-                bail!(
-                    "cannot initialize module {name} - Token \"{token}\" was not found in Acceptable tokens list in check {name}"
-                );
-            }
-        }
-    }
+    check_tokens(name, &kind, &mut props)?;
     if let Some((prop, _)) = props.first() {
         return Err(unknown_property(name, prop));
     }

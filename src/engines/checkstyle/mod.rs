@@ -171,7 +171,7 @@ pub fn check_file(name: &str, bytes: &[u8], config: &Config) -> Outcome {
                 }
                 let file_contents =
                     contents.get_or_insert_with(|| FileContents::new(FileText::new(bytes)));
-                match walk_file(file_contents, checks) {
+                match walk_file(name, file_contents, checks) {
                     Ok(found) => messages.extend(found),
                     Err(failure) => return Outcome::Failed(failure),
                 }
@@ -184,6 +184,7 @@ pub fn check_file(name: &str, bytes: &[u8], config: &Config) -> Outcome {
 /// Parse the file (its comments are recorded on the way) and run the
 /// checks over the tree.
 fn walk_file(
+    file_name: &str,
     contents: &mut FileContents,
     modules: &[config::CheckModule],
 ) -> Result<Vec<Message>, Failure> {
@@ -194,6 +195,7 @@ fn walk_file(
     let ctx = Ctx {
         ast: &ast,
         contents,
+        file_name,
     };
     let mut checks: Vec<Check> = modules.iter().map(Check::new).collect();
     let crash = Failure::exception;

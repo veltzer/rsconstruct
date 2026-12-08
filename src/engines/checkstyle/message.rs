@@ -72,6 +72,27 @@ pub fn default_pattern(key: &str) -> &'static str {
         "modified.control.variable" => "Control variable ''{0}'' is modified.",
         "multiple.statements.line" => "Only one statement per line allowed.",
         "import.unused" => "Unused import - {0}.",
+        "block.noStatement" => "Must have at least one statement.",
+        "block.empty" => "Empty {0} block.",
+        "catch.block.empty" => "Empty catch block.",
+        "final.class" => "Class {0} should be declared as final.",
+        "illegal.throw" => "Throwing ''{0}'' is not allowed.",
+        "annotation.order" => {
+            "''{0}'' annotation modifier does not precede non-annotation modifiers."
+        }
+        "mod.order" => "''{0}'' modifier out of order with the JLS suggestions.",
+        "unnecessary.semicolon" => "Unnecessary semicolon.",
+        "assignment.inner.avoid" => "Inner assignments should be avoided.",
+        "missing.switch.default" => "switch without \"default\" clause.",
+        "multiple.variable.declarations" => "Only one variable definition per line allowed.",
+        "multiple.variable.declarations.comma" => {
+            "Each variable declaration must be in its own statement."
+        }
+        "mutable.exception" => "The field ''{0}'' must be declared final.",
+        "avoid.clone.method" => "Avoid using clone method.",
+        "avoid.finalizer.method" => "Avoid using finalizer method.",
+        "one.top.level.class" => "Top-level class {0} has to reside in its own source file.",
+        "type.file.mismatch" => "The name of the outer type and the file do not match.",
         "noNewlineAtEOF" => "File does not end with a newline.",
         "wrong.line.end" => {
             "Expected line ending for file is LF(\\n), but CRLF(\\r\\n) is detected."

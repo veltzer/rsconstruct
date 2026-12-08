@@ -359,15 +359,29 @@ const ALL_CHECKS: &str = r#"<module name="NewlineAtEndOfFile"/>
   <module name="ArrayTypeStyle"/>
   <module name="CovariantEquals"/>
   <module name="DefaultComesLast"/>
+  <module name="EmptyBlock"/>
+  <module name="EmptyCatchBlock"/>
   <module name="EmptyStatement"/>
   <module name="EqualsHashCode"/>
   <module name="FallThrough"/>
+  <module name="FinalClass"/>
+  <module name="IllegalThrows"/>
+  <module name="InnerAssignment"/>
+  <module name="MissingSwitchDefault"/>
   <module name="ModifiedControlVariable"/>
+  <module name="ModifierOrder"/>
+  <module name="MultipleVariableDeclarations"/>
+  <module name="MutableException"/>
+  <module name="NoClone"/>
+  <module name="NoFinalizer"/>
   <module name="OneStatementPerLine"/>
+  <module name="OneTopLevelClass"/>
+  <module name="OuterTypeFilename"/>
   <module name="RedundantImport"/>
   <module name="SimplifyBooleanExpression"/>
   <module name="SimplifyBooleanReturn"/>
   <module name="StringLiteralEquality"/>
+  <module name="UnnecessarySemicolonAfterTypeMemberDeclaration"/>
   <module name="UnusedImports"/>
   <module name="UpperEll"/>
 </module>"#;
@@ -392,6 +406,16 @@ fn non_default_properties_match_checkstyle() {
   <module name="RedundantImport"><message key="import.duplicate" value="dup at {0}: {1}"/></module>
   <module name="CovariantEquals"/><module name="EqualsHashCode"/><module name="SimplifyBooleanExpression"/>
   <module name="SimplifyBooleanReturn"/><module name="StringLiteralEquality"/>
+  <module name="MutableException"><property name="format" value="^.*(Exception|So)$"/><property name="extendedClassNameFormat" value="Exc.*|Error"/></module>
+  <module name="NoClone"><property name="severity" value="warning"/></module>
+  <module name="OneTopLevelClass"><message key="one.top.level.class" value="move {0} out"/></module>
+  <module name="InnerAssignment"><property name="id" value="inner"/></module>
+  <module name="MissingSwitchDefault"/><module name="MultipleVariableDeclarations"/>
+  <module name="NoFinalizer"/><module name="OuterTypeFilename"/>
+  <module name="EmptyBlock"><property name="option" value=" Text "/></module>
+  <module name="EmptyCatchBlock"><property name="exceptionVariableName" value="expected|ignore"/><property name="commentFormat" value="^ a block"/></module>
+  <module name="IllegalThrows"><property name="illegalClassNames" value="java.io.IOException, NullPointerException"/><property name="ignoredMethodNames" value="other,,hashCode"/><property name="ignoreOverriddenMethods" value="false"/></module>
+  <module name="FinalClass"/><module name="ModifierOrder"/><module name="UnnecessarySemicolonAfterTypeMemberDeclaration"/>
 </module>"#;
     assert_same(&checker(r#"<property name="tabWidth" value="4"/>"#, body));
 }
@@ -428,11 +452,25 @@ fn fixtures_exercise_every_check_and_failure() {
         "ArrayTypeStyle",
         "CovariantEquals",
         "DefaultComesLast",
+        "EmptyBlock",
+        "EmptyCatchBlock",
         "EmptyStatement",
         "EqualsHashCode",
         "FallThrough",
+        "FinalClass",
+        "IllegalThrows",
+        "ModifierOrder",
+        "UnnecessarySemicolonAfterTypeMemberDeclaration",
+        "InnerAssignment",
+        "MissingSwitchDefault",
         "ModifiedControlVariable",
+        "MultipleVariableDeclarations",
+        "MutableException",
+        "NoClone",
+        "NoFinalizer",
         "OneStatementPerLine",
+        "OneTopLevelClass",
+        "OuterTypeFilename",
         "RedundantImport",
         "SimplifyBooleanExpression",
         "SimplifyBooleanReturn",
