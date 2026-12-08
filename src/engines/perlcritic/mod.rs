@@ -4,12 +4,11 @@
 //! the element methods the policies call); `document` the critic's view of
 //! a parsed file (the class index, `## no critic` annotations); `profile`
 //! the `.perlcriticrc`; `policies` the policies of severity 5, the core
-//! set a default profile enables, and those of severity 4 ported so far. `check_file` returns what `perlcritic`
+//! set a default profile enables, and those of severity 4. `check_file` returns what `perlcritic`
 //! prints for one file: its violations in the profile's format, or the
 //! reason it could not critique the file.
 //!
-//! Not here: the other policies of severity 4 and those of lower
-//! severities (a profile enabling one is an error naming it), themes, `%d` diagnostics in the format, and the
+//! Not here: policies of lower severities (a profile enabling one is an error naming it), themes, `%d` diagnostics in the format, and the
 //! statistics and colour options.
 
 pub mod document;
@@ -47,6 +46,9 @@ struct Violation {
     description: Vec<u8>,
     location: Location,
     element: usize,
+    /// The content of the newline token the violation is on, when it is on
+    /// one the policy made (see `policies::Newline`).
+    newline: Option<Vec<u8>>,
 }
 
 /// Critique one file.
@@ -60,6 +62,7 @@ pub fn check_file(name: &str, source: &[u8], profile: &Profile) -> Outcome {
         }
     };
     let mut critic = CriticDoc::new(doc, name.as_bytes(), &profile.program_extensions);
+    critic.source = source.to_vec();
     if !profile.force {
         let names: Vec<String> = profile
             .policies
@@ -111,15 +114,29 @@ fn critique_policy(
         for Found {
             description,
             element,
+            newline,
         } in violates(policy, &config.settings, critic, element)?
         {
-            let location = critic.doc.location(element).unwrap_or(Location {
-                line: 0,
-                character: 0,
-                column: 0,
-                logical_line: 0,
-                logical_file: 0,
-            });
+            // The policy's own token carries `[$line, $col, $col, $line,
+            // $filename]`.
+            let location = newline.as_ref().map_or_else(
+                || {
+                    critic.doc.location(element).unwrap_or(Location {
+                        line: 0,
+                        character: 0,
+                        column: 0,
+                        logical_line: 0,
+                        logical_file: 0,
+                    })
+                },
+                |n| Location {
+                    line: n.line,
+                    character: n.column,
+                    column: n.column,
+                    logical_line: n.line,
+                    logical_file: 0,
+                },
+            );
             if critic.line_is_disabled(location.line, &long_name) {
                 continue;
             }
@@ -129,6 +146,7 @@ fn critique_policy(
                 description: chomp_periods(&description),
                 location,
                 element,
+                newline: newline.map(|n| n.content),
             });
             if config
                 .maximum_violations
@@ -186,14 +204,22 @@ fn render(format: &str, v: &Violation, doc: &Doc, filename: &str) -> Vec<u8> {
             'l' => v.location.logical_line.to_string().into_bytes(),
             'L' => v.location.line.to_string().into_bytes(),
             'c' => v.location.column.to_string().into_bytes(),
-            'C' => doc.class(v.element).name().as_bytes().to_vec(),
+            'C' => v.newline.as_ref().map_or_else(
+                || doc.class(v.element).name().as_bytes().to_vec(),
+                |_| b"PPI::Token::Whitespace".to_vec(),
+            ),
             'm' => v.description.clone(),
             'e' => {
                 let rendered = v.policy.explanation().render();
                 chomp_periods(rendered.as_bytes())
             }
             's' => v.severity.to_string().into_bytes(),
-            'r' => source_line(doc, v.element),
+            // An orphan token is its own statement: the first line of
+            // its content.
+            'r' => v.newline.as_ref().map_or_else(
+                || source_line(doc, v.element),
+                |n| n.split(|&c| c == b'\n').next().unwrap_or_default().to_vec(),
+            ),
             'P' => v.policy.long_name().into_bytes(),
             'p' => v.policy.short_name().as_bytes().to_vec(),
             'n' => b"\n".to_vec(),

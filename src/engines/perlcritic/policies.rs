@@ -1,6 +1,6 @@
 //! The policies of `Perl::Critic` 1.156 that are ported: the 22 of severity 5
-//! (the core policies a default profile enables) and, so far, 25 of the 28
-//! of severity 4. Each is ported from its module.
+//! (the core policies a default profile enables) and the 28 of severity 4.
+//! Each is ported from its module.
 
 use std::collections::{HashMap, HashSet};
 
@@ -8,7 +8,7 @@ use super::document::CriticDoc;
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
 use super::utils::{
-    Arg, Fatal, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
+    Arg, Fatal, Node, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
     is_perl_builtin, is_perl_builtin_with_multiple_arguments,
     is_perl_builtin_with_zero_and_or_one_arguments, is_perl_global, parse_arg_list,
 };
@@ -63,6 +63,9 @@ pub enum Policy {
     ProhibitAutomaticExportation,
     RequireFinalReturn,
     ProhibitCommaSeparatedStatements,
+    RequireBriefOpen,
+    RequireArgUnpacking,
+    RequireConsistentNewlines,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -87,7 +90,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 50] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -135,6 +138,9 @@ impl Policy {
         Self::ProhibitAutomaticExportation,
         Self::RequireFinalReturn,
         Self::ProhibitCommaSeparatedStatements,
+        Self::RequireBriefOpen,
+        Self::RequireArgUnpacking,
+        Self::RequireConsistentNewlines,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -199,6 +205,9 @@ impl Policy {
             Self::ProhibitCommaSeparatedStatements => {
                 "ValuesAndExpressions::ProhibitCommaSeparatedStatements"
             }
+            Self::RequireBriefOpen => "InputOutput::RequireBriefOpen",
+            Self::RequireArgUnpacking => "Subroutines::RequireArgUnpacking",
+            Self::RequireConsistentNewlines => "CodeLayout::RequireConsistentNewlines",
         }
     }
 
@@ -234,13 +243,15 @@ impl Policy {
             | Self::RequireEndWithOne
             | Self::RequireUseWarnings
             | Self::RequireExplicitPackage
-            | Self::ProhibitAutomaticExportation => Class::Document,
+            | Self::ProhibitAutomaticExportation
+            | Self::RequireConsistentNewlines => Class::Document,
             Self::RequireNegativeIndices => Class::StructureSubscript,
             Self::ProhibitLabelsWithSpecialBlockNames => Class::Label,
             Self::ProhibitNestedSubs
             | Self::ProhibitSubroutinePrototypes
             | Self::ProhibitBuiltinHomonyms
-            | Self::RequireFinalReturn => Class::StatementSub,
+            | Self::RequireFinalReturn
+            | Self::RequireArgUnpacking => Class::StatementSub,
             Self::ProhibitLeadingZeros => Class::NumberOctal,
             Self::ProhibitConditionalDeclarations
             | Self::ProhibitAugmentedAssignmentInDeclaration => Class::StatementVariable,
@@ -311,6 +322,11 @@ impl Policy {
             Self::ProhibitMatchVars => Explanation::Pages(&[82]),
             Self::RequireNegativeIndices => Explanation::Pages(&[88]),
             Self::RequireFinalReturn => Explanation::Pages(&[197]),
+            Self::RequireBriefOpen => Explanation::Pages(&[209]),
+            Self::RequireArgUnpacking => Explanation::Pages(&[178]),
+            Self::RequireConsistentNewlines => {
+                Explanation::Text("Change your newlines to be the same throughout")
+            }
             Self::ProhibitCommaSeparatedStatements => Explanation::Pages(&[68, 71]),
             Self::RequireLocalizedPunctuationVars => Explanation::Pages(&[81, 82]),
             Self::ProhibitAutomaticExportation => {
@@ -329,6 +345,13 @@ impl Policy {
             | Self::ProhibitBuiltinHomonyms
             | Self::RequireLocalizedPunctuationVars => &["allow"],
             Self::ProhibitIndirectSyntax => &["forbid"],
+            Self::RequireBriefOpen => &["lines"],
+            Self::RequireArgUnpacking => &[
+                "short_subroutine_statements",
+                "allow_subscripts",
+                "allow_delegation_to",
+                "allow_closures",
+            ],
             Self::RequireFinalReturn => &["terminal_funcs", "terminal_methods"],
             Self::ProhibitCommaSeparatedStatements => {
                 &["allow_last_statement_to_be_comma_separated_in_map_and_grep"]
@@ -367,12 +390,23 @@ pub struct Settings {
     pub no_warnings: NoWarnings,
     pub homonyms_allow: HashSet<Vec<u8>>,
     pub punctuation_allow: HashSet<Vec<u8>>,
+    pub brief_open_lines: usize,
+    pub arg_unpacking: ArgUnpacking,
     pub terminal_funcs: HashSet<Vec<u8>>,
     pub terminal_methods: HashSet<Vec<u8>>,
     pub indirect_forbid: HashSet<Vec<u8>>,
     pub strict_off_statements: usize,
     pub augmented_allow_our: bool,
     pub explicit_package: ExplicitPackage,
+}
+
+/// `RequireArgUnpacking`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct ArgUnpacking {
+    pub short_subroutine_statements: usize,
+    pub allow_subscripts: bool,
+    pub allow_closures: bool,
+    pub allow_delegation_to: HashSet<Vec<u8>>,
 }
 
 /// `ProhibitNoWarnings`'s parameters.
@@ -393,12 +427,26 @@ pub struct ExplicitPackage {
 pub struct Found {
     pub description: Vec<u8>,
     pub element: Id,
+    /// Set by the one policy that reports on a token of its own making
+    /// instead of an element of the tree.
+    pub newline: Option<Newline>,
+}
+
+/// The `PPI::Token::Whitespace` `RequireConsistentNewlines` makes for a
+/// newline that differs from the file's first: where it is (the line, and
+/// the length of the code before it on that line) and what it holds.
+#[derive(Clone, Debug)]
+pub struct Newline {
+    pub line: usize,
+    pub column: usize,
+    pub content: Vec<u8>,
 }
 
 fn found(description: impl Into<Vec<u8>>, element: Id) -> Vec<Found> {
     vec![Found {
         description: description.into(),
         element,
+        newline: None,
     }]
 }
 
@@ -494,6 +542,9 @@ pub fn violates(
         Policy::ProhibitCommaSeparatedStatements => {
             prohibit_comma_separated_statements(critic, elem)
         }
+        Policy::RequireBriefOpen => require_brief_open(settings, critic, elem)?,
+        Policy::RequireArgUnpacking => require_arg_unpacking(settings, critic, elem)?,
+        Policy::RequireConsistentNewlines => require_consistent_newlines(critic),
     })
 }
 
@@ -1800,6 +1851,494 @@ fn prohibit_comma_separated_statements(critic: &CriticDoc, elem: Id) -> Vec<Foun
     Vec::new()
 }
 
+/// `PPI::Node::scope`: the nodes that are a lexical scope.
+fn is_scope(doc: &Doc, elem: Id) -> bool {
+    elem == DOCUMENT
+        || doc.isa(elem, Class::StructureBlock)
+        || doc.isa(elem, Class::StatementCompound)
+        || doc.isa(elem, Class::StatementGiven)
+        || doc.isa(elem, Class::StatementWhen)
+}
+
+/// How `open` names its handle: `open my $fh`, `open $fh`, or a bareword
+/// or glob.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Lexical {
+    Not,
+    Local,
+    NonLocal,
+}
+
+/// `_unwrap_block`: the lone element of a block around a handle.
+fn unwrap_block(doc: &Doc, element: Id) -> Id {
+    if !doc.isa(element, Class::StructureBlock) {
+        return element;
+    }
+    let [child] = doc.schildren(element)[..] else {
+        return element;
+    };
+    if !doc.isa(child, Class::Statement) {
+        return child;
+    }
+    match doc.schildren(child)[..] {
+        [grandchild] => grandchild,
+        _ => element,
+    }
+}
+
+/// `_get_opened_fh`: the handle `open`'s first argument names, as its
+/// content.
+fn opened_handle(doc: &Doc, arg: &Arg) -> Result<Option<(Lexical, Vec<u8>)>, Fatal> {
+    let nodes = match arg {
+        Arg::Nodes(Some(nodes)) => nodes,
+        Arg::Nodes(None) => {
+            return Err("Can't use an undefined value as an ARRAY reference".to_string());
+        }
+        Arg::Elem(_) => return Err("Not an ARRAY reference".to_string()),
+    };
+    let scalar = |node: &Node| node.content(doc).first() == Some(&b'$');
+    match &nodes[..] {
+        [my, symbol] => Ok((my.content(doc) == b"my"
+            && symbol.isa(doc, Class::Symbol)
+            && scalar(symbol))
+        .then(|| (Lexical::Local, symbol.content(doc)))),
+        [only] => {
+            let argument = only
+                .elem()
+                .map_or_else(|| only.clone(), |id| Node::Elem(unwrap_block(doc, id)));
+            let content = argument.content(doc);
+            if argument.isa(doc, Class::Symbol) {
+                return Ok(match content.first() {
+                    Some(b'$') => Some((Lexical::NonLocal, content)),
+                    Some(b'*') => Some((Lexical::Not, content)),
+                    _ => None,
+                });
+            }
+            Ok(
+                (argument.isa(doc, Class::Word) && content == content.to_ascii_uppercase())
+                    .then_some((Lexical::Not, content)),
+            )
+        }
+        _ => Ok(None),
+    }
+}
+
+/// `_get_scope`: the scope to look for the `close` in.
+fn open_scope(doc: &Doc, elem: Id, lexical: Lexical, end_line: usize) -> Id {
+    let mut scope = elem;
+    while let Some(parent) = doc.parent(scope) {
+        scope = parent;
+        if !is_scope(doc, scope) {
+            continue;
+        }
+        if lexical == Lexical::Local {
+            return scope;
+        }
+        // A scope that reaches past the last legal line is big enough.
+        let Some(last_line) = doc
+            .children(scope)
+            .last()
+            .and_then(|&kid| doc.location(kid))
+            .map(|l| l.line)
+        else {
+            return scope;
+        };
+        if last_line > end_line {
+            return scope;
+        }
+    }
+    scope
+}
+
+/// `RequireBriefOpen`: a `close` (or a `return`) within `lines` lines of
+/// the `open`.
+fn require_brief_open(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    if !matches!(
+        doc.content(elem).as_slice(),
+        b"open" | b"CORE::open" | b"CORE::GLOBAL::open"
+    ) || !is_function_call(doc, elem)
+    {
+        return Ok(Vec::new());
+    }
+    let open_args = parse_arg_list(doc, elem);
+    if open_args.len() < 2 {
+        return Ok(Vec::new());
+    }
+    let Some((lexical, handle)) = opened_handle(doc, &open_args[0])? else {
+        return Ok(Vec::new());
+    };
+    let unstarred = |name: &[u8]| name.strip_prefix(b"*").unwrap_or(name).to_vec();
+    if matches!(
+        unstarred(&handle).as_slice(),
+        b"STDIN" | b"STDOUT" | b"STDERR"
+    ) {
+        return Ok(Vec::new());
+    }
+    // `_find_close_invocations_or_return`.
+    let Some(open) = doc.location(elem) else {
+        return Ok(Vec::new());
+    };
+    let end_line = open.line + settings.brief_open_lines;
+    let scope = open_scope(doc, elem, lexical, end_line);
+    let closes = doc.find(scope, |d, candidate| {
+        if d.isa(candidate, Class::StatementSub) {
+            return None;
+        }
+        let at = d.location(candidate)?;
+        if at.line < open.line || at.line == open.line && at.character <= open.character {
+            return Some(false);
+        }
+        if at.line > end_line {
+            return None;
+        }
+        Some(
+            d.isa(candidate, Class::Word)
+                && matches!(
+                    d.content(candidate).as_slice(),
+                    b"close" | b"CORE::close" | b"CORE::GLOBAL::close" | b"return"
+                ),
+        )
+    });
+    for close in closes {
+        if is_function_call(doc, close) {
+            let parameter = match parse_arg_list(doc, close).first() {
+                Some(Arg::Nodes(Some(nodes))) => nodes.first().map(|n| n.content(doc)),
+                Some(Arg::Elem(id)) => Some(doc.content(*id)),
+                Some(Arg::Nodes(None)) | None => None,
+            };
+            if let Some(parameter) = parameter {
+                if handle == parameter {
+                    return Ok(Vec::new());
+                }
+                if (handle.starts_with(b"*") || parameter.starts_with(b"*"))
+                    && unstarred(&handle) == unstarred(&parameter)
+                {
+                    return Ok(Vec::new());
+                }
+            }
+        } else if lexical != Lexical::Not && is_method_call(doc, close) {
+            let object = doc
+                .sprevious_sibling(close)
+                .and_then(|arrow| doc.sprevious_sibling(arrow));
+            if object.is_some_and(|object| doc.content(object) == handle) {
+                return Ok(Vec::new());
+            }
+        }
+    }
+    Ok(found(
+        "Close filehandles as soon as possible after opening them..",
+        elem,
+    ))
+}
+
+/// `_is_anon_sub`: a block that is the body of an anonymous sub, its
+/// attributes and prototype skipped.
+fn is_anon_sub(doc: &Doc, block: Id) -> bool {
+    let is_sub = |e: Id| doc.isa(e, Class::Word) && doc.content(e) == b"sub";
+    let Some(mut prev) = doc.sprevious_sibling(block) else {
+        return false;
+    };
+    if is_sub(prev) {
+        return true;
+    }
+    while doc.isa(prev, Class::Attribute)
+        || doc.isa(prev, Class::Operator) && doc.content(prev) == b":"
+    {
+        let Some(before) = doc.sprevious_sibling(prev) else {
+            return false;
+        };
+        prev = before;
+    }
+    if doc.isa(prev, Class::Prototype) {
+        let Some(before) = doc.sprevious_sibling(prev) else {
+            return false;
+        };
+        prev = before;
+    }
+    is_sub(prev)
+}
+
+/// `_is_size_check`: `@_` compared or tested, not read.
+fn is_size_check(doc: &Doc, magic: Id) -> bool {
+    if doc.text(magic).first() != Some(&b'@') {
+        return false;
+    }
+    let prev = doc.sprevious_sibling(magic);
+    let next = doc.snext_sibling(magic);
+    if prev.is_some() || next.is_some() {
+        let before = prev.is_none_or(|p| {
+            let content = doc.content(p);
+            if doc.isa(p, Class::Operator) {
+                matches!(
+                    content.as_slice(),
+                    b"&&"
+                        | b"||"
+                        | b"!"
+                        | b"=="
+                        | b"!="
+                        | b">"
+                        | b">="
+                        | b"<"
+                        | b"<="
+                        | b"and"
+                        | b"or"
+                        | b"not"
+                )
+            } else {
+                doc.isa(p, Class::Word) && matches!(content.as_slice(), b"if" | b"unless")
+            }
+        });
+        let after = next.is_none_or(|n| {
+            let content = doc.content(n);
+            if doc.isa(n, Class::Operator) {
+                matches!(
+                    content.as_slice(),
+                    b"&&" | b"||" | b"==" | b"!=" | b">" | b">=" | b"<" | b"<=" | b"and" | b"or"
+                )
+            } else {
+                doc.isa(n, Class::StructureToken) && content == b";"
+            }
+        });
+        if before && after {
+            return true;
+        }
+    }
+    // The first ancestor with a sibling: a condition's parentheses.
+    let mut parent = magic;
+    loop {
+        let Some(up) = doc.parent(parent) else {
+            return false;
+        };
+        parent = up;
+        if doc.sprevious_sibling(parent).is_some() || doc.snext_sibling(parent).is_some() {
+            break;
+        }
+    }
+    doc.isa(parent, Class::StructureCondition)
+}
+
+/// `_is_unpack`: `... = @_;`, and with `allow_subscripts` `... = $_[0];`.
+fn is_unpack(settings: &Settings, doc: &Doc, magic: Id) -> bool {
+    let prev = doc.sprevious_sibling(magic);
+    let mut next = doc.snext_sibling(magic);
+    if let Some(subscript) = next.filter(|&n| doc.isa(n, Class::StructureSubscript)) {
+        if !settings.arg_unpacking.allow_subscripts {
+            return false;
+        }
+        next = doc.snext_sibling(subscript);
+    }
+    prev.is_some_and(|p| {
+        doc.isa(p, Class::Operator)
+            && matches!(
+                doc.content(p).as_slice(),
+                b"=" | b"**="
+                    | b"+="
+                    | b"-="
+                    | b".="
+                    | b"*="
+                    | b"/="
+                    | b"%="
+                    | b"x="
+                    | b"&="
+                    | b"|="
+                    | b"^="
+                    | b"<<="
+                    | b">>="
+                    | b"&&="
+                    | b"||="
+                    | b"//="
+            )
+    }) && next.is_none_or(|n| doc.isa(n, Class::StructureToken) && doc.content(n) == b";")
+}
+
+/// `_is_delegation`: `@_` alone in the argument list of an allowed
+/// subroutine (`$self->SUPER::foo(@_)`) or, with `allow_closures`, of a
+/// code reference.
+fn is_delegation(settings: &Settings, doc: &Doc, magic: Id) -> bool {
+    if doc.content(magic) != b"@_" {
+        return false;
+    }
+    let Some(expression) = doc.parent(magic) else {
+        return false;
+    };
+    if !doc.isa(expression, Class::StatementExpression) || doc.schildren(expression).len() != 1 {
+        return false;
+    }
+    let Some(list) = doc.parent(expression) else {
+        return false;
+    };
+    if !doc.isa(list, Class::StructureList) || doc.schildren(list).len() != 1 {
+        return false;
+    }
+    let Some(name) = doc.sprevious_sibling(list) else {
+        return false;
+    };
+    let allowed = &settings.arg_unpacking.allow_delegation_to;
+    let is_arrow = |e: Id| doc.isa(e, Class::Operator) && doc.content(e) == b"->";
+    if doc.isa(name, Class::Word) {
+        let content = doc.content(name);
+        if allowed.contains(&content) {
+            return true;
+        }
+        // `m/ \A ( .* ::) \w+ \z /smx`.
+        let word = content.iter().rev().take_while(|&&c| is_word(c)).count();
+        let namespace = &content[..content.len() - word];
+        return word > 0 && namespace.ends_with(b"::") && allowed.contains(namespace);
+    }
+    if settings.arg_unpacking.allow_closures && is_arrow(name) {
+        let mut prev = name;
+        loop {
+            let Some(before) = doc.sprevious_sibling(prev) else {
+                return false;
+            };
+            prev = before;
+            if !doc.isa(prev, Class::StructureSubscript) {
+                break;
+            }
+        }
+        return doc.isa(prev, Class::Symbol);
+    }
+    false
+}
+
+/// `RequireArgUnpacking`: `@_` is read only in the sub's first paragraph,
+/// as `... = @_;`.
+fn require_arg_unpacking(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    let Some(block) = doc
+        .schild(elem, -1)
+        .filter(|&last| doc.isa(last, Class::StructureBlock))
+    else {
+        return Ok(Vec::new());
+    };
+    let statements = doc.schildren(block);
+    if statements.is_empty()
+        || settings.arg_unpacking.short_subroutine_statements >= statements.len()
+    {
+        return Ok(Vec::new());
+    }
+    let mut unpacking = true;
+    for statement in statements {
+        if !doc.class(statement).is_node() {
+            return Err(format!(
+                "Can't locate object method \"find\" via package \"{}\"",
+                doc.class(statement).name()
+            ));
+        }
+        // `_get_arg_symbols`: `@_` and `$_[0]`, nested subs apart.
+        let magic: Vec<Id> = doc
+            .find(statement, |d, e| {
+                if d.isa(e, Class::Magic) {
+                    return Some(true);
+                }
+                if d.isa(e, Class::StructureBlock)
+                    && (d
+                        .statement(e)
+                        .is_some_and(|s| d.isa(s, Class::StatementSub))
+                        || is_anon_sub(d, e))
+                {
+                    return None;
+                }
+                Some(false)
+            })
+            .into_iter()
+            .filter(|&e| symbol_name(doc, e) == b"@_")
+            .collect();
+        let mut saw_unpack = false;
+        for magic in magic {
+            if is_size_check(doc, magic) {
+                continue;
+            }
+            if unpacking && is_unpack(settings, doc, magic) {
+                saw_unpack = true;
+                continue;
+            }
+            let prev = doc.sprevious_sibling(magic);
+            let cast = |sigil: &[u8]| {
+                prev.is_some_and(|p| doc.isa(p, Class::Cast) && doc.content(p) == sigil)
+            };
+            // `print @$_[0] for ...`.
+            let mut later =
+                std::iter::successors(doc.snext_sibling(magic), |&s| doc.snext_sibling(s));
+            if cast(b"@")
+                && later.any(|s| {
+                    doc.isa(s, Class::Word)
+                        && matches!(doc.content(s).as_slice(), b"for" | b"foreach")
+                })
+            {
+                continue;
+            }
+            // `$$_[0]` is `$_->[0]`, not `@_`.
+            if doc.content(magic) == b"$_"
+                && cast(b"$")
+                && doc
+                    .snext_sibling(magic)
+                    .is_some_and(|n| doc.isa(n, Class::StructureSubscript))
+            {
+                continue;
+            }
+            if is_delegation(settings, doc, magic) {
+                continue;
+            }
+            return Ok(found("Always unpack @_ first", elem));
+        }
+        if !saw_unpack {
+            unpacking = false;
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// `RequireConsistentNewlines`: every newline of the file as it is on
+/// disk is the file's first one (`\n`, `\r`, `\r\n` or `\r\r\n`).
+fn require_consistent_newlines(critic: &CriticDoc) -> Vec<Found> {
+    if !is_true(&critic.filename) {
+        return Vec::new();
+    }
+    let source = &critic.source;
+    let mut out = Vec::new();
+    let mut first: Option<&[u8]> = None;
+    let mut line = 1;
+    let mut at = 0;
+    // `m/\G([^\012\015]*)(\015{1,2}\012|[\012\015])/cgmxs`.
+    while let Some(code) = source[at..].iter().position(|&c| c == b'\n' || c == b'\r') {
+        let start = at + code;
+        let rest = &source[start..];
+        let length = if rest.starts_with(b"\r\r\n") {
+            3
+        } else if rest.starts_with(b"\r\n") {
+            2
+        } else {
+            1
+        };
+        let newline = &rest[..length];
+        let expected = *first.get_or_insert(newline);
+        if newline != expected {
+            out.push(Found {
+                description: b"Use the same newline through the source".to_vec(),
+                element: DOCUMENT,
+                newline: Some(Newline {
+                    line,
+                    column: code,
+                    content: newline.to_vec(),
+                }),
+            });
+        }
+        line += 1;
+        at = start + length;
+    }
+    out
+}
+
 /// Perl's truth of a string.
 fn is_true(s: &[u8]) -> bool {
     !s.is_empty() && s != b"0"
@@ -2484,10 +3023,7 @@ fn require_use_strict(settings: &Settings, critic: &CriticDoc) -> Vec<Found> {
         }
         let line = doc.location(statement).map_or(0, |l| l.line);
         if strict_line.is_none_or(|s| line < s) {
-            out.push(Found {
-                description: b"Code before strictures are enabled".to_vec(),
-                element: statement,
-            });
+            out.extend(found("Code before strictures are enabled", statement));
         }
     }
     out

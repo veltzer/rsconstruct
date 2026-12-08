@@ -516,8 +516,15 @@ severity = gentle
     );
 }
 
-/// The severity-4 policies ported so far, raised to the threshold the way a
-/// profile enables them one by one.
+/// `severity = 4`, plain: the 50 policies of severities 5 and 4.
+#[test]
+fn severity_four_matches_perl_critic() {
+    critique_matches_perl_critic("severity = 4\nverbose = %f:%l:%c: [%p] %m%n\n", true);
+    critique_matches_perl_critic("severity = stern\nverbose = [%p] %C at %L (%r)%n\n", false);
+}
+
+/// The severity-4 policies, raised to the threshold the way a profile
+/// enables them one by one.
 #[test]
 fn ported_severity_four_policies_match_perl_critic() {
     critique_matches_perl_critic(
@@ -574,6 +581,12 @@ severity = 5
 severity = 5
 [ValuesAndExpressions::ProhibitCommaSeparatedStatements]
 severity = 5
+[InputOutput::RequireBriefOpen]
+severity = 5
+[Subroutines::RequireArgUnpacking]
+severity = 5
+[CodeLayout::RequireConsistentNewlines]
+severity = 5
 ",
         true,
     );
@@ -602,6 +615,15 @@ allow = open allowed index
 [Objects::ProhibitIndirectSyntax]
 severity = 5
 forbid = create build
+[InputOutput::RequireBriefOpen]
+severity = 5
+lines = 2
+[Subroutines::RequireArgUnpacking]
+severity = 5
+short_subroutine_statements = 1
+allow_subscripts = 1
+allow_delegation_to = My::Delegate:: allowed_sub
+allow_closures = 1
 [Subroutines::RequireFinalReturn]
 severity = 5
 terminal_funcs = my_die print
@@ -628,6 +650,9 @@ maximum_violations_per_document = no_limit
 [TestingAndDebugging::ProhibitNoWarnings]
 severity = 5
 allow_with_category_restriction = 1
+[InputOutput::RequireBriefOpen]
+severity = 5
+lines = 30
 [ValuesAndExpressions::ProhibitCommaSeparatedStatements]
 severity = 5
 allow_last_statement_to_be_comma_separated_in_map_and_grep = 1
@@ -698,7 +723,8 @@ fn fixtures_exercise_every_policy_and_failure() {
 
 #[test]
 fn profiles_enabling_unported_policies_are_errors() {
-    let err = profile::load("severity = 4\n").expect_err("severity 4 enables unported policies");
+    profile::load("severity = 4\n").expect("every policy of severity 4 is ported");
+    let err = profile::load("severity = 3\n").expect_err("severity 3 enables unported policies");
     assert!(
         format!("{err:#}").contains("does not implement policy"),
         "{err:#}"
@@ -717,6 +743,6 @@ fn profiles_enabling_unported_policies_are_errors() {
     // the threshold (Perl::Critic's `_load_policies` checks it after).
     profile::load("[CodeLayout::ProhibitHardTabs]\nmax_tabs = 2\n").expect("below the threshold");
     profile::load("[-CodeLayout::ProhibitHardTabs]\n").expect("a disabled unported policy");
-    profile::load("severity = 4\n[-CodeLayout::ProhibitHardTabs]\n")
-        .expect_err("other severity-4 policies");
+    profile::load("severity = 3\n[-CodeLayout::ProhibitHardTabs]\n")
+        .expect_err("other severity-3 policies");
 }

@@ -31,22 +31,25 @@ src_dirs = [""]
 
 The 22 policies of severity 5 (`gentle`), which are what Perl::Critic's default profile and the fleet's shared `.perlcriticrc` enable: `BuiltinFunctions::ProhibitSleepViaSelect`, `ProhibitStringyEval`, `RequireGlobFunction`, `ClassHierarchies::ProhibitOneArgBless`, `ControlStructures::ProhibitMutatingListFunctions`, `InputOutput::ProhibitBarewordDirHandles`, `ProhibitBarewordFileHandles`, `ProhibitInteractiveTest`, `ProhibitTwoArgOpen`, `RequireEncodingWithUTF8Layer`, `Modules::ProhibitEvilModules`, `RequireBarewordIncludes`, `RequireFilenameMatchesPackage`, `Subroutines::ProhibitExplicitReturnUndef`, `ProhibitNestedSubs`, `ProhibitReturnSort`, `ProhibitSubroutinePrototypes`, `TestingAndDebugging::ProhibitNoStrict`, `RequireUseStrict`, `ValuesAndExpressions::ProhibitLeadingZeros`, `Variables::ProhibitConditionalDeclarations` and `RequireLexicalLoopIterators`, each with all its parameters, plus `severity` and `maximum_violations_per_document`.
 
-Of the 28 policies of severity 4 (`stern`), 25 are implemented so far, each with all its parameters:
+The 28 policies of severity 4 (`stern`), each with all its parameters, so `severity = 4` works:
 
 - `BuiltinFunctions::RequireBlockGrep`
 - `BuiltinFunctions::RequireBlockMap`
+- `CodeLayout::RequireConsistentNewlines`
 - `ControlStructures::ProhibitLabelsWithSpecialBlockNames`
 - `ControlStructures::ProhibitUnreachableCode`
 - `ControlStructures::ProhibitYadaOperator`
 - `InputOutput::ProhibitExplicitStdin`
 - `InputOutput::ProhibitOneArgSelect`
 - `InputOutput::ProhibitReadlineInForLoop`
+- `InputOutput::RequireBriefOpen`
 - `Modules::ProhibitAutomaticExportation`
 - `Modules::ProhibitMultiplePackages`
 - `Modules::RequireEndWithOne`
 - `Modules::RequireExplicitPackage`
 - `Objects::ProhibitIndirectSyntax`
 - `Subroutines::ProhibitBuiltinHomonyms`
+- `Subroutines::RequireArgUnpacking`
 - `Subroutines::RequireFinalReturn`
 - `TestingAndDebugging::ProhibitNoWarnings`
 - `TestingAndDebugging::ProhibitProlongedStrictureOverride`
@@ -59,7 +62,7 @@ Of the 28 policies of severity 4 (`stern`), 25 are implemented so far, each with
 - `Variables::RequireLocalizedPunctuationVars`
 - `Variables::RequireNegativeIndices`
 
-Until the other three are in, `severity = 4` is still an error (it enables them); a profile turns the implemented ones on by name, raising each to its threshold:
+A profile that stays at severity 5 can still turn any of them on by name, raising it to its threshold:
 
 ```ini
 severity = 5

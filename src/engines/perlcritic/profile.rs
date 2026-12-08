@@ -495,6 +495,25 @@ fn severity_four_settings(
             allow.extend([b"$_".to_vec(), b"$ARG".to_vec(), b"@_".to_vec()]);
             settings.punctuation_allow = allow;
         }
+        Policy::RequireBriefOpen => {
+            settings.brief_open_lines = integer_parameter(policy, "lines", get("lines"), "9", 1)?;
+        }
+        Policy::RequireArgUnpacking => {
+            let unpacking = &mut settings.arg_unpacking;
+            unpacking.short_subroutine_statements = integer_parameter(
+                policy,
+                "short_subroutine_statements",
+                get("short_subroutine_statements"),
+                "0",
+                0,
+            )?;
+            unpacking.allow_subscripts = truthy(get("allow_subscripts").unwrap_or("0"));
+            unpacking.allow_closures = truthy(get("allow_closures").unwrap_or("0"));
+            unpacking.allow_delegation_to = words(get("allow_delegation_to").unwrap_or(""))
+                .into_iter()
+                .chain([b"SUPER::".to_vec(), b"NEXT::".to_vec()])
+                .collect();
+        }
         Policy::RequireFinalReturn => {
             settings.terminal_funcs = words(get("terminal_funcs").unwrap_or(""))
                 .into_iter()
@@ -533,15 +552,8 @@ fn severity_four_settings(
             settings.indirect_forbid = forbid;
         }
         Policy::ProhibitProlongedStrictureOverride => {
-            let value = get("statements").unwrap_or("3");
-            settings.strict_off_statements = parse_integer(value)
-                .filter(|n| *n >= 1)
-                .and_then(|n| usize::try_from(n).ok())
-                .with_context(|| {
-                    format!(
-                        "The value for the TestingAndDebugging::ProhibitProlongedStrictureOverride \"statements\" option (\"{value}\") is not an integer greater than or equal to one"
-                    )
-                })?;
+            settings.strict_off_statements =
+                integer_parameter(policy, "statements", get("statements"), "3", 1)?;
         }
         Policy::ProhibitAugmentedAssignmentInDeclaration => {
             settings.augmented_allow_our = truthy(get("allow_our").unwrap_or("0"));
@@ -555,6 +567,26 @@ fn severity_four_settings(
         _ => {}
     }
     Ok(Some(settings))
+}
+
+/// An `integer` parameter with a minimum.
+fn integer_parameter(
+    policy: Policy,
+    name: &str,
+    value: Option<&str>,
+    default: &str,
+    minimum: i64,
+) -> Result<usize> {
+    let value = value.unwrap_or(default);
+    parse_integer(value)
+        .filter(|n| *n >= minimum)
+        .and_then(|n| usize::try_from(n).ok())
+        .with_context(|| {
+            format!(
+                "The value for the {} \"{name}\" option (\"{value}\") is not an integer greater than or equal to {minimum}",
+                policy.short_name()
+            )
+        })
 }
 
 /// The modules that stand for a pragma: the pragma, the profile's

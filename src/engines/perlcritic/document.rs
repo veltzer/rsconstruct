@@ -18,6 +18,9 @@ struct Disabled {
 pub struct CriticDoc {
     pub doc: Doc,
     pub filename: Vec<u8>,
+    /// The file's bytes as they are on disk, for the policy that reads the
+    /// file itself.
+    pub source: Vec<u8>,
     /// `_elements_of`: every element under the document, by each class it
     /// isa, in `find` order.
     elements_of: HashMap<Class, Vec<Id>>,
@@ -40,6 +43,7 @@ impl CriticDoc {
         let mut critic = Self {
             doc,
             filename: filename.to_vec(),
+            source: Vec::new(),
             elements_of,
             disabled: HashMap::new(),
             is_module: true,
