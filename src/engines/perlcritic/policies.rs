@@ -101,6 +101,12 @@ pub enum Policy {
     ProhibitPackageVars,
     ProhibitNegativeExpressionsInUnlessAndUntilConditions,
     ProhibitManyArgs,
+    ProhibitMismatchedOperators,
+    ProhibitComplexVersion,
+    ProtectPrivateSubs,
+    ProhibitQuotesAsQuotelikeOperatorDelimiters,
+    RequireCarping,
+    RequireCheckingReturnValueOfEval,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -125,7 +131,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 83] = [
+    pub const ALL: [Self; 89] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -209,6 +215,12 @@ impl Policy {
         Self::ProhibitPackageVars,
         Self::ProhibitNegativeExpressionsInUnlessAndUntilConditions,
         Self::ProhibitManyArgs,
+        Self::ProhibitMismatchedOperators,
+        Self::ProhibitComplexVersion,
+        Self::ProtectPrivateSubs,
+        Self::ProhibitQuotesAsQuotelikeOperatorDelimiters,
+        Self::RequireCarping,
+        Self::RequireCheckingReturnValueOfEval,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -311,6 +323,14 @@ impl Policy {
                 "ControlStructures::ProhibitNegativeExpressionsInUnlessAndUntilConditions"
             }
             Self::ProhibitManyArgs => "Subroutines::ProhibitManyArgs",
+            Self::ProhibitMismatchedOperators => "ValuesAndExpressions::ProhibitMismatchedOperators",
+            Self::ProhibitComplexVersion => "ValuesAndExpressions::ProhibitComplexVersion",
+            Self::ProtectPrivateSubs => "Subroutines::ProtectPrivateSubs",
+            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
+                "ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters"
+            }
+            Self::RequireCarping => "ErrorHandling::RequireCarping",
+            Self::RequireCheckingReturnValueOfEval => "ErrorHandling::RequireCheckingReturnValueOfEval",
         }
     }
 
@@ -331,6 +351,10 @@ impl Policy {
                 Class::StatementSub
             }
             Self::ProhibitConditionalUseStatements => Class::StatementInclude,
+            Self::ProhibitMismatchedOperators => Class::Operator,
+            Self::ProhibitComplexVersion => Class::Symbol,
+            // And seven more: see `elements`.
+            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => Class::QuoteInterpolate,
             // And `PPI::Statement::Variable`: see `elements`.
             Self::ProhibitAmbiguousNames => Class::StatementSub,
             // And `PPI::Statement::Variable` and `PPI::Statement::Include`.
@@ -501,6 +525,20 @@ impl Policy {
                 Explanation::Pages(&[99])
             }
             Self::ProhibitManyArgs => Explanation::Pages(&[182]),
+            Self::ProhibitMismatchedOperators => {
+                Explanation::Text("Numeric/string operators and operands should match")
+            }
+            Self::ProhibitComplexVersion => Explanation::Text(
+                "If the version comes from outside the module, you can get everything from unexpected version changes to denial-of-service attacks.",
+            ),
+            Self::ProtectPrivateSubs => Explanation::Text("Use published APIs"),
+            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => Explanation::Text(
+                "Using quotes as delimiters for quote-like operators obfuscates code",
+            ),
+            Self::RequireCarping => Explanation::Pages(&[283]),
+            Self::RequireCheckingReturnValueOfEval => Explanation::Text(
+                "You can't depend upon the value of $@/$EVAL_ERROR to tell whether an eval failed.",
+            ),
         }
     }
 
@@ -543,6 +581,17 @@ impl Policy {
             Self::ProhibitAmbiguousNames => &["forbid"],
             Self::ProhibitPackageVars => &["packages", "add_packages"],
             Self::ProhibitManyArgs => &["max_arguments", "skip_object"],
+            Self::ProhibitComplexVersion => &["forbid_use_version"],
+            Self::ProtectPrivateSubs => &["private_name_regex", "allow"],
+            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => &[
+                "single_quote_allowed_operators",
+                "double_quote_allowed_operators",
+                "back_quote_allowed_operators",
+            ],
+            Self::RequireCarping => &[
+                "allow_messages_ending_with_newlines",
+                "allow_in_main_unless_in_subroutine",
+            ],
             _ => &[],
         }
     }
@@ -591,6 +640,36 @@ pub struct Settings {
     pub ambiguous_forbid: HashSet<Vec<u8>>,
     pub packages: HashSet<Vec<u8>>,
     pub many_args: ManyArgs,
+    pub forbid_use_version: bool,
+    pub private_subs: PrivateSubs,
+    pub quote_delimiters: QuoteDelimiters,
+    pub carping: Carping,
+}
+
+/// `ProtectPrivateSubs`'s parameters: `private_name_regex` in the three
+/// patterns the policy builds of it, and `allow`.
+#[derive(Clone, Debug, Default)]
+pub struct PrivateSubs {
+    pub function: Option<regex::bytes::Regex>,
+    pub super_call: Option<regex::bytes::Regex>,
+    pub method: Option<regex::bytes::Regex>,
+    pub allow: HashSet<Vec<u8>>,
+}
+
+/// The operators `ProhibitQuotesAsQuotelikeOperatorDelimiters` allows
+/// each quote character to delimit.
+#[derive(Clone, Debug, Default)]
+pub struct QuoteDelimiters {
+    pub single: HashSet<Vec<u8>>,
+    pub double: HashSet<Vec<u8>>,
+    pub back: HashSet<Vec<u8>>,
+}
+
+/// `RequireCarping`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct Carping {
+    pub allow_messages_ending_with_newlines: bool,
+    pub allow_in_main_unless_in_subroutine: bool,
 }
 
 /// `ProhibitManyArgs`'s parameters.
@@ -684,6 +763,17 @@ pub fn elements(policy: Policy, critic: &CriticDoc) -> Vec<Id> {
             critic.find(class),
             critic.find(Class::StatementVariable),
             critic.find(Class::StatementInclude),
+        ]
+        .concat(),
+        class if policy == Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => [
+            critic.find(class),
+            critic.find(Class::QuoteLiteral),
+            critic.find(Class::QuoteLikeCommand),
+            critic.find(Class::QuoteLikeRegexp),
+            critic.find(Class::QuoteLikeWords),
+            critic.find(Class::RegexpMatch),
+            critic.find(Class::RegexpSubstitute),
+            critic.find(Class::RegexpTransliterate),
         ]
         .concat(),
         class if policy == Policy::ProhibitBacktickOperators => {
@@ -1658,7 +1748,7 @@ fn require_negative_indices(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, 
 
 /// `PPI::Token::Symbol::canonical`: without its first run of whitespace,
 /// `'` as `::`, and `main` put before a leading `::`.
-fn canonical_symbol(content: &[u8]) -> Vec<u8> {
+pub fn canonical_symbol(content: &[u8]) -> Vec<u8> {
     let mut symbol = Vec::with_capacity(content.len());
     let space = content.iter().position(|&c| is_space(c));
     let space_end = space.map_or(0, |start| {

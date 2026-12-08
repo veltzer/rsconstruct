@@ -61,6 +61,16 @@ pub fn violates(
             prohibit_negative_expressions(critic, elem)
         }
         Policy::ProhibitManyArgs => prohibit_many_args(settings, critic, elem)?,
+        Policy::ProhibitMismatchedOperators => prohibit_mismatched_operators(critic, elem)?,
+        Policy::ProhibitComplexVersion => prohibit_complex_version(settings, critic, elem),
+        Policy::ProtectPrivateSubs => protect_private_subs(settings, critic, elem),
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
+            prohibit_quotes_as_quotelike_operator_delimiters(settings, critic, elem)
+        }
+        Policy::RequireCarping => require_carping(settings, critic, elem),
+        Policy::RequireCheckingReturnValueOfEval => {
+            require_checking_return_value_of_eval(critic, elem)?
+        }
         _ => unreachable!("{} is not a policy of severity 3", policy.short_name()),
     })
 }
@@ -1146,4 +1156,760 @@ fn is_object_arg(doc: &Doc, symbol: Option<&Node>) -> bool {
     symbol.is_some_and(|s| {
         s.isa(doc, Class::Symbol) && matches!(s.content(doc).as_slice(), b"$self" | b"$class")
     })
+}
+
+/// `ProhibitMismatchedOperators`: whether a token suits numbers and
+/// strings (`_get_token_compatibility`).
+fn token_compatibility(doc: &Doc, elem: Id) -> Option<[bool; 2]> {
+    if is_file_operator(doc, Some(elem)) {
+        return Some([true, false]);
+    }
+    if doc.isa(elem, Class::Number) {
+        Some([true, false])
+    } else if doc.isa(elem, Class::Symbol) {
+        Some([true, true])
+    } else if doc.isa(elem, Class::Quote) {
+        Some([false, true])
+    } else {
+        None
+    }
+}
+
+/// `_is_file_operator`.
+fn is_file_operator(doc: &Doc, elem: Option<Id>) -> bool {
+    elem.is_some_and(|e| {
+        doc.isa(e, Class::Operator)
+            && matches!(
+                doc.text(e),
+                b"-r" | b"-w" | b"-x" | b"-o" | b"-R" | b"-W" | b"-X" | b"-O" | b"-e" | b"-z"
+                    | b"-s" | b"-f" | b"-d" | b"-l" | b"-p" | b"-S" | b"-b" | b"-c" | b"-t"
+                    | b"-u" | b"-g" | b"-k" | b"-T" | b"-B" | b"-M" | b"-A"
+            )
+    })
+}
+
+/// `%OPERATOR_TYPES`: 0 numeric, 1 string.
+fn operator_type(op: &[u8]) -> Option<usize> {
+    match op {
+        b"==" | b"!=" | b">" | b">=" | b"<" | b"<=" | b"+" | b"-" | b"*" | b"/" | b"+=" | b"-="
+        | b"*=" | b"/=" => Some(0),
+        b"eq" | b"ne" | b"lt" | b"gt" | b"le" | b"ge" | b"." | b".=" => Some(1),
+        _ => None,
+    }
+}
+
+/// `ProhibitMismatchedOperators`.
+fn prohibit_mismatched_operators(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    let mut text = doc.text(elem).to_vec();
+    if operator_type(&text).is_none() {
+        return Ok(Vec::new());
+    }
+    // `_get_potential_leading_operator`.
+    let Some(mut leading) = doc.sprevious_sibling(elem) else {
+        return Ok(Vec::new());
+    };
+    if token_compatibility(doc, leading).is_some()
+        && let Some(previous) = doc.sprevious_sibling(leading)
+        && is_file_operator(doc, Some(previous))
+    {
+        leading = previous;
+    }
+    let Some(mut next) = doc.snext_sibling(elem) else {
+        return Ok(Vec::new());
+    };
+    let mut after_operator = Some(next);
+    if doc.isa(next, Class::Operator) {
+        text.extend_from_slice(doc.text(next));
+        after_operator = doc.snext_sibling(next);
+    }
+    let Some(kind) = operator_type(&text) else {
+        return Ok(Vec::new());
+    };
+    let leading_compatibility = token_compatibility(doc, leading);
+    // `_get_token_compatibility(undef)` calls `isa` on undef.
+    next = after_operator
+        .ok_or_else(|| "Can't call method \"isa\" on an undefined value".to_string())?;
+    let next_compatibility = token_compatibility(doc, next);
+    if leading_compatibility.is_none_or(|c| c[kind]) && next_compatibility.is_none_or(|c| c[kind])
+    {
+        return Ok(Vec::new());
+    }
+    if kind == 1 && leading_compatibility.is_some_and(|c| !c[kind]) && have_stringy_x(doc, leading)
+    {
+        return Ok(Vec::new());
+    }
+    if is_special_string_number_addition(doc, &text, leading, next, false) {
+        return Ok(Vec::new());
+    }
+    Ok(found("Mismatched operator", elem))
+}
+
+/// `_have_stringy_x`.
+fn have_stringy_x(doc: &Doc, elem: Id) -> bool {
+    doc.sprevious_sibling(elem).is_some_and(|op| {
+        doc.isa(op, Class::Operator) && doc.text(op) == b"x" && doc.sprevious_sibling(op).is_some()
+    })
+}
+
+/// `_is_special_string_number_addion`.
+fn is_special_string_number_addition(doc: &Doc, op: &[u8], a: Id, b: Id, recursive: bool) -> bool {
+    if op == b"+"
+        && matches!(
+            doc.content(a).to_ascii_lowercase().as_slice(),
+            b"'nan'" | b"'inf'" | b"'-inf'" | b"'+inf'"
+        )
+        && doc.isa(b, Class::Number)
+        && perl_numify(&doc.content(b)) == 0.0
+    {
+        return true;
+    }
+    !recursive && is_special_string_number_addition(doc, op, b, a, true)
+}
+
+/// A string as Perl's `==` sees it: its longest leading decimal number,
+/// after leading whitespace (0 where there is none).
+fn perl_numify(s: &[u8]) -> f64 {
+    let start = s.iter().take_while(|&&c| super::ppi::is_space(c)).count();
+    let s = &s[start..];
+    let mut end = usize::from(matches!(s.first(), Some(b'+' | b'-')));
+    let digits = |from: usize| s[from..].iter().take_while(|c| c.is_ascii_digit()).count();
+    let int = digits(end);
+    end += int;
+    let mut frac = 0;
+    if s.get(end) == Some(&b'.') {
+        frac = digits(end + 1);
+        if int > 0 || frac > 0 {
+            end += 1 + frac;
+        }
+    }
+    if int == 0 && frac == 0 {
+        let rest = s[end..].to_ascii_lowercase();
+        if rest.starts_with(b"inf") {
+            return if s.first() == Some(&b'-') { f64::NEG_INFINITY } else { f64::INFINITY };
+        }
+        if rest.starts_with(b"nan") {
+            return f64::NAN;
+        }
+        return 0.0;
+    }
+    if matches!(s.get(end), Some(b'e' | b'E')) {
+        let sign = usize::from(matches!(s.get(end + 1), Some(b'+' | b'-')));
+        let exp = digits(end + 1 + sign);
+        if exp > 0 {
+            end += 1 + sign + exp;
+        }
+    }
+    std::str::from_utf8(&s[..end])
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0.0)
+}
+
+/// `is_ppi_simple_statement`: exactly one of these classes.
+fn is_simple_statement(doc: &Doc, elem: Id) -> bool {
+    matches!(
+        doc.class(elem),
+        Class::Statement
+            | Class::StatementBreak
+            | Class::StatementInclude
+            | Class::StatementNull
+            | Class::StatementPackage
+            | Class::StatementVariable
+    )
+}
+
+/// `get_next_element_in_same_simple_statement`.
+fn next_element_in_same_simple_statement(doc: &Doc, elem: Id) -> Option<Id> {
+    let mut element = Some(elem);
+    while let Some(e) = element {
+        let in_list = doc
+            .parent(e)
+            .is_some_and(|p| doc.isa(p, Class::StructureList));
+        if is_simple_statement(doc, e) && !in_list {
+            break;
+        }
+        if let Some(next) = doc.snext_sibling(e) {
+            return Some(next);
+        }
+        element = doc.parent(e);
+    }
+    None
+}
+
+/// `get_previous_module_used_on_same_line`.
+fn previous_module_used_on_same_line(doc: &Doc, elem: Id) -> Option<Id> {
+    let line = doc.location(elem).map(|l| l.line);
+    let mut element = elem;
+    while !is_simple_statement(doc, element) {
+        element = doc.parent(element)?;
+    }
+    while let Some(previous) = doc.sprevious_sibling(element) {
+        element = previous;
+        if doc.location(element).map(|l| l.line) != line {
+            return None;
+        }
+        if doc.isa(element, Class::StatementInclude) {
+            return doc.schild(element, 1);
+        }
+    }
+    None
+}
+
+/// `[\w:]* ::` at the start of `text`: the longest run of word characters
+/// and colons that two colons follow.
+fn qualifier(text: &[u8]) -> Option<&[u8]> {
+    let run = text
+        .iter()
+        .take_while(|&&c| super::ppi::is_word(c) || c == b':')
+        .count();
+    (0..run.saturating_sub(1))
+        .rev()
+        .find(|&k| text[k..].starts_with(b"::"))
+        .map(|k| &text[..k])
+}
+
+static INTERPOLATED_PACKAGE: std::sync::LazyLock<regex::bytes::Regex> =
+    std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?s-u)(?:\A|[^\\])(?:\\{2})*[@$]\{?([\w:]*)::")
+            .expect("a valid pattern")
+    });
+
+/// `ProhibitComplexVersion`.
+fn prohibit_complex_version(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.text(elem) != b"$VERSION" {
+        return Vec::new();
+    }
+    if !next_element_in_same_simple_statement(doc, elem).is_some_and(|op| doc.content(op) == b"=") {
+        return Vec::new();
+    }
+    // `_get_simple_statement`.
+    let mut cursor = Some(elem);
+    let mut statement = None;
+    while let Some(s) = cursor {
+        if is_simple_statement(doc, s) {
+            match doc.parent(s) {
+                Some(p) if doc.isa(p, Class::StructureList) => cursor = Some(p),
+                _ => {
+                    statement = Some(s);
+                    break;
+                }
+            }
+        } else {
+            cursor = doc.parent(s);
+        }
+    }
+    let Some(statement) = statement else {
+        return Vec::new();
+    };
+    let violation = || found("$VERSION value should not come from outside module", elem);
+    let mut local: HashSet<Vec<u8>> = critic
+        .find(Class::StatementPackage)
+        .iter()
+        .map(|&p| doc.schild(p, 1).map(|n| doc.content(n)).unwrap_or_default())
+        .collect();
+    local.insert(b"main".to_vec());
+    for symbol in doc.find(statement, |d, e| Some(d.isa(e, Class::Symbol))) {
+        let canonical = super::policies::canonical_symbol(&doc.content(symbol));
+        if matches!(canonical.first(), Some(b'@' | b'$' | b'%' | b'&'))
+            && let Some(package) = qualifier(&canonical[1..])
+            && !local.contains(package)
+        {
+            return violation();
+        }
+    }
+    let strings = doc.find(statement, |d, e| {
+        Some(d.isa(e, Class::QuoteDouble) || d.isa(e, Class::QuoteInterpolate))
+    });
+    for string in strings {
+        let unquoted = doc.quote_string(string);
+        for captures in INTERPOLATED_PACKAGE.captures_iter(&unquoted) {
+            if !local.contains(captures.get(1).map_or(&b""[..], |m| m.as_bytes())) {
+                return violation();
+            }
+        }
+    }
+    for word in doc.find(statement, |d, e| Some(d.isa(e, Class::Word))) {
+        if let Some(package) = qualifier(doc.text(word))
+            && !local.contains(package)
+        {
+            return violation();
+        }
+    }
+    let Some(module) = previous_module_used_on_same_line(doc, elem) else {
+        return Vec::new();
+    };
+    if doc.content(module) == b"version" && !settings.forbid_use_version {
+        return Vec::new();
+    }
+    violation()
+}
+
+/// `ProtectPrivateSubs`.
+fn protect_private_subs(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let private = &settings.private_subs;
+    let (Some(function), Some(super_call), Some(method)) =
+        (&private.function, &private.super_call, &private.method)
+    else {
+        return Vec::new();
+    };
+    if doc
+        .sprevious_sibling(elem)
+        .is_some_and(|p| matches!(doc.content(p).as_slice(), b"package" | b"require" | b"use"))
+    {
+        return Vec::new();
+    }
+    let content = doc.text(elem);
+    let private_function = (is_method_call(doc, elem) || is_function_call(doc, elem))
+        && function.is_match(content)
+        && !super_call.is_match(content)
+        && !private.allow.contains(content);
+    let private_method = || {
+        if !method.is_match(content) {
+            return false;
+        }
+        let Some(operator) = doc.sprevious_sibling(elem) else {
+            return false;
+        };
+        if doc.content(operator) != b"->" {
+            return false;
+        }
+        let Some(package) = doc.sprevious_sibling(operator) else {
+            return false;
+        };
+        if !doc.isa(package, Class::Word) || matches!(doc.text(package), b"shift" | b"__PACKAGE__") {
+            return false;
+        }
+        let mut qualified = doc.text(package).to_vec();
+        qualified.extend_from_slice(b"::");
+        qualified.extend_from_slice(content);
+        !private.allow.contains(&qualified)
+    };
+    if !private_function && !private_method() {
+        return Vec::new();
+    }
+    found("Private subroutine/method used", elem)
+}
+
+/// `ProhibitQuotesAsQuotelikeOperatorDelimiters`.
+fn prohibit_quotes_as_quotelike_operator_delimiters(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Vec<Found> {
+    let doc = &critic.doc;
+    let text = doc.text(elem);
+    let at = |i: usize| text.get(i).copied();
+    let (operator, delimiter): (&[u8], Option<u8>) = match doc.class(elem) {
+        Class::QuoteLiteral | Class::RegexpSubstitute => (text.get(..1).unwrap_or_default(), at(1)),
+        Class::QuoteInterpolate
+        | Class::QuoteLikeCommand
+        | Class::QuoteLikeRegexp
+        | Class::QuoteLikeWords => (text.get(..2).unwrap_or_default(), at(2)),
+        Class::RegexpMatch if text.starts_with(b"m") => (b"m", at(1)),
+        Class::RegexpMatch => (b"m", Some(b'/')),
+        Class::RegexpTransliterate if text.starts_with(b"tr") => (b"tr", at(2)),
+        Class::RegexpTransliterate => (b"y", at(1)),
+        _ => return Vec::new(),
+    };
+    let (allowed, description) = match delimiter {
+        Some(b'\'') => (
+            &settings.quote_delimiters.single,
+            "Single-quote used as quote-like operator delimiter",
+        ),
+        Some(b'"') => (
+            &settings.quote_delimiters.double,
+            "Double-quote used as quote-like operator delimiter",
+        ),
+        Some(b'`') => (
+            &settings.quote_delimiters.back,
+            "Back-quote (back-tick) used as quote-like operator delimiter",
+        ),
+        _ => return Vec::new(),
+    };
+    if allowed.contains(operator) {
+        return Vec::new();
+    }
+    found(description, elem)
+}
+
+/// `RequireCarping`.
+fn require_carping(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let alternative: &[u8] = match doc.text(elem) {
+        b"warn" => b"carp",
+        b"die" => b"croak",
+        _ => return Vec::new(),
+    };
+    if !is_function_call(doc, elem) {
+        return Vec::new();
+    }
+    if settings.carping.allow_messages_ending_with_newlines && ends_in_newline(doc, elem) {
+        return Vec::new();
+    }
+    if settings.carping.allow_in_main_unless_in_subroutine
+        && !is_in_subroutine(doc, elem)
+        && is_in_namespace_main(doc, elem)
+    {
+        return Vec::new();
+    }
+    let mut d = b"\"".to_vec();
+    d.extend_from_slice(doc.text(elem));
+    d.extend_from_slice(b"\" used instead of \"");
+    d.extend_from_slice(alternative);
+    d.push(b'"');
+    found(d, elem)
+}
+
+fn is_simple_list_element_token(doc: &Doc, elem: Id) -> bool {
+    doc.class(elem).is_token()
+        && [
+            Class::Number,
+            Class::Word,
+            Class::DashedWord,
+            Class::Symbol,
+            Class::Quote,
+            Class::HereDoc,
+        ]
+        .into_iter()
+        .any(|c| doc.isa(elem, c))
+}
+
+fn is_complex_expression_token(doc: &Doc, elem: Id) -> bool {
+    doc.class(elem).is_token()
+        && [
+            Class::ArrayIndex,
+            Class::QuoteLike,
+            Class::Regexp,
+            Class::Cast,
+            Class::Label,
+            Class::Separator,
+            Class::Data,
+            Class::End,
+            Class::Prototype,
+            Class::Attribute,
+            Class::Unknown,
+        ]
+        .into_iter()
+        .any(|c| doc.isa(elem, c))
+}
+
+/// `_last_flattened_argument_list_element_ends_in_newline`.
+fn ends_in_newline(doc: &Doc, die_or_warn: Id) -> bool {
+    let Some(last) = last_flattened_argument(doc, die_or_warn) else {
+        return false;
+    };
+    if doc.isa(last, Class::Quote) {
+        let string = doc.quote_string(last);
+        string.ends_with(b"\n")
+            || ((doc.isa(last, Class::QuoteDouble) || doc.isa(last, Class::QuoteInterpolate))
+                && string.ends_with(b"\\n"))
+    } else {
+        doc.isa(last, Class::HereDoc)
+    }
+}
+
+/// `_find_last_flattened_argument_list_element`.
+fn last_flattened_argument(doc: &Doc, die_or_warn: Id) -> Option<Id> {
+    // `_find_last_element_in_subexpression`.
+    let mut candidate = None;
+    let mut next = die_or_warn;
+    while let Some(sibling) = doc.snext_sibling(next) {
+        if doc.isa(sibling, Class::Word)
+            && matches!(
+                doc.text(sibling),
+                b"if" | b"unless" | b"while" | b"until" | b"for" | b"foreach"
+            )
+        {
+            break;
+        }
+        candidate = Some(sibling);
+        next = sibling;
+    }
+    while let Some(c) = candidate {
+        if is_simple_list_element_token(doc, c) || is_complex_expression_token(doc, c) {
+            break;
+        }
+        if doc.isa(c, Class::StructureList) {
+            candidate = plain_list_last_child(doc, c, die_or_warn);
+        } else if !doc.class(c).is_token() {
+            return None;
+        } else {
+            candidate = doc.sprevious_sibling(c);
+        }
+    }
+    let candidate = candidate?;
+    if is_complex_expression_token(doc, candidate) {
+        return None;
+    }
+    if let Some(penultimate) = doc.sprevious_sibling(candidate) {
+        if doc.isa(penultimate, Class::Operator) {
+            if !matches!(doc.text(penultimate), b"," | b".") {
+                return None;
+            }
+        } else if penultimate != die_or_warn {
+            return None;
+        }
+    }
+    Some(candidate)
+}
+
+/// `_determine_if_list_is_a_plain_list_and_get_last_child`.
+fn plain_list_last_child(doc: &Doc, list: Id, die_or_warn: Id) -> Option<Id> {
+    if let Some(prior) = doc.sprevious_sibling(list) {
+        if doc.isa(prior, Class::Operator) {
+            if doc.text(prior) != b"," {
+                return None;
+            }
+        } else if prior != die_or_warn {
+            return None;
+        }
+    }
+    let children = doc.schildren(list);
+    let [child] = children.as_slice() else {
+        return None;
+    };
+    if !super::utils::is_expression_or_generic_statement(doc, *child) {
+        return None;
+    }
+    doc.schildren(*child).last().copied()
+}
+
+/// `_is_element_contained_in_subroutine`.
+fn is_in_subroutine(doc: &Doc, elem: Id) -> bool {
+    let mut cursor = elem;
+    while let Some(parent) = doc.parent(cursor) {
+        cursor = parent;
+        if doc.isa(parent, Class::StatementSub) {
+            return true;
+        }
+        if doc.isa(parent, Class::StructureBlock)
+            && doc
+                .sprevious_sibling(parent)
+                .is_some_and(|p| doc.isa(p, Class::Word) && doc.text(p) == b"sub")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// `_is_element_in_namespace_main`.
+fn is_in_namespace_main(doc: &Doc, elem: Id) -> bool {
+    let mut current = Some(elem);
+    while let Some(mut c) = current {
+        while let Some(prior) = doc.sprevious_sibling(c) {
+            if doc.isa(prior, Class::StatementPackage) {
+                return doc.package_namespace(prior) == b"main";
+            }
+            c = prior;
+        }
+        current = doc.parent(c);
+    }
+    true
+}
+
+fn is_comma(doc: &Doc, elem: Option<Id>) -> bool {
+    elem.is_some_and(|e| doc.isa(e, Class::Operator) && matches!(doc.text(e), b"," | b"=>"))
+}
+
+/// `RequireCheckingReturnValueOfEval`.
+fn require_checking_return_value_of_eval(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    if doc.text(elem) != b"eval" {
+        return Ok(Vec::new());
+    }
+    let Some(evaluated) = doc.snext_sibling(elem) else {
+        return Ok(Vec::new());
+    };
+    let following = doc.snext_sibling(evaluated);
+    let returned = doc
+        .sprevious_sibling(elem)
+        .is_some_and(|p| doc.isa(p, Class::Word) && doc.text(p) == b"return");
+    if returned
+        || is_in_right_hand_side_of_assignment(doc, elem)
+        || is_in_postfix_expression(doc, elem)
+        || is_in_condition_or_foreach_collection(doc, elem, following)?
+        || scan_backwards_for_grep(doc, elem)
+    {
+        return Ok(Vec::new());
+    }
+    if let Some(f) = following
+        && doc.isa(f, Class::Operator)
+        && matches!(doc.text(f), b"||" | b"&&" | b"//" | b"or" | b"and" | b"?")
+    {
+        return Ok(Vec::new());
+    }
+    Ok(found("Return value of eval not tested.", elem))
+}
+
+/// `_grandparent_for_is_in_right_hand_side_of_assignment`.
+fn list_or_constructor_grandparent(doc: &Doc, elem: Id) -> Option<Id> {
+    let parent = doc.parent(elem)?;
+    if !doc.isa(parent, Class::Statement) {
+        return None;
+    }
+    let grandparent = doc.parent(parent)?;
+    (doc.isa(grandparent, Class::StructureConstructor) || doc.isa(grandparent, Class::StructureList))
+        .then_some(grandparent)
+}
+
+/// `_is_in_right_hand_side_of_assignment`.
+fn is_in_right_hand_side_of_assignment(doc: &Doc, elem: Id) -> bool {
+    let mut previous = doc
+        .sprevious_sibling(elem)
+        .or_else(|| list_or_constructor_grandparent(doc, elem));
+    while let Some(base) = previous {
+        let mut scan = Some(base);
+        while let Some(p) = scan {
+            if doc.isa(p, Class::Operator) {
+                if doc.text(p).ends_with(b"=") {
+                    return true;
+                }
+                if is_comma(doc, Some(p)) {
+                    break;
+                }
+            }
+            scan = doc.sprevious_sibling(p);
+        }
+        previous = list_or_constructor_grandparent(doc, base);
+    }
+    false
+}
+
+/// `_is_in_postfix_expression`.
+fn is_in_postfix_expression(doc: &Doc, elem: Id) -> bool {
+    let mut base = elem;
+    loop {
+        let mut previous = doc.sprevious_sibling(base);
+        while let Some(p) = previous {
+            if doc.isa(p, Class::Word)
+                && matches!(
+                    doc.text(p),
+                    b"for" | b"foreach" | b"if" | b"unless" | b"while" | b"until"
+                )
+            {
+                return true;
+            }
+            previous = doc.sprevious_sibling(p);
+        }
+        let Some(parent) = doc.parent(base) else {
+            return false;
+        };
+        if doc.isa(parent, Class::Statement) {
+            if doc.class(parent) != Class::Statement {
+                return false;
+            }
+            let Some(grandparent) = doc.parent(parent) else {
+                return false;
+            };
+            if !doc.isa(grandparent, Class::StructureList) {
+                return false;
+            }
+            base = grandparent;
+        } else {
+            base = parent;
+        }
+        if !doc.isa(base, Class::StructureList) {
+            return false;
+        }
+    }
+}
+
+/// `_is_in_correct_position_in_a_condition_or_foreach_loop_collection`.
+fn is_in_condition_or_foreach_collection(
+    doc: &Doc,
+    elem: Id,
+    following: Option<Id>,
+) -> Result<bool, Fatal> {
+    let mut parent = doc.parent(elem);
+    while let Some(p) = parent {
+        if doc.isa(p, Class::StructureCondition) {
+            return Ok(is_in_correct_position_in_condition(doc, elem, following));
+        }
+        if doc.isa(p, Class::StructureList)
+            && let Some(statement) = doc.statement(p)
+            && doc.isa(statement, Class::StatementCompound)
+            && doc.compound_type(statement)? == Some("foreach")
+        {
+            return Ok(true);
+        }
+        if doc.isa(p, Class::StructureFor) {
+            let Some(condition) = doc.schildren(p).get(1).copied() else {
+                return Ok(false);
+            };
+            let mut cursor = elem;
+            while cursor != condition {
+                let Some(up) = doc.parent(cursor) else {
+                    return Ok(false);
+                };
+                cursor = up;
+            }
+            return Ok(true);
+        }
+        parent = doc.parent(p);
+    }
+    Ok(false)
+}
+
+/// `_is_in_correct_position_in_a_structure_condition`. Its loop test
+/// compares an address with the condition through PPI's overloaded `!=`,
+/// which is always true: only the returns inside end it.
+fn is_in_correct_position_in_condition(doc: &Doc, elem: Id, following: Option<Id>) -> bool {
+    let mut level = elem;
+    loop {
+        let mut cursor = if level == elem { following } else { Some(level) };
+        while let Some(c) = cursor {
+            if is_comma(doc, Some(c)) {
+                let mut after = doc.snext_sibling(c);
+                while is_comma(doc, after) {
+                    after = after.and_then(|a| doc.snext_sibling(a));
+                }
+                if after.is_some() {
+                    return false;
+                }
+                break;
+            }
+            cursor = doc.snext_sibling(c);
+        }
+        let Some(statement) = doc.parent(level) else {
+            return true;
+        };
+        if !doc.isa(statement, Class::Statement) {
+            return true;
+        }
+        match doc.parent(statement) {
+            Some(l)
+                if doc.isa(l, Class::StructureList) || doc.isa(l, Class::StructureCondition) =>
+            {
+                level = l;
+            }
+            _ => return true,
+        }
+    }
+}
+
+/// `_scan_backwards_for_grep`.
+fn scan_backwards_for_grep(doc: &Doc, elem: Id) -> bool {
+    let assignment = precedence_of(b"=").unwrap_or(0);
+    let mut current = Some(elem);
+    while let Some(c) = current {
+        let parent = doc.parent(c);
+        let mut cursor = c;
+        while let Some(previous) = doc.sprevious_sibling(cursor) {
+            if doc.isa(previous, Class::Word) && doc.text(previous) == b"grep" {
+                return true;
+            }
+            if doc.isa(previous, Class::Operator)
+                && precedence_of(doc.text(previous)).is_some_and(|p| p >= assignment)
+            {
+                return false;
+            }
+            cursor = previous;
+        }
+        current = parent;
+    }
+    false
 }

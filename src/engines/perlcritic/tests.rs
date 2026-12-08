@@ -740,6 +740,18 @@ severity = 5
 severity = 5
 [Subroutines::ProhibitManyArgs]
 severity = 5
+[ValuesAndExpressions::ProhibitMismatchedOperators]
+severity = 5
+[ValuesAndExpressions::ProhibitComplexVersion]
+severity = 5
+[Subroutines::ProtectPrivateSubs]
+severity = 5
+[ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters]
+severity = 5
+[ErrorHandling::RequireCarping]
+severity = 5
+[ErrorHandling::RequireCheckingReturnValueOfEval]
+severity = 5
 ",
         true,
     );
@@ -795,6 +807,22 @@ add_packages = Other
 severity = 5
 max_arguments = 2
 skip_object = 1
+[ValuesAndExpressions::ProhibitComplexVersion]
+severity = 5
+forbid_use_version = 1
+[Subroutines::ProtectPrivateSubs]
+severity = 5
+private_name_regex = \\b_[a-z]+\\b
+allow = Other::Pkg::_private
+[ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters]
+severity = 5
+single_quote_allowed_operators = q tr
+double_quote_allowed_operators = qq y
+back_quote_allowed_operators = qw
+[ErrorHandling::RequireCarping]
+severity = 5
+allow_messages_ending_with_newlines = 0
+allow_in_main_unless_in_subroutine = 1
 ",
         true,
     );

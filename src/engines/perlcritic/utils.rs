@@ -885,7 +885,7 @@ pub fn first_arg(doc: &Doc, elem: Id) -> Option<Id> {
 }
 
 /// `is_ppi_expression_or_generic_statement`.
-fn is_expression_or_generic_statement(doc: &Doc, elem: Id) -> bool {
+pub fn is_expression_or_generic_statement(doc: &Doc, elem: Id) -> bool {
     let class = doc.class(elem);
     class.isa(Class::StatementExpression) || class == Class::Statement
 }

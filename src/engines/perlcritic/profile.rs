@@ -614,6 +614,55 @@ fn severity_four_settings(
                 integer_parameter(policy, "max_arguments", get("max_arguments"), "5", 1)?;
             settings.many_args.skip_object = truthy(get("skip_object").unwrap_or("0"));
         }
+        Policy::ProhibitComplexVersion => {
+            settings.forbid_use_version = truthy(get("forbid_use_version").unwrap_or("0"));
+        }
+        Policy::ProtectPrivateSubs => {
+            let pattern = get("private_name_regex").unwrap_or(r"\b_\w+\b");
+            let compile = |template: String| {
+                regex::bytes::Regex::new(&template).with_context(|| {
+                    format!(
+                        "The value for the Subroutines::ProtectPrivateSubs \"private_name_regex\" option (\"{pattern}\") is not a valid regular expression"
+                    )
+                })
+            };
+            settings.private_subs.function =
+                Some(compile(format!(r"(?-u)\w+::(?:{pattern})\z"))?);
+            settings.private_subs.super_call =
+                Some(compile(format!(r"(?-u)\ASUPER::(?:{pattern})\z"))?);
+            settings.private_subs.method = Some(compile(format!(r"(?-u)\A(?:{pattern})\z"))?);
+            settings.private_subs.allow = words(get("allow").unwrap_or(""))
+                .into_iter()
+                .chain(POSIX_PRIVATE.iter().map(|n| n.as_bytes().to_vec()))
+                .collect();
+        }
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
+            let operators = |name: &str, default: &str| -> Result<HashSet<Vec<u8>>> {
+                let value = get(name).unwrap_or(default);
+                let list = words(value);
+                for operator in &list {
+                    if !matches!(
+                        operator.as_slice(),
+                        b"m" | b"q" | b"qq" | b"qr" | b"qw" | b"qx" | b"s" | b"tr" | b"y"
+                    ) {
+                        bail!(
+                            "The value for the ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters \"{name}\" option (\"{value}\") is not one of the allowed values"
+                        );
+                    }
+                }
+                Ok(list.into_iter().collect())
+            };
+            settings.quote_delimiters.single =
+                operators("single_quote_allowed_operators", "m s qr qx")?;
+            settings.quote_delimiters.double = operators("double_quote_allowed_operators", "")?;
+            settings.quote_delimiters.back = operators("back_quote_allowed_operators", "")?;
+        }
+        Policy::RequireCarping => {
+            settings.carping.allow_messages_ending_with_newlines =
+                truthy(get("allow_messages_ending_with_newlines").unwrap_or("1"));
+            settings.carping.allow_in_main_unless_in_subroutine =
+                truthy(get("allow_in_main_unless_in_subroutine").unwrap_or("0"));
+        }
         Policy::ProhibitReusedNames => {
             settings.reused_allow = words(get("allow").unwrap_or("$self $class"))
                 .into_iter()
@@ -866,3 +915,47 @@ pub fn load(text: &str) -> Result<Profile> {
         policies,
     })
 }
+
+/// `ProtectPrivateSubs`'s `list_always_present_values` for `allow`.
+const POSIX_PRIVATE: &[&str] = &[
+    "POSIX::_PC_CHOWN_RESTRICTED",
+    "POSIX::_PC_LINK_MAX",
+    "POSIX::_PC_MAX_CANON",
+    "POSIX::_PC_MAX_INPUT",
+    "POSIX::_PC_NAME_MAX",
+    "POSIX::_PC_NO_TRUNC",
+    "POSIX::_PC_PATH_MAX",
+    "POSIX::_PC_PIPE_BUF",
+    "POSIX::_PC_VDISABLE",
+    "POSIX::_POSIX_ARG_MAX",
+    "POSIX::_POSIX_CHILD_MAX",
+    "POSIX::_POSIX_CHOWN_RESTRICTED",
+    "POSIX::_POSIX_JOB_CONTROL",
+    "POSIX::_POSIX_LINK_MAX",
+    "POSIX::_POSIX_MAX_CANON",
+    "POSIX::_POSIX_MAX_INPUT",
+    "POSIX::_POSIX_NAME_MAX",
+    "POSIX::_POSIX_NGROUPS_MAX",
+    "POSIX::_POSIX_NO_TRUNC",
+    "POSIX::_POSIX_OPEN_MAX",
+    "POSIX::_POSIX_PATH_MAX",
+    "POSIX::_POSIX_PIPE_BUF",
+    "POSIX::_POSIX_SAVED_IDS",
+    "POSIX::_POSIX_SSIZE_MAX",
+    "POSIX::_POSIX_STREAM_MAX",
+    "POSIX::_POSIX_TZNAME_MAX",
+    "POSIX::_POSIX_VDISABLE",
+    "POSIX::_POSIX_VERSION",
+    "POSIX::_SC_ARG_MAX",
+    "POSIX::_SC_CHILD_MAX",
+    "POSIX::_SC_CLK_TCK",
+    "POSIX::_SC_JOB_CONTROL",
+    "POSIX::_SC_NGROUPS_MAX",
+    "POSIX::_SC_OPEN_MAX",
+    "POSIX::_SC_PAGESIZE",
+    "POSIX::_SC_SAVED_IDS",
+    "POSIX::_SC_STREAM_MAX",
+    "POSIX::_SC_TZNAME_MAX",
+    "POSIX::_SC_VERSION",
+    "POSIX::_exit",
+];
