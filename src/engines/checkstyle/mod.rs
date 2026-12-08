@@ -11,15 +11,11 @@
 //! aborts checkstyle on it (a parse error, or a check that throws).
 //!
 //! Implemented modules: `Checker`, `TreeWalker`, `NewlineAtEndOfFile`,
-//! `ArrayTypeStyle`, `CovariantEquals`, `DefaultComesLast`,
-//! `EmptyStatement`, `EqualsHashCode`, `FallThrough`,
-//! `ModifiedControlVariable`, `OneStatementPerLine`, `RedundantImport`,
-//! `SimplifyBooleanExpression`, `SimplifyBooleanReturn`,
-//! `StringLiteralEquality`, `UnusedImports`, `UpperEll`. Not here: other
-//! modules, filters, `${property}` expansion from Java system properties,
-//! non-UTF-8 charsets, non-English messages, and the state two checks
-//! carry from one file to the next within a checkstyle run (each file here
-//! is checked on its own).
+//! `SuppressWarningsFilter`, and the `TreeWalker` checks `config::CHECKS`
+//! lists. Not here: other modules, other filters, `${property}` expansion
+//! from Java system properties, non-UTF-8 charsets, non-English messages,
+//! and the state two checks carry from one file to the next within a
+//! checkstyle run (each file here is checked on its own).
 
 pub mod ast;
 pub mod checks;
@@ -136,6 +132,7 @@ pub fn check_file(name: &str, bytes: &[u8], config: &Config) -> Outcome {
     }
     let mut contents: Option<FileContents> = None;
     let mut messages = Vec::new();
+    let mut suppressions = Vec::new();
     for module in &config.modules {
         match module {
             FileSetModule::NewlineAtEndOfFile {
@@ -172,13 +169,28 @@ pub fn check_file(name: &str, bytes: &[u8], config: &Config) -> Outcome {
                 let file_contents =
                     contents.get_or_insert_with(|| FileContents::new(FileText::new(bytes)));
                 match walk_file(name, file_contents, checks) {
-                    Ok(found) => messages.extend(found),
+                    Ok((found, entries)) => {
+                        messages.extend(found);
+                        suppressions = entries;
+                    }
                     Err(failure) => return Outcome::Failed(failure),
                 }
             }
         }
     }
-    Outcome::Checked(message::sort_and_dedupe(messages))
+    let mut messages = message::sort_and_dedupe(messages);
+    if config.suppress_warnings_filter {
+        messages.retain(|m| {
+            !checks::is_suppressed(
+                &suppressions,
+                m.source,
+                m.module_id.as_deref(),
+                m.line,
+                m.col,
+            )
+        });
+    }
+    Outcome::Checked(messages)
 }
 
 /// Parse the file (its comments are recorded on the way) and run the
@@ -187,7 +199,7 @@ fn walk_file(
     file_name: &str,
     contents: &mut FileContents,
     modules: &[config::CheckModule],
-) -> Result<Vec<Message>, Failure> {
+) -> Result<(Vec<Message>, Vec<checks::SuppressEntry>), Failure> {
     let stream = lexer::tokenize(&contents.text, &mut contents.comments);
     let mut parser = Parser::new(&stream.tokens, stream.error.as_ref());
     let root = parser.compilation_unit().map_err(parse_failure)?;
@@ -201,10 +213,14 @@ fn walk_file(
     let crash = Failure::exception;
     checks::walk(&ctx, root, &mut checks).map_err(crash)?;
     let mut messages = Vec::new();
+    let mut entries = Vec::new();
     for check in &checks {
         for v in &check.violations {
             messages.push(render(check.module, v).map_err(crash)?);
         }
+        if let Some(found) = check.suppress_entries() {
+            entries.extend_from_slice(found);
+        }
     }
-    Ok(messages)
+    Ok((messages, entries))
 }

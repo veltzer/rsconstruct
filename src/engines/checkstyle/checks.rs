@@ -13,6 +13,9 @@ use std::collections::{HashMap, HashSet};
 
 use regex::Regex;
 
+mod round2;
+pub use round2::{SuppressEntry, is_suppressed};
+
 use super::ast::{Ast, NodeId};
 use super::config::{CheckKind, CheckModule};
 use super::contents::{Comment, FileContents, is_blank, is_regex_space, substring};
@@ -491,6 +494,17 @@ enum State {
         classes: Vec<ClassDesc>,
         package_name: String,
     },
+    DeclarationOrder {
+        scope_states: Vec<round2::ScopeState>,
+        class_field_names: HashSet<String>,
+    },
+    UnnecessaryParentheses {
+        parent_to_skip: Option<NodeId>,
+        assign_depth: i32,
+    },
+    SuppressWarningsHolder {
+        entries: Vec<SuppressEntry>,
+    },
 }
 
 /// `FinalClassCheck.ClassDesc`: what is known of a class being walked.
@@ -625,6 +639,10 @@ pub const fn tokens(kind: &CheckKind) -> &'static [u16] {
         CheckKind::IllegalThrows { .. } => &[LITERAL_THROWS],
         CheckKind::ModifierOrder => &[MODIFIERS],
         CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration => &UNNECESSARY_SEMICOLON_TOKENS,
+        CheckKind::IllegalCatch { .. } => &round2::ILLEGAL_CATCH_TOKENS,
+        CheckKind::DeclarationOrder { .. } => &round2::DECLARATION_ORDER_TOKENS,
+        CheckKind::UnnecessaryParentheses => &round2::UNNECESSARY_PARENTHESES_TOKENS,
+        CheckKind::SuppressWarningsHolder => &[ANNOTATION],
         // `beginTree` does all its work.
         CheckKind::OneTopLevelClass => &[],
         CheckKind::OuterTypeFilename => &[
@@ -709,6 +727,17 @@ impl<'c> Check<'c> {
             CheckKind::FinalClass => State::FinalClass {
                 classes: Vec::new(),
                 package_name: String::new(),
+            },
+            CheckKind::DeclarationOrder { .. } => State::DeclarationOrder {
+                scope_states: Vec::new(),
+                class_field_names: HashSet::new(),
+            },
+            CheckKind::UnnecessaryParentheses => State::UnnecessaryParentheses {
+                parent_to_skip: None,
+                assign_depth: 0,
+            },
+            CheckKind::SuppressWarningsHolder => State::SuppressWarningsHolder {
+                entries: Vec::new(),
             },
             _ => State::Stateless,
         };
@@ -808,6 +837,23 @@ impl<'c> Check<'c> {
             CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration => {
                 self.unnecessary_semicolon(ctx, ast)
             }
+            CheckKind::IllegalCatch {
+                illegal_class_names,
+            } => self.illegal_catch(ctx, ast, illegal_class_names),
+            CheckKind::DeclarationOrder {
+                ignore_constructors,
+                ignore_modifiers,
+            } => self.declaration_order_visit(ctx, ast, *ignore_constructors, *ignore_modifiers),
+            CheckKind::UnnecessaryParentheses => self.unnecessary_parentheses_visit(ctx, ast),
+            CheckKind::SuppressWarningsHolder => self.suppress_warnings_holder(ctx, ast),
+        }
+    }
+
+    /// The `@SuppressWarnings` entries a `SuppressWarningsHolder` found.
+    pub fn suppress_entries(&self) -> Option<&[SuppressEntry]> {
+        match &self.state {
+            State::SuppressWarningsHolder { entries } => Some(entries),
+            _ => None,
         }
     }
 
@@ -822,6 +868,11 @@ impl<'c> Check<'c> {
                 Ok(())
             }
             CheckKind::FinalClass => self.final_class_leave(ctx, ast),
+            CheckKind::DeclarationOrder { .. } => {
+                self.declaration_order_leave(ctx, ast);
+                Ok(())
+            }
+            CheckKind::UnnecessaryParentheses => self.unnecessary_parentheses_leave(ctx, ast),
             CheckKind::MutableException { .. } => {
                 if ctx.ty(ast) == CLASS_DEF
                     && let State::MutableException {
@@ -873,7 +924,9 @@ impl<'c> Check<'c> {
                 wrong_type: Some(wrong_type),
                 ..
             } if !has_public => self.log(ctx, wrong_type, "type.file.mismatch", vec![])?,
-            state @ State::OneStatementPerLine { .. } => self.state = state,
+            state @ (State::OneStatementPerLine { .. } | State::SuppressWarningsHolder { .. }) => {
+                self.state = state;
+            }
             _ => {}
         }
         Ok(())

@@ -75,12 +75,22 @@ pub enum CheckKind {
     },
     ModifierOrder,
     UnnecessarySemicolonAfterTypeMemberDeclaration,
+    IllegalCatch {
+        illegal_class_names: HashSet<String>,
+    },
+    DeclarationOrder {
+        ignore_constructors: bool,
+        ignore_modifiers: bool,
+    },
+    UnnecessaryParentheses,
+    SuppressWarningsHolder,
 }
 
 /// The `TreeWalker` checks by name, with their package.
 const CHECKS: &[(&str, &str)] = &[
     ("ArrayTypeStyle", "checks"),
     ("CovariantEquals", "checks.coding"),
+    ("DeclarationOrder", "checks.coding"),
     ("DefaultComesLast", "checks.coding"),
     ("EmptyBlock", "checks.blocks"),
     ("EmptyCatchBlock", "checks.blocks"),
@@ -88,6 +98,7 @@ const CHECKS: &[(&str, &str)] = &[
     ("EqualsHashCode", "checks.coding"),
     ("FallThrough", "checks.coding"),
     ("FinalClass", "checks.design"),
+    ("IllegalCatch", "checks.coding"),
     ("IllegalThrows", "checks.coding"),
     ("InnerAssignment", "checks.coding"),
     ("MissingSwitchDefault", "checks.coding"),
@@ -104,10 +115,12 @@ const CHECKS: &[(&str, &str)] = &[
     ("SimplifyBooleanExpression", "checks.coding"),
     ("SimplifyBooleanReturn", "checks.coding"),
     ("StringLiteralEquality", "checks.coding"),
+    ("SuppressWarningsHolder", "checks"),
     (
         "UnnecessarySemicolonAfterTypeMemberDeclaration",
         "checks.coding",
     ),
+    ("UnnecessaryParentheses", "checks.coding"),
     ("UnusedImports", "checks.imports"),
     ("UpperEll", "checks"),
 ];
@@ -146,6 +159,10 @@ impl CheckKind {
             Self::UnnecessarySemicolonAfterTypeMemberDeclaration => {
                 "UnnecessarySemicolonAfterTypeMemberDeclaration"
             }
+            Self::IllegalCatch { .. } => "IllegalCatch",
+            Self::DeclarationOrder { .. } => "DeclarationOrder",
+            Self::UnnecessaryParentheses => "UnnecessaryParentheses",
+            Self::SuppressWarningsHolder => "SuppressWarningsHolder",
         }
     }
 }
@@ -192,6 +209,9 @@ pub enum FileSetModule {
 pub struct Config {
     pub file_extensions: Vec<String>,
     pub modules: Vec<FileSetModule>,
+    /// A `SuppressWarningsFilter` is configured: messages inside what a
+    /// `@SuppressWarnings` naming their check annotates are dropped.
+    pub suppress_warnings_filter: bool,
 }
 
 /// An element of the configuration file.
@@ -435,11 +455,13 @@ fn resolve_name<'a>(name: &str, known: &[(&'a str, &str)]) -> Option<&'a str> {
 
 /// The `tokens` property, removed from the list once it is checked.
 fn check_tokens(name: &str, kind: &CheckKind, props: &mut Vec<(String, String)>) -> Result<()> {
-    // These two take more tokens than their defaults, and none is required:
+    // These take more tokens than their defaults, and none is required:
     // `tokens` would change what they look at, which is not reproduced.
     if matches!(
         kind,
-        CheckKind::EmptyBlock { .. } | CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration
+        CheckKind::EmptyBlock { .. }
+            | CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration
+            | CheckKind::UnnecessaryParentheses
     ) && props.iter().any(|(n, _)| n == "tokens")
     {
         bail!("icheckstyle does not implement property 'tokens' of module {name}");
@@ -546,18 +568,7 @@ fn added_check_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<Che
                     .map(ToString::to_string)
                     .collect()
                 },
-                |value| {
-                    let mut names = HashSet::new();
-                    for name in string_array(&value) {
-                        if let Some(dot) = name.rfind('.')
-                            && dot < name.len() - 1
-                        {
-                            names.insert(name[dot + 1..].to_string());
-                        }
-                        names.insert(name);
-                    }
-                    names
-                },
+                |value| parse_class_names(&value),
             );
             let ignored_method_names = take(props, "ignoredMethodNames").map_or_else(
                 || HashSet::from(["finalize".to_string()]),
@@ -572,6 +583,60 @@ fn added_check_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<Che
         "ModifierOrder" => CheckKind::ModifierOrder,
         "UnnecessarySemicolonAfterTypeMemberDeclaration" => {
             CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration
+        }
+        _ => round2_check_kind(name, props)?,
+    })
+}
+
+/// `CheckUtil.parseClassNames`: a qualified name brings its short name
+/// along.
+fn parse_class_names(value: &str) -> HashSet<String> {
+    let mut names = HashSet::new();
+    for name in string_array(value) {
+        if let Some(dot) = name.rfind('.')
+            && dot < name.len() - 1
+        {
+            names.insert(name[dot + 1..].to_string());
+        }
+        names.insert(name);
+    }
+    names
+}
+
+/// The checks added with rsconstruct 0.9.216.
+fn round2_check_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<CheckKind> {
+    Ok(match name {
+        "IllegalCatch" => CheckKind::IllegalCatch {
+            illegal_class_names: take(props, "illegalClassNames").map_or_else(
+                || {
+                    [
+                        "Exception",
+                        "Error",
+                        "RuntimeException",
+                        "Throwable",
+                        "java.lang.Error",
+                        "java.lang.Exception",
+                        "java.lang.RuntimeException",
+                        "java.lang.Throwable",
+                    ]
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect()
+                },
+                |value| parse_class_names(&value),
+            ),
+        },
+        "DeclarationOrder" => CheckKind::DeclarationOrder {
+            ignore_constructors: take_bool(props, name, "ignoreConstructors", false)?,
+            ignore_modifiers: take_bool(props, name, "ignoreModifiers", false)?,
+        },
+        "UnnecessaryParentheses" => CheckKind::UnnecessaryParentheses,
+        "SuppressWarningsHolder" => {
+            // Aliases change which check a name means; not reproduced.
+            if take(props, "aliasList").is_some_and(|v| !v.trim().is_empty()) {
+                bail!("icheckstyle does not implement property 'aliasList' of module {name}");
+            }
+            CheckKind::SuppressWarningsHolder
         }
         other => bail!("icheckstyle does not implement module '{other}'"),
     })
@@ -820,7 +885,11 @@ fn newline_at_end_of_file(element: Element, inherited: &Common) -> Result<FileSe
     })
 }
 
-const FILE_SET_MODULES: &[(&str, &str)] = &[("TreeWalker", ""), ("NewlineAtEndOfFile", "checks")];
+const FILE_SET_MODULES: &[(&str, &str)] = &[
+    ("TreeWalker", ""),
+    ("NewlineAtEndOfFile", "checks"),
+    ("SuppressWarningsFilter", "filters"),
+];
 
 /// Read a configuration file's text.
 pub fn parse(text: &str) -> Result<Config> {
@@ -875,6 +944,7 @@ pub fn parse(text: &str) -> Result<Config> {
         }
     }
     let mut modules = Vec::new();
+    let mut suppress_warnings_filter = false;
     for child in children {
         let raw = child.attribute("name").unwrap_or_default().to_string();
         let name = resolve_name(&raw, FILE_SET_MODULES).or_else(|| {
@@ -882,17 +952,31 @@ pub fn parse(text: &str) -> Result<Config> {
         });
         modules.push(match name {
             Some("TreeWalker") => tree_walker(child, &checker)?,
+            Some("SuppressWarningsFilter") => {
+                let Properties {
+                    values, children, ..
+                } = split_module(child)?;
+                if let Some((prop, _)) = values.first() {
+                    return Err(unknown_property("SuppressWarningsFilter", prop));
+                }
+                if !children.is_empty() {
+                    bail!("cannot initialize module SuppressWarningsFilter - it has no child modules");
+                }
+                suppress_warnings_filter = true;
+                continue;
+            }
             Some(_) => newline_at_end_of_file(child, &checker)?,
             None if resolve_name(&raw, CHECKS).is_some() => {
                 bail!("cannot initialize module {raw} - it must be a child of TreeWalker, not of Checker")
             }
             None => bail!(
-                "icheckstyle does not implement module '{raw}' (under Checker it implements: TreeWalker, NewlineAtEndOfFile)"
+                "icheckstyle does not implement module '{raw}' (under Checker it implements: TreeWalker, NewlineAtEndOfFile, SuppressWarningsFilter)"
             ),
         });
     }
     Ok(Config {
         file_extensions,
         modules,
+        suppress_warnings_filter,
     })
 }

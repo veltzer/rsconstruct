@@ -355,9 +355,11 @@ fn checker(checker_properties: &str, body: &str) -> String {
 /// Every implemented check with its default properties: the fleet's
 /// `checkstyle.xml`.
 const ALL_CHECKS: &str = r#"<module name="NewlineAtEndOfFile"/>
+<module name="SuppressWarningsFilter"/>
 <module name="TreeWalker">
   <module name="ArrayTypeStyle"/>
   <module name="CovariantEquals"/>
+  <module name="DeclarationOrder"/>
   <module name="DefaultComesLast"/>
   <module name="EmptyBlock"/>
   <module name="EmptyCatchBlock"/>
@@ -365,6 +367,7 @@ const ALL_CHECKS: &str = r#"<module name="NewlineAtEndOfFile"/>
   <module name="EqualsHashCode"/>
   <module name="FallThrough"/>
   <module name="FinalClass"/>
+  <module name="IllegalCatch"/>
   <module name="IllegalThrows"/>
   <module name="InnerAssignment"/>
   <module name="MissingSwitchDefault"/>
@@ -381,6 +384,8 @@ const ALL_CHECKS: &str = r#"<module name="NewlineAtEndOfFile"/>
   <module name="SimplifyBooleanExpression"/>
   <module name="SimplifyBooleanReturn"/>
   <module name="StringLiteralEquality"/>
+  <module name="SuppressWarningsHolder"/>
+  <module name="UnnecessaryParentheses"/>
   <module name="UnnecessarySemicolonAfterTypeMemberDeclaration"/>
   <module name="UnusedImports"/>
   <module name="UpperEll"/>
@@ -416,7 +421,12 @@ fn non_default_properties_match_checkstyle() {
   <module name="EmptyCatchBlock"><property name="exceptionVariableName" value="expected|ignore"/><property name="commentFormat" value="^ a block"/></module>
   <module name="IllegalThrows"><property name="illegalClassNames" value="java.io.IOException, NullPointerException"/><property name="ignoredMethodNames" value="other,,hashCode"/><property name="ignoreOverriddenMethods" value="false"/></module>
   <module name="FinalClass"/><module name="ModifierOrder"/><module name="UnnecessarySemicolonAfterTypeMemberDeclaration"/>
-</module>"#;
+  <module name="IllegalCatch"><property name="illegalClassNames" value="java.io.IOException, Error"/><property name="id" value="catchid"/></module>
+  <module name="DeclarationOrder"><property name="ignoreConstructors" value="true"/><property name="ignoreModifiers" value="true"/></module>
+  <module name="UnnecessaryParentheses"><property name="severity" value="info"/></module>
+  <module name="SuppressWarningsHolder"><property name="aliasList" value=""/></module>
+</module>
+<module name="SuppressWarningsFilter"/>"#;
     assert_same(&checker(r#"<property name="tabWidth" value="4"/>"#, body));
 }
 
@@ -459,6 +469,9 @@ fn fixtures_exercise_every_check_and_failure() {
         "FallThrough",
         "FinalClass",
         "IllegalThrows",
+        "IllegalCatch",
+        "DeclarationOrder",
+        "UnnecessaryParentheses",
         "ModifierOrder",
         "UnnecessarySemicolonAfterTypeMemberDeclaration",
         "InnerAssignment",
