@@ -100,7 +100,7 @@ src_dirs = ["src"]
 src_dirs = ["docs"]
 ```
 
-Create a `.zspell-words` file in the project root with any custom words (one per line) that the zspeller should accept.
+Create a `.zspell-words` file in the project root with any custom words (one per line) that zspell should accept.
 
 ## C++
 

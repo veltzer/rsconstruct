@@ -296,3 +296,56 @@ fn zspell_auto_add_words() {
         "Should mention adding words: {stdout}"
     );
 }
+
+/// Run zspell over one README, with an optional words file.
+fn zspell_over(readme: &str, words: Option<&str>) -> (bool, String) {
+    let temp_dir = setup_test_project();
+    let project_path = temp_dir.path();
+    fs::write(project_path.join("README.md"), readme).unwrap();
+    if let Some(words) = words {
+        fs::write(project_path.join(".zspell-words"), words).unwrap();
+    }
+    fs::write(
+        project_path.join("rsconstruct.toml"),
+        "[processor.checker.zspell]\nsrc_dirs = [\".\"]\n",
+    )
+    .unwrap();
+    let output = run_rsconstruct_with_env(project_path, &["build"], &[("NO_COLOR", "1")]);
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), combined)
+}
+
+#[test]
+fn zspell_accepts_contractions_whole() {
+    // "doesn" and "ve" are not words; "doesn't" and "they've" are, with
+    // either apostrophe.
+    let (ok, out) = zspell_over(
+        "# Hello World\n\nIt doesn't matter, they've said, and it isn\u{2019}t done.\n",
+        None,
+    );
+    assert!(ok, "contractions are in the dictionary: {out}");
+}
+
+#[test]
+fn zspell_accepts_possessive_of_a_custom_word() {
+    let (ok, out) = zspell_over(
+        "# Hello World\n\nThis is rsconstruct's cache, in 'quoted' words.\n",
+        Some("rsconstruct\n"),
+    );
+    assert!(ok, "the possessive of an accepted word passes: {out}");
+}
+
+#[test]
+fn zspell_reports_a_misspelled_possessive_without_its_apostrophe() {
+    let (ok, out) = zspell_over("# Hello World\n\nThis is the speling's fault.\n", None);
+    assert!(!ok, "a misspelled word fails in the possessive too");
+    assert!(out.contains("speling"), "names the word: {out}");
+    assert!(
+        !out.contains("speling's"),
+        "the word is reported bare, as the words file holds it: {out}"
+    );
+}

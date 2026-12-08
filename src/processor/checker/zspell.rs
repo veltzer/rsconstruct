@@ -177,15 +177,46 @@ impl ZspellProcessor {
 
             let cleaned = Self::strip_markdown(line);
 
-            // Split on non-alphabetic characters and collect words
-            for word in cleaned.split(|c: char| !c.is_alphabetic()) {
+            // Split on everything that is not a letter. An apostrophe between
+            // letters stays in the word, so a contraction reaches the
+            // dictionary whole ("doesn't", not "doesn" and a stray "t").
+            for token in cleaned.split(|c: char| !c.is_alphabetic() && !Self::is_apostrophe(c)) {
+                let word = token.trim_matches(Self::is_apostrophe);
                 if word.len() >= 2 {
-                    result.push(word.to_string());
+                    result.push(word.replace('\u{2019}', "'"));
                 }
             }
         }
 
         result
+    }
+
+    /// The two characters written as an apostrophe: ASCII and typographic.
+    const fn is_apostrophe(c: char) -> bool {
+        matches!(c, '\'' | '\u{2019}')
+    }
+
+    /// The words of `word` that are misspelled. A word without an apostrophe
+    /// is itself; one with an apostrophe is accepted whole when the
+    /// dictionary has it ("doesn't", "they've"), and is otherwise judged by
+    /// its parts, which is what makes a possessive of an accepted name pass
+    /// ("rsconstruct's") and keeps apostrophes out of the words file.
+    fn misspelled_parts(&self, dict: &zspell::Dictionary, word: &str) -> Vec<String> {
+        let lower = word.to_lowercase();
+        if self.words.is_known(&lower) || dict.check_word(&lower) || dict.check_word(word) {
+            return Vec::new();
+        }
+        if !word.contains('\'') {
+            return vec![word.to_string()];
+        }
+        word.split('\'')
+            .filter(|part| part.len() >= 2)
+            .filter(|part| {
+                let part_lower = part.to_lowercase();
+                !self.words.is_known(&part_lower) && !dict.check_word(&part_lower)
+            })
+            .map(ToString::to_string)
+            .collect()
     }
 
     /// Strip markdown syntax from a line using a single regex pass.
@@ -227,12 +258,10 @@ impl ZspellProcessor {
             }
             seen.insert(lower.clone());
 
-            if self.words.is_known(&lower) {
-                continue;
-            }
-
-            if !dict.check_word(&lower) {
-                misspelled.push(word.clone());
+            for part in self.misspelled_parts(dict, word) {
+                if !misspelled.contains(&part) {
+                    misspelled.push(part);
+                }
             }
         }
 

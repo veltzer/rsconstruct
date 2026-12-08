@@ -12,6 +12,14 @@ markdown content (stripping code blocks, inline code, URLs, and HTML tags),
 and checks each word against the system Hunspell dictionary and a custom
 words file (if it exists). Fails with a list of misspelled words on error.
 
+A word is a run of letters. An apostrophe between letters stays in the word,
+so a contraction is looked up whole: `doesn't` and `they've` are in the
+dictionary, `doesn` and `ve` are not. A word with an apostrophe that the
+dictionary does not have is judged by its parts, so the possessive of an
+accepted word passes (`rsconstruct's`, given `rsconstruct` in the words
+file) and a misspelled one is reported without its apostrophe. The words file
+therefore never holds an apostrophe.
+
 Dictionaries (`<language>.aff` and `<language>.dic`) are read from `dict_dir`,
 `/usr/share/hunspell` by default.
 

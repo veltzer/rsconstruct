@@ -14,12 +14,12 @@
 
   This is a dependency scanner
 
-  depenencies can be on other things, like:
+  dependencies can be on other things, like:
   secret keys in pass
   external modules (import yaml)
   other ideas?
 
-  A dependency scanner can deduce depenencies of various types
-  for instance: a cpp dependency scanner can deduce dependency on a h file (thats compilet dependency)
+  A dependency scanner can deduce dependencies of various types
+  for instance: a cpp dependency scanner can deduce dependency on a h file (that's a compile dependency)
   or a dependency on an external library (link dependency)
-  or some other deependency in the code (on a secret key)
+  or some other dependency in the code (on a secret key)
