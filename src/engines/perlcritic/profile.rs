@@ -466,6 +466,37 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
         Policy::ProhibitLeadingZeros => {
             settings.leading_zeros_strict = truthy(get("strict").unwrap_or("0"));
         }
+        Policy::RequireUseWarnings => {
+            let mut modules: HashSet<Vec<u8>> = words(get("equivalent_modules").unwrap_or(""))
+                .into_iter()
+                .collect();
+            modules.insert(b"warnings".to_vec());
+            // `@WARNINGS_EQUIVALENT_MODULES` is the strict list.
+            modules.extend(
+                STRICT_EQUIVALENT_MODULES
+                    .iter()
+                    .map(|m| m.as_bytes().to_vec()),
+            );
+            settings.equivalent_modules = modules;
+        }
+        Policy::ProhibitNoWarnings => {
+            // `m/ (experimental::\w+|\w+) /gxms` over the lowercased value.
+            let allow = get("allow").unwrap_or("").to_ascii_lowercase();
+            let category =
+                regex::Regex::new(r"experimental::[0-9a-z_]+|[0-9a-z_]+").expect("a valid pattern");
+            settings.no_warnings.allow = category
+                .find_iter(&allow)
+                .map(|m| m.as_str().as_bytes().to_vec())
+                .collect();
+            settings.no_warnings.with_category_restriction =
+                truthy(get("allow_with_category_restriction").unwrap_or("0"));
+        }
+        Policy::RequireExplicitPackage => {
+            settings.explicit_package.exempt_scripts = truthy(get("exempt_scripts").unwrap_or("1"));
+            settings.explicit_package.allow_import_of = words(get("allow_import_of").unwrap_or(""))
+                .into_iter()
+                .collect();
+        }
         _ => {}
     }
     Ok(Some(settings))

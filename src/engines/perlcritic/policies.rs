@@ -1,5 +1,5 @@
 //! The policies of `Perl::Critic` 1.156 that are ported: the 22 of severity 5
-//! (the core policies a default profile enables) and, so far, ten of the 28
+//! (the core policies a default profile enables) and, so far, fourteen of the 28
 //! of severity 4. Each is ported from its module.
 
 use std::collections::{HashMap, HashSet};
@@ -46,6 +46,10 @@ pub enum Policy {
     ProhibitYadaOperator,
     ProhibitReadlineInForLoop,
     RequireEndWithOne,
+    RequireUseWarnings,
+    ProhibitNoWarnings,
+    RequireExplicitPackage,
+    ProhibitUnreachableCode,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -70,7 +74,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 36] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -103,6 +107,10 @@ impl Policy {
         Self::ProhibitYadaOperator,
         Self::ProhibitReadlineInForLoop,
         Self::RequireEndWithOne,
+        Self::RequireUseWarnings,
+        Self::ProhibitNoWarnings,
+        Self::RequireExplicitPackage,
+        Self::ProhibitUnreachableCode,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -144,6 +152,10 @@ impl Policy {
             Self::ProhibitYadaOperator => "ControlStructures::ProhibitYadaOperator",
             Self::ProhibitReadlineInForLoop => "InputOutput::ProhibitReadlineInForLoop",
             Self::RequireEndWithOne => "Modules::RequireEndWithOne",
+            Self::RequireUseWarnings => "TestingAndDebugging::RequireUseWarnings",
+            Self::ProhibitNoWarnings => "TestingAndDebugging::ProhibitNoWarnings",
+            Self::RequireExplicitPackage => "Modules::RequireExplicitPackage",
+            Self::ProhibitUnreachableCode => "ControlStructures::ProhibitUnreachableCode",
         }
     }
 
@@ -163,11 +175,14 @@ impl Policy {
             Self::ProhibitEvilModules
             | Self::RequireBarewordIncludes
             | Self::ProhibitNoStrict
-            | Self::ProhibitConstantPragma => Class::StatementInclude,
+            | Self::ProhibitConstantPragma
+            | Self::ProhibitNoWarnings => Class::StatementInclude,
             Self::RequireFilenameMatchesPackage
             | Self::RequireUseStrict
             | Self::ProhibitMultiplePackages
-            | Self::RequireEndWithOne => Class::Document,
+            | Self::RequireEndWithOne
+            | Self::RequireUseWarnings
+            | Self::RequireExplicitPackage => Class::Document,
             Self::ProhibitLabelsWithSpecialBlockNames => Class::Label,
             Self::ProhibitNestedSubs | Self::ProhibitSubroutinePrototypes => Class::StatementSub,
             Self::ProhibitLeadingZeros => Class::NumberOctal,
@@ -226,6 +241,9 @@ impl Policy {
             ),
             Self::ProhibitReadlineInForLoop => Explanation::Pages(&[211]),
             Self::RequireEndWithOne => Explanation::Text("Must end with a recognizable true value"),
+            Self::RequireUseWarnings | Self::ProhibitNoWarnings => Explanation::Pages(&[431]),
+            Self::RequireExplicitPackage => Explanation::Text("Violates encapsulation"),
+            Self::ProhibitUnreachableCode => Explanation::Text("Consider removing it"),
         }
     }
 
@@ -236,7 +254,9 @@ impl Policy {
             Self::ProhibitMutatingListFunctions => &["list_funcs", "add_list_funcs"],
             Self::ProhibitEvilModules => &["modules", "modules_file"],
             Self::ProhibitNoStrict => &["allow"],
-            Self::RequireUseStrict => &["equivalent_modules"],
+            Self::RequireUseStrict | Self::RequireUseWarnings => &["equivalent_modules"],
+            Self::ProhibitNoWarnings => &["allow", "allow_with_category_restriction"],
+            Self::RequireExplicitPackage => &["exempt_scripts", "allow_import_of"],
             Self::ProhibitLeadingZeros => &["strict"],
             _ => &[],
         }
@@ -245,7 +265,9 @@ impl Policy {
     /// `default_maximum_violations_per_document`.
     pub const fn default_maximum_violations(self) -> Option<usize> {
         match self {
-            Self::RequireUseStrict => Some(1),
+            Self::RequireUseStrict | Self::RequireUseWarnings | Self::RequireExplicitPackage => {
+                Some(1)
+            }
             _ => None,
         }
     }
@@ -261,6 +283,22 @@ pub struct Settings {
     pub no_strict_allow: HashSet<Vec<u8>>,
     pub equivalent_modules: HashSet<Vec<u8>>,
     pub leading_zeros_strict: bool,
+    pub no_warnings: NoWarnings,
+    pub explicit_package: ExplicitPackage,
+}
+
+/// `ProhibitNoWarnings`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct NoWarnings {
+    pub allow: HashSet<Vec<u8>>,
+    pub with_category_restriction: bool,
+}
+
+/// `RequireExplicitPackage`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct ExplicitPackage {
+    pub exempt_scripts: bool,
+    pub allow_import_of: HashSet<Vec<u8>>,
 }
 
 /// A violation before it is placed: its description and element.
@@ -341,6 +379,10 @@ pub fn violates(
         Policy::ProhibitYadaOperator => prohibit_yada_operator(critic, elem),
         Policy::ProhibitReadlineInForLoop => prohibit_readline_in_for_loop(critic, elem)?,
         Policy::RequireEndWithOne => require_end_with_one(critic),
+        Policy::RequireUseWarnings => require_use_warnings(settings, critic)?,
+        Policy::ProhibitNoWarnings => prohibit_no_warnings(settings, critic, elem)?,
+        Policy::RequireExplicitPackage => require_explicit_package(settings, critic),
+        Policy::ProhibitUnreachableCode => prohibit_unreachable_code(critic, elem)?,
     })
 }
 
@@ -894,6 +936,208 @@ fn is_one_statement(content: &[u8]) -> bool {
         .strip_prefix(b"1")
         .and_then(|rest| rest.strip_suffix(b";"))
         .is_some_and(|middle| middle.iter().all(|&c| is_space(c)))
+}
+
+/// Perl's truth of a string.
+fn is_true(s: &[u8]) -> bool {
+    !s.is_empty() && s != b"0"
+}
+
+/// `RequireUseWarnings`.
+fn require_use_warnings(settings: &Settings, critic: &CriticDoc) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    let version = critic.highest_explicit_perl_version()?;
+    if version.is_some_and(|v| v < Version::decimal(5, 6) || v >= Version::decimal(5, 36)) {
+        return Ok(Vec::new());
+    }
+    // The first file-scoped `use warnings`, or its equivalent.
+    let warnings = doc.find_first(DOCUMENT, |d, e| {
+        if !d.isa(e, Class::StatementInclude)
+            || d.include_type(e).as_deref() != Some(b"use")
+            || d.parent(e) != Some(DOCUMENT)
+        {
+            return Some(false);
+        }
+        let pragma = d.include_pragma(e);
+        if is_true(&pragma) {
+            return Some(settings.equivalent_modules.contains(&pragma));
+        }
+        let module = d.include_module(e);
+        Some(is_true(&module) && settings.equivalent_modules.contains(&module))
+    });
+    let warnings_line = warnings.and_then(|w| doc.location(w)).map(|l| l.line);
+    let mut out = Vec::new();
+    for &statement in critic.find(Class::Statement) {
+        let class = doc.class(statement);
+        if class.isa(Class::StatementPackage) || class.isa(Class::StatementInclude) {
+            continue;
+        }
+        if class.isa(Class::StatementEnd) || class.isa(Class::StatementData) {
+            break;
+        }
+        let line = doc.location(statement).map_or(0, |l| l.line);
+        if warnings_line.is_none_or(|w| line < w) {
+            out.extend(found("Code before warnings are enabled", statement));
+        }
+    }
+    Ok(out)
+}
+
+/// `_extract_potential_categories`: the words of a `no warnings`
+/// statement, those of its lists and quotes included.
+fn potential_categories(doc: &Doc, elem: Id, words: &mut Vec<Vec<u8>>) {
+    for child in doc.schildren(elem) {
+        let class = doc.class(child);
+        if class.isa(Class::Word) {
+            words.push(doc.content(child));
+        } else if class.isa(Class::QuoteLikeWords) {
+            words.extend(doc.words_literal(child));
+        } else if class.isa(Class::Quote) {
+            words.push(doc.quote_string(child));
+        } else if class.is_node() {
+            potential_categories(doc, child, words);
+        }
+    }
+}
+
+/// `ProhibitNoWarnings`.
+fn prohibit_no_warnings(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    if doc.include_type(elem).as_deref() != Some(b"no") || doc.include_pragma(elem) != b"warnings" {
+        return Ok(Vec::new());
+    }
+    let mut words = Vec::new();
+    potential_categories(doc, elem, &mut words);
+    if words.len() < 2 || words[0] != b"no" || words[1] != b"warnings" {
+        return Err("'no warnings' word list did not begin with qw{ no warnings }".to_string());
+    }
+    let categories = &words[2..];
+    if settings.no_warnings.with_category_restriction && !categories.is_empty() {
+        return Ok(Vec::new());
+    }
+    if !categories.is_empty()
+        && categories
+            .iter()
+            .all(|c| settings.no_warnings.allow.contains(c))
+    {
+        return Ok(Vec::new());
+    }
+    Ok(found("Warnings disabled", elem))
+}
+
+/// `RequireExplicitPackage`.
+fn require_explicit_package(settings: &Settings, critic: &CriticDoc) -> Vec<Found> {
+    let doc = &critic.doc;
+    // `prepare_to_scan_document`.
+    if settings.explicit_package.exempt_scripts && !critic.is_module() {
+        return Vec::new();
+    }
+    let package_line = critic
+        .find(Class::StatementPackage)
+        .first()
+        .and_then(|&p| doc.location(p))
+        .map(|l| l.line);
+    let mut out = Vec::new();
+    for &statement in critic.find(Class::Statement) {
+        let class = doc.class(statement);
+        if class.isa(Class::StatementPackage) {
+            continue;
+        }
+        if class.isa(Class::StatementInclude) {
+            let module = doc.include_module(statement);
+            if is_true(&module) {
+                if settings.explicit_package.allow_import_of.contains(&module) {
+                    continue;
+                }
+            } else if is_true(&doc.include_version(statement)) {
+                continue;
+            }
+        }
+        let line = doc.location(statement).map_or(0, |l| l.line);
+        if package_line.is_none_or(|p| line < p) {
+            out.extend(found("Code not contained in explicit package", statement));
+        }
+    }
+    out
+}
+
+/// `ProhibitUnreachableCode`: the statements after an unconditional
+/// `die`, `exit`, `croak`, `confess` or break statement.
+fn prohibit_unreachable_code(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+    let doc = &critic.doc;
+    let Some(statement) = doc.statement(elem) else {
+        return Ok(Vec::new());
+    };
+    let terminal = matches!(
+        doc.content(elem).as_slice(),
+        b"die" | b"exit" | b"croak" | b"confess"
+    );
+    if !terminal && !doc.isa(statement, Class::StatementBreak) {
+        return Ok(Vec::new());
+    }
+    if !is_function_call(doc, elem) {
+        return Ok(Vec::new());
+    }
+    for child in doc.schildren(statement) {
+        let content = doc.content(child);
+        if doc.isa(child, Class::Operator)
+            && matches!(
+                content.as_slice(),
+                b"&&" | b"||" | b"//" | b"and" | b"or" | b"err" | b"?"
+            )
+        {
+            return Ok(Vec::new());
+        }
+        if doc.isa(child, Class::Word)
+            && matches!(
+                content.as_slice(),
+                b"if" | b"unless" | b"foreach" | b"while" | b"until" | b"for"
+            )
+        {
+            return Ok(Vec::new());
+        }
+    }
+    let mut out = Vec::new();
+    let mut next = doc.snext_sibling(statement);
+    while let Some(sibling) = next {
+        next = doc.snext_sibling(sibling);
+        let class = doc.class(sibling);
+        if !class.is_node() {
+            return Err(format!(
+                "Can't locate object method \"schildren\" via package \"{}\"",
+                class.name()
+            ));
+        }
+        if doc
+            .schild(sibling, 0)
+            .is_some_and(|first| doc.isa(first, Class::Label))
+        {
+            break;
+        }
+        if class.isa(Class::StatementSub)
+            || class.isa(Class::StatementEnd)
+            || class.isa(Class::StatementData)
+            || class.isa(Class::StatementPackage)
+        {
+            continue;
+        }
+        if class.isa(Class::StatementInclude)
+            && doc.include_type(sibling).as_deref() != Some(b"require")
+        {
+            continue;
+        }
+        if class.isa(Class::StatementVariable)
+            && doc.declaration_type(sibling, true).as_deref() == Some(b"our")
+        {
+            continue;
+        }
+        out.extend(found("Unreachable code", sibling));
+    }
+    Ok(out)
 }
 
 /// `$arg->[0] eq $word` (Perl dies for an argument that is not a list).

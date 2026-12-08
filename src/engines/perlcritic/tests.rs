@@ -544,8 +544,54 @@ severity = 5
 severity = 5
 [Modules::RequireEndWithOne]
 severity = 5
+[TestingAndDebugging::RequireUseWarnings]
+severity = 5
+[TestingAndDebugging::ProhibitNoWarnings]
+severity = 5
+[Modules::RequireExplicitPackage]
+severity = 5
+[ControlStructures::ProhibitUnreachableCode]
+severity = 5
 ",
         true,
+    );
+}
+
+/// The parameters of the severity-4 policies.
+#[test]
+fn severity_four_parameters_match_perl_critic() {
+    critique_matches_perl_critic(
+        "only = 1
+verbose = %f:%l:%c: [%p] %m\\n
+
+[TestingAndDebugging::RequireUseWarnings]
+severity = 5
+equivalent_modules = My::Warnings Other::One
+[TestingAndDebugging::ProhibitNoWarnings]
+severity = 5
+allow = Once, experimental::signatures VOID recursion
+[Modules::RequireExplicitPackage]
+severity = 5
+exempt_scripts = 0
+allow_import_of = Carp Allowed::One
+",
+        true,
+    );
+    critique_matches_perl_critic(
+        "only = 1
+verbose = %f:%l:%c: [%p] %m\\n
+
+[TestingAndDebugging::RequireUseWarnings]
+severity = 5
+maximum_violations_per_document = no_limit
+[TestingAndDebugging::ProhibitNoWarnings]
+severity = 5
+allow_with_category_restriction = 1
+[Modules::RequireExplicitPackage]
+severity = 5
+maximum_violations_per_document = 3
+",
+        false,
     );
 }
 
