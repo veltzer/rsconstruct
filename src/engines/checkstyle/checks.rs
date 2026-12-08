@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use regex::Regex;
 
 mod round2;
+mod round3;
 pub use round2::{SuppressEntry, is_suppressed};
 
 use super::ast::{Ast, NodeId};
@@ -505,6 +506,15 @@ enum State {
     SuppressWarningsHolder {
         entries: Vec<SuppressEntry>,
     },
+    /// `AbstractSuperCheck.methodStack`: each method and whether it calls
+    /// its super method.
+    Super {
+        stack: Vec<(NodeId, bool)>,
+    },
+    /// The `Nested*DepthCheck` depth.
+    Depth {
+        depth: i32,
+    },
 }
 
 /// `FinalClassCheck.ClassDesc`: what is known of a class being walked.
@@ -652,6 +662,7 @@ pub const fn tokens(kind: &CheckKind) -> &'static [u16] {
             ANNOTATION_DEF,
             RECORD_DEF,
         ],
+        _ => round3::tokens(kind),
     }
 }
 
@@ -739,7 +750,7 @@ impl<'c> Check<'c> {
             CheckKind::SuppressWarningsHolder => State::SuppressWarningsHolder {
                 entries: Vec::new(),
             },
-            _ => State::Stateless,
+            kind => round3::initial_state(kind).unwrap_or(State::Stateless),
         };
         if matches!(self.module.kind, CheckKind::OneTopLevelClass) {
             self.one_top_level_class(ctx, root)?;
@@ -846,6 +857,7 @@ impl<'c> Check<'c> {
             } => self.declaration_order_visit(ctx, ast, *ignore_constructors, *ignore_modifiers),
             CheckKind::UnnecessaryParentheses => self.unnecessary_parentheses_visit(ctx, ast),
             CheckKind::SuppressWarningsHolder => self.suppress_warnings_holder(ctx, ast),
+            _ => self.round3_visit(ctx, ast),
         }
     }
 
@@ -873,6 +885,11 @@ impl<'c> Check<'c> {
                 Ok(())
             }
             CheckKind::UnnecessaryParentheses => self.unnecessary_parentheses_leave(ctx, ast),
+            CheckKind::SuperClone => self.super_leave(ctx, ast, "clone"),
+            CheckKind::SuperFinalize => self.super_leave(ctx, ast, "finalize"),
+            CheckKind::NestedForDepth { max }
+            | CheckKind::NestedIfDepth { max }
+            | CheckKind::NestedTryDepth { max } => self.nested_depth(ctx, ast, *max, "", true),
             CheckKind::MutableException { .. } => {
                 if ctx.ty(ast) == CLASS_DEF
                     && let State::MutableException {

@@ -353,11 +353,16 @@ fn checker(checker_properties: &str, body: &str) -> String {
 }
 
 /// Every implemented check with its default properties: the fleet's
-/// `checkstyle.xml`.
+/// `checkstyle.xml` and the checks it leaves out (`NestedIfDepth`).
 const ALL_CHECKS: &str = r#"<module name="NewlineAtEndOfFile"/>
 <module name="SuppressWarningsFilter"/>
 <module name="TreeWalker">
   <module name="ArrayTypeStyle"/>
+  <module name="AvoidDoubleBraceInitialization"/>
+  <module name="AvoidNestedBlocks"/>
+  <module name="CatchParameterName"/>
+  <module name="ClassTypeParameterName"/>
+  <module name="ConstantName"/>
   <module name="CovariantEquals"/>
   <module name="DeclarationOrder"/>
   <module name="DefaultComesLast"/>
@@ -370,23 +375,45 @@ const ALL_CHECKS: &str = r#"<module name="NewlineAtEndOfFile"/>
   <module name="IllegalCatch"/>
   <module name="IllegalThrows"/>
   <module name="InnerAssignment"/>
+  <module name="InterfaceIsType"/>
+  <module name="InterfaceTypeParameterName"/>
+  <module name="LambdaParameterName"/>
+  <module name="LocalFinalVariableName"/>
+  <module name="LocalVariableName"/>
+  <module name="MemberName"/>
+  <module name="MethodName"/>
+  <module name="MethodTypeParameterName"/>
   <module name="MissingSwitchDefault"/>
   <module name="ModifiedControlVariable"/>
   <module name="ModifierOrder"/>
   <module name="MultipleVariableDeclarations"/>
   <module name="MutableException"/>
+  <module name="NestedForDepth"/>
+  <module name="NestedIfDepth"/>
+  <module name="NestedTryDepth"/>
   <module name="NoClone"/>
   <module name="NoFinalizer"/>
   <module name="OneStatementPerLine"/>
   <module name="OneTopLevelClass"/>
   <module name="OuterTypeFilename"/>
+  <module name="PackageName"/>
+  <module name="ParameterName"/>
+  <module name="PatternVariableName"/>
+  <module name="RecordTypeParameterName"/>
   <module name="RedundantImport"/>
   <module name="SimplifyBooleanExpression"/>
   <module name="SimplifyBooleanReturn"/>
+  <module name="StaticVariableName"/>
   <module name="StringLiteralEquality"/>
+  <module name="SuperClone"/>
+  <module name="SuperFinalize"/>
   <module name="SuppressWarningsHolder"/>
+  <module name="TypeName"/>
   <module name="UnnecessaryParentheses"/>
+  <module name="UnnecessarySemicolonAfterOuterTypeDeclaration"/>
   <module name="UnnecessarySemicolonAfterTypeMemberDeclaration"/>
+  <module name="UnnecessarySemicolonInEnumeration"/>
+  <module name="UnnecessarySemicolonInTryWithResources"/>
   <module name="UnusedImports"/>
   <module name="UpperEll"/>
 </module>"#;
@@ -425,6 +452,31 @@ fn non_default_properties_match_checkstyle() {
   <module name="DeclarationOrder"><property name="ignoreConstructors" value="true"/><property name="ignoreModifiers" value="true"/></module>
   <module name="UnnecessaryParentheses"><property name="severity" value="info"/></module>
   <module name="SuppressWarningsHolder"><property name="aliasList" value=""/></module>
+  <module name="AvoidNestedBlocks"><property name="allowInSwitchCase" value="true"/></module>
+  <module name="CatchParameterName"><property name="format" value="^[a-z]{3,}$"/></module>
+  <module name="ConstantName"><property name="applyToPrivate" value="false"/><property name="applyToPackage" value="false"/></module>
+  <module name="InterfaceIsType"><property name="allowMarkerInterfaces" value="false"/></module>
+  <module name="LocalVariableName"><property name="allowOneCharVarInForLoop" value="true"/><property name="format" value="^[a-z]+$"/></module>
+  <module name="MemberName"><property name="applyToPublic" value="false"/><property name="applyToProtected" value="false"/><property name="format" value="^m[A-Z]"/></module>
+  <module name="MethodName"><property name="allowClassName" value="true"/><property name="applyToPrivate" value="false"/></module>
+  <module name="NestedForDepth"><property name="max" value="0"/></module>
+  <module name="NestedIfDepth"><property name="max" value="2"/></module>
+  <module name="NestedTryDepth"><property name="max" value="0"/></module>
+  <module name="PackageName"><property name="format" value="^[a-z]+$"/><property name="severity" value="warning"/></module>
+  <module name="ParameterName"><property name="ignoreOverridden" value="true"/><property name="accessModifiers" value="public, protected"/><property name="format" value="^[a-z][a-z0-9]*$"/></module>
+  <module name="StaticVariableName"><property name="format" value="^s[A-Z]"/><property name="applyToPublic" value="false"/></module>
+  <module name="TypeName"><property name="format" value="^[A-Z][a-z]+$"/><property name="applyToPackage" value="false"/><property name="id" value="tn"/></module>
+  <module name="LambdaParameterName"><property name="format" value="^[a-z]$"/></module>
+  <module name="LocalFinalVariableName"><property name="format" value="^[A-Z_]+$"/></module>
+  <module name="UnnecessarySemicolonInTryWithResources"><property name="allowWhenNoBraceAfterSemicolon" value="false"/></module>
+  <module name="ClassTypeParameterName"><property name="format" value="^[A-Z][A-Za-z]*$"/></module>
+  <module name="MethodTypeParameterName"><property name="format" value="^T"/></module>
+  <module name="InterfaceTypeParameterName"><property name="format" value="^I"/></module>
+  <module name="RecordTypeParameterName"><property name="format" value="^R"/></module>
+  <module name="PatternVariableName"><property name="format" value="^p"/></module>
+  <module name="StaticVariableName"/><module name="SuperClone"/><module name="SuperFinalize"/>
+  <module name="UnnecessarySemicolonAfterOuterTypeDeclaration"/><module name="UnnecessarySemicolonInEnumeration"/>
+  <module name="AvoidDoubleBraceInitialization"/>
 </module>
 <module name="SuppressWarningsFilter"/>"#;
     assert_same(&checker(r#"<property name="tabWidth" value="4"/>"#, body));
@@ -490,6 +542,33 @@ fn fixtures_exercise_every_check_and_failure() {
         "StringLiteralEquality",
         "UnusedImports",
         "UpperEll",
+        "AvoidDoubleBraceInitialization",
+        "AvoidNestedBlocks",
+        "CatchParameterName",
+        "ClassTypeParameterName",
+        "ConstantName",
+        "InterfaceIsType",
+        "InterfaceTypeParameterName",
+        "LambdaParameterName",
+        "LocalFinalVariableName",
+        "LocalVariableName",
+        "MemberName",
+        "MethodName",
+        "MethodTypeParameterName",
+        "NestedForDepth",
+        "NestedIfDepth",
+        "NestedTryDepth",
+        "PackageName",
+        "ParameterName",
+        "PatternVariableName",
+        "RecordTypeParameterName",
+        "StaticVariableName",
+        "SuperClone",
+        "SuperFinalize",
+        "TypeName",
+        "UnnecessarySemicolonAfterOuterTypeDeclaration",
+        "UnnecessarySemicolonInEnumeration",
+        "UnnecessarySemicolonInTryWithResources",
     ] {
         assert!(
             all.contains(&format!("[{check}]")),

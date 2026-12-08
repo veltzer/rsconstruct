@@ -105,6 +105,23 @@ pub fn default_pattern(key: &str) -> &'static str {
         "avoid.finalizer.method" => "Avoid using finalizer method.",
         "one.top.level.class" => "Top-level class {0} has to reside in its own source file.",
         "type.file.mismatch" => "The name of the outer type and the file do not match.",
+        "name.invalidPattern" => "Name ''{0}'' must match pattern ''{1}''.",
+        "method.name.equals.class.name" => {
+            "Method Name ''{0}'' must not equal the enclosing class name."
+        }
+        "missing.super.call" => "Method ''{0}'' should call ''super.{0}''.",
+        "block.nested" => "Avoid nested blocks.",
+        "interface.type" => "interfaces should describe a type and hence have methods.",
+        "nested.for.depth" => {
+            "Nested for depth is {0,number,integer} (max allowed is {1,number,integer})."
+        }
+        "nested.if.depth" => {
+            "Nested if-else depth is {0,number,integer} (max allowed is {1,number,integer})."
+        }
+        "nested.try.depth" => {
+            "Nested try depth is {0,number,integer} (max allowed is {1,number,integer})."
+        }
+        "avoid.double.brace.init" => "Avoid double brace initialization.",
         "noNewlineAtEOF" => "File does not end with a newline.",
         "wrong.line.end" => {
             "Expected line ending for file is LF(\\n), but CRLF(\\r\\n) is detected."

@@ -84,11 +84,145 @@ pub enum CheckKind {
     },
     UnnecessaryParentheses,
     SuppressWarningsHolder,
+    /// The naming checks that test one identifier against `format`
+    /// (`AbstractNameCheck`'s subclasses); `pattern` is the format's text,
+    /// which the message quotes.
+    Name {
+        check: NameCheck,
+        format: Regex,
+        pattern: String,
+    },
+    PackageName {
+        format: Regex,
+        pattern: String,
+    },
+    SuperClone,
+    SuperFinalize,
+    AvoidNestedBlocks {
+        allow_in_switch_case: bool,
+    },
+    UnnecessarySemicolonInEnumeration,
+    UnnecessarySemicolonInTryWithResources {
+        allow_when_no_brace_after_semicolon: bool,
+    },
+    UnnecessarySemicolonAfterOuterTypeDeclaration,
+    InterfaceIsType {
+        allow_marker_interfaces: bool,
+    },
+    NestedForDepth {
+        max: i32,
+    },
+    NestedIfDepth {
+        max: i32,
+    },
+    NestedTryDepth {
+        max: i32,
+    },
+    AvoidDoubleBraceInitialization,
+}
+
+/// Which access levels a naming check applies to: `applyToPublic`, ...
+/// of `AbstractAccessControlNameCheck`, or `ParameterNameCheck`'s
+/// `accessModifiers`.
+#[derive(Debug, Clone, Copy)]
+pub struct Access(u8);
+
+impl Access {
+    pub const PUBLIC: u8 = 1;
+    pub const PROTECTED: u8 = 2;
+    pub const PACKAGE: u8 = 4;
+    pub const PRIVATE: u8 = 8;
+    const ALL: Self = Self(Self::PUBLIC | Self::PROTECTED | Self::PACKAGE | Self::PRIVATE);
+
+    /// The level (one of the constants) is allowed.
+    pub const fn allows(self, level: u8) -> bool {
+        self.0 & level != 0
+    }
+}
+
+/// The `AbstractNameCheck` subclasses.
+#[derive(Debug)]
+pub enum NameCheck {
+    CatchParameter,
+    ClassTypeParameter,
+    Constant(Access),
+    InterfaceTypeParameter,
+    LambdaParameter,
+    LocalFinalVariable,
+    LocalVariable {
+        allow_one_char_var_in_for_loop: bool,
+    },
+    Member(Access),
+    Method {
+        access: Access,
+        allow_class_name: bool,
+    },
+    MethodTypeParameter,
+    Parameter {
+        ignore_overridden: bool,
+        access_modifiers: Access,
+    },
+    PatternVariable,
+    RecordTypeParameter,
+    StaticVariable(Access),
+    Type(Access),
+}
+
+impl NameCheck {
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::CatchParameter => "CatchParameterName",
+            Self::ClassTypeParameter => "ClassTypeParameterName",
+            Self::Constant(_) => "ConstantName",
+            Self::InterfaceTypeParameter => "InterfaceTypeParameterName",
+            Self::LambdaParameter => "LambdaParameterName",
+            Self::LocalFinalVariable => "LocalFinalVariableName",
+            Self::LocalVariable { .. } => "LocalVariableName",
+            Self::Member(_) => "MemberName",
+            Self::Method { .. } => "MethodName",
+            Self::MethodTypeParameter => "MethodTypeParameterName",
+            Self::Parameter { .. } => "ParameterName",
+            Self::PatternVariable => "PatternVariableName",
+            Self::RecordTypeParameter => "RecordTypeParameterName",
+            Self::StaticVariable(_) => "StaticVariableName",
+            Self::Type(_) => "TypeName",
+        }
+    }
 }
 
 /// The `TreeWalker` checks by name, with their package.
 const CHECKS: &[(&str, &str)] = &[
     ("ArrayTypeStyle", "checks"),
+    ("AvoidDoubleBraceInitialization", "checks.coding"),
+    ("AvoidNestedBlocks", "checks.blocks"),
+    ("CatchParameterName", "checks.naming"),
+    ("ClassTypeParameterName", "checks.naming"),
+    ("ConstantName", "checks.naming"),
+    ("InterfaceIsType", "checks.design"),
+    ("InterfaceTypeParameterName", "checks.naming"),
+    ("LambdaParameterName", "checks.naming"),
+    ("LocalFinalVariableName", "checks.naming"),
+    ("LocalVariableName", "checks.naming"),
+    ("MemberName", "checks.naming"),
+    ("MethodName", "checks.naming"),
+    ("MethodTypeParameterName", "checks.naming"),
+    ("NestedForDepth", "checks.coding"),
+    ("NestedIfDepth", "checks.coding"),
+    ("NestedTryDepth", "checks.coding"),
+    ("PackageName", "checks.naming"),
+    ("ParameterName", "checks.naming"),
+    ("PatternVariableName", "checks.naming"),
+    ("RecordTypeParameterName", "checks.naming"),
+    ("StaticVariableName", "checks.naming"),
+    ("SuperClone", "checks.coding"),
+    ("SuperFinalize", "checks.coding"),
+    ("TypeName", "checks.naming"),
+    (
+        "UnnecessarySemicolonAfterOuterTypeDeclaration",
+        "checks.coding",
+    ),
+    ("UnnecessarySemicolonInEnumeration", "checks.coding"),
+    ("UnnecessarySemicolonInTryWithResources", "checks.coding"),
     ("CovariantEquals", "checks.coding"),
     ("DeclarationOrder", "checks.coding"),
     ("DefaultComesLast", "checks.coding"),
@@ -163,6 +297,23 @@ impl CheckKind {
             Self::DeclarationOrder { .. } => "DeclarationOrder",
             Self::UnnecessaryParentheses => "UnnecessaryParentheses",
             Self::SuppressWarningsHolder => "SuppressWarningsHolder",
+            Self::Name { check, .. } => check.name(),
+            Self::PackageName { .. } => "PackageName",
+            Self::SuperClone => "SuperClone",
+            Self::SuperFinalize => "SuperFinalize",
+            Self::AvoidNestedBlocks { .. } => "AvoidNestedBlocks",
+            Self::UnnecessarySemicolonInEnumeration => "UnnecessarySemicolonInEnumeration",
+            Self::UnnecessarySemicolonInTryWithResources { .. } => {
+                "UnnecessarySemicolonInTryWithResources"
+            }
+            Self::UnnecessarySemicolonAfterOuterTypeDeclaration => {
+                "UnnecessarySemicolonAfterOuterTypeDeclaration"
+            }
+            Self::InterfaceIsType { .. } => "InterfaceIsType",
+            Self::NestedForDepth { .. } => "NestedForDepth",
+            Self::NestedIfDepth { .. } => "NestedIfDepth",
+            Self::NestedTryDepth { .. } => "NestedTryDepth",
+            Self::AvoidDoubleBraceInitialization => "AvoidDoubleBraceInitialization",
         }
     }
 }
@@ -462,6 +613,11 @@ fn check_tokens(name: &str, kind: &CheckKind, props: &mut Vec<(String, String)>)
         CheckKind::EmptyBlock { .. }
             | CheckKind::UnnecessarySemicolonAfterTypeMemberDeclaration
             | CheckKind::UnnecessaryParentheses
+            | CheckKind::UnnecessarySemicolonAfterOuterTypeDeclaration
+            | CheckKind::Name {
+                check: NameCheck::Type(_) | NameCheck::LocalFinalVariable,
+                ..
+            }
     ) && props.iter().any(|(n, _)| n == "tokens")
     {
         bail!("icheckstyle does not implement property 'tokens' of module {name}");
@@ -638,6 +794,176 @@ fn round2_check_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<Ch
             }
             CheckKind::SuppressWarningsHolder
         }
+        _ => round3_check_kind(name, props)?,
+    })
+}
+
+/// A `Pattern` property, removed from the list: the compiled pattern and
+/// its text.
+fn take_pattern(
+    props: &mut Vec<(String, String)>,
+    module: &str,
+    prop: &str,
+    default: &str,
+) -> Result<(Regex, String)> {
+    let value = take(props, prop).unwrap_or_else(|| default.to_string());
+    let regex = Regex::new(&value)
+        .map_err(|e| anyhow!("cannot initialize module {module} - {prop} {value:?}: {e}"))?;
+    Ok((regex, value))
+}
+
+/// An int property, removed from the list.
+fn take_int(
+    props: &mut Vec<(String, String)>,
+    module: &str,
+    prop: &str,
+    default: i32,
+) -> Result<i32> {
+    take(props, prop).map_or(Ok(default), |value| parse_int(module, prop, &value))
+}
+
+/// `AbstractAccessControlNameCheck`'s `applyToPublic`, ... properties.
+fn take_apply_to(props: &mut Vec<(String, String)>, module: &str) -> Result<Access> {
+    let mut access = 0;
+    for (prop, level) in [
+        ("applyToPublic", Access::PUBLIC),
+        ("applyToProtected", Access::PROTECTED),
+        ("applyToPackage", Access::PACKAGE),
+        ("applyToPrivate", Access::PRIVATE),
+    ] {
+        if take_bool(props, module, prop, true)? {
+            access |= level;
+        }
+    }
+    Ok(Access(access))
+}
+
+/// `ParameterNameCheck.accessModifiers`, through
+/// `RelaxedAccessModifierArrayConverter`: comma-separated, trimmed,
+/// each `AccessModifierOption.getInstance`.
+fn take_access_modifiers(props: &mut Vec<(String, String)>, module: &str) -> Result<Access> {
+    let Some(value) = take(props, "accessModifiers") else {
+        return Ok(Access::ALL);
+    };
+    let mut access = 0;
+    for token in value.trim().split(',').filter(|t| !t.is_empty()) {
+        access |= match token.trim().to_uppercase().as_str() {
+            "PUBLIC" => Access::PUBLIC,
+            "PROTECTED" => Access::PROTECTED,
+            "PACKAGE" => Access::PACKAGE,
+            "PRIVATE" => Access::PRIVATE,
+            _ => bail!(
+                "cannot initialize module {module} - Cannot set property 'accessModifiers' to '{value}'"
+            ),
+        };
+    }
+    Ok(Access(access))
+}
+
+/// The checks added with rsconstruct 0.9.217.
+fn round3_check_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<CheckKind> {
+    const LOWER_CAMEL: &str = "^[a-z][a-zA-Z0-9]*$";
+    const ONE_CAPITAL: &str = "^[A-Z]$";
+    let (check, default) = match name {
+        "CatchParameterName" => (NameCheck::CatchParameter, "^(e|t|ex|[a-z][a-z][a-zA-Z]+)$"),
+        "ClassTypeParameterName" => (NameCheck::ClassTypeParameter, ONE_CAPITAL),
+        "ConstantName" => (
+            NameCheck::Constant(take_apply_to(props, name)?),
+            "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$",
+        ),
+        "InterfaceTypeParameterName" => (NameCheck::InterfaceTypeParameter, ONE_CAPITAL),
+        "LambdaParameterName" => (NameCheck::LambdaParameter, LOWER_CAMEL),
+        "LocalFinalVariableName" => (NameCheck::LocalFinalVariable, LOWER_CAMEL),
+        "LocalVariableName" => (
+            NameCheck::LocalVariable {
+                allow_one_char_var_in_for_loop: take_bool(
+                    props,
+                    name,
+                    "allowOneCharVarInForLoop",
+                    false,
+                )?,
+            },
+            LOWER_CAMEL,
+        ),
+        "MemberName" => (NameCheck::Member(take_apply_to(props, name)?), LOWER_CAMEL),
+        "MethodName" => (
+            NameCheck::Method {
+                access: take_apply_to(props, name)?,
+                allow_class_name: take_bool(props, name, "allowClassName", false)?,
+            },
+            LOWER_CAMEL,
+        ),
+        "MethodTypeParameterName" => (NameCheck::MethodTypeParameter, ONE_CAPITAL),
+        "ParameterName" => (
+            NameCheck::Parameter {
+                ignore_overridden: take_bool(props, name, "ignoreOverridden", false)?,
+                access_modifiers: take_access_modifiers(props, name)?,
+            },
+            LOWER_CAMEL,
+        ),
+        "PatternVariableName" => (NameCheck::PatternVariable, LOWER_CAMEL),
+        "RecordTypeParameterName" => (NameCheck::RecordTypeParameter, ONE_CAPITAL),
+        "StaticVariableName" => (
+            NameCheck::StaticVariable(take_apply_to(props, name)?),
+            LOWER_CAMEL,
+        ),
+        "TypeName" => (
+            NameCheck::Type(take_apply_to(props, name)?),
+            "^[A-Z][a-zA-Z0-9]*$",
+        ),
+        _ => return round3_other_kind(name, props),
+    };
+    let (format, pattern) = take_pattern(props, name, "format", default)?;
+    Ok(CheckKind::Name {
+        check,
+        format,
+        pattern,
+    })
+}
+
+fn round3_other_kind(name: &str, props: &mut Vec<(String, String)>) -> Result<CheckKind> {
+    Ok(match name {
+        "PackageName" => {
+            let (format, pattern) = take_pattern(
+                props,
+                name,
+                "format",
+                "^[a-z]+(\\.[a-zA-Z_][a-zA-Z0-9_]*)*$",
+            )?;
+            CheckKind::PackageName { format, pattern }
+        }
+        "SuperClone" => CheckKind::SuperClone,
+        "SuperFinalize" => CheckKind::SuperFinalize,
+        "AvoidNestedBlocks" => CheckKind::AvoidNestedBlocks {
+            allow_in_switch_case: take_bool(props, name, "allowInSwitchCase", false)?,
+        },
+        "UnnecessarySemicolonInEnumeration" => CheckKind::UnnecessarySemicolonInEnumeration,
+        "UnnecessarySemicolonInTryWithResources" => {
+            CheckKind::UnnecessarySemicolonInTryWithResources {
+                allow_when_no_brace_after_semicolon: take_bool(
+                    props,
+                    name,
+                    "allowWhenNoBraceAfterSemicolon",
+                    true,
+                )?,
+            }
+        }
+        "UnnecessarySemicolonAfterOuterTypeDeclaration" => {
+            CheckKind::UnnecessarySemicolonAfterOuterTypeDeclaration
+        }
+        "InterfaceIsType" => CheckKind::InterfaceIsType {
+            allow_marker_interfaces: take_bool(props, name, "allowMarkerInterfaces", true)?,
+        },
+        "NestedForDepth" => CheckKind::NestedForDepth {
+            max: take_int(props, name, "max", 1)?,
+        },
+        "NestedIfDepth" => CheckKind::NestedIfDepth {
+            max: take_int(props, name, "max", 1)?,
+        },
+        "NestedTryDepth" => CheckKind::NestedTryDepth {
+            max: take_int(props, name, "max", 1)?,
+        },
+        "AvoidDoubleBraceInitialization" => CheckKind::AvoidDoubleBraceInitialization,
         other => bail!("icheckstyle does not implement module '{other}'"),
     })
 }

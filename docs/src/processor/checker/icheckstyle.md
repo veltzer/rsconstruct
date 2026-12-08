@@ -29,9 +29,19 @@ src_dirs = ["src"]
 
 ### Implemented modules
 
-`Checker` (with `severity`, `tabWidth`, `fileExtensions`, `charset` UTF-8), `TreeWalker`, `NewlineAtEndOfFile`, `SuppressWarningsFilter`, `ArrayTypeStyle`, `CovariantEquals`, `DeclarationOrder`, `DefaultComesLast`, `EmptyBlock`, `EmptyCatchBlock`, `EmptyStatement`, `EqualsHashCode`, `FallThrough`, `FinalClass`, `IllegalCatch`, `IllegalThrows`, `InnerAssignment`, `MissingSwitchDefault`, `ModifiedControlVariable`, `ModifierOrder`, `MultipleVariableDeclarations`, `MutableException`, `NoClone`, `NoFinalizer`, `OneStatementPerLine`, `OneTopLevelClass`, `OuterTypeFilename`, `RedundantImport`, `SimplifyBooleanExpression`, `SimplifyBooleanReturn`, `StringLiteralEquality`, `SuppressWarningsHolder`, `UnnecessaryParentheses`, `UnnecessarySemicolonAfterTypeMemberDeclaration`, `UnusedImports` and `UpperEll`, each with its properties, `severity`, `id`, `tabWidth` and `<message>` overrides. These are the checks of the fleet's shared `checkstyle.xml`.
-Three of them, `EmptyBlock`, `UnnecessaryParentheses` and `UnnecessarySemicolonAfterTypeMemberDeclaration`, look at their default tokens only: setting `tokens` on any of them is a configuration error, as is a non-empty `aliasList` on `SuppressWarningsHolder`.
-`SuppressWarningsHolder` with `SuppressWarningsFilter` is how a single place opts out of one check: `@SuppressWarnings("checkstyle:IllegalCatch")` on a method, field or class drops that check's messages inside it, as in checkstyle. The patterns of `EmptyCatchBlock`, `FallThrough` and `MutableException` are read as Rust regular expressions.
+`Checker` (with `severity`, `tabWidth`, `fileExtensions`, `charset` UTF-8), `TreeWalker`, `NewlineAtEndOfFile`, `SuppressWarningsFilter`, and these checks under `TreeWalker`:
+
+- Coding: `AvoidDoubleBraceInitialization`, `CovariantEquals`, `DeclarationOrder`, `DefaultComesLast`, `EmptyStatement`, `EqualsHashCode`, `FallThrough`, `IllegalCatch`, `IllegalThrows`, `InnerAssignment`, `MissingSwitchDefault`, `ModifiedControlVariable`, `MultipleVariableDeclarations`, `NestedForDepth`, `NestedIfDepth`, `NestedTryDepth`, `NoClone`, `NoFinalizer`, `OneStatementPerLine`, `SimplifyBooleanExpression`, `SimplifyBooleanReturn`, `StringLiteralEquality`, `SuperClone`, `SuperFinalize`, `UnnecessaryParentheses`, `UnnecessarySemicolonAfterOuterTypeDeclaration`, `UnnecessarySemicolonAfterTypeMemberDeclaration`, `UnnecessarySemicolonInEnumeration`, `UnnecessarySemicolonInTryWithResources`
+- Blocks: `AvoidNestedBlocks`, `EmptyBlock`, `EmptyCatchBlock`
+- Design: `FinalClass`, `InterfaceIsType`, `MutableException`, `OneTopLevelClass`
+- Naming: `CatchParameterName`, `ClassTypeParameterName`, `ConstantName`, `InterfaceTypeParameterName`, `LambdaParameterName`, `LocalFinalVariableName`, `LocalVariableName`, `MemberName`, `MethodName`, `MethodTypeParameterName`, `PackageName`, `ParameterName`, `PatternVariableName`, `RecordTypeParameterName`, `StaticVariableName`, `TypeName`
+- Imports: `RedundantImport`, `UnusedImports`
+- Modifiers: `ModifierOrder`
+- Miscellaneous: `ArrayTypeStyle`, `OuterTypeFilename`, `SuppressWarningsHolder`, `UpperEll`
+
+Each has its properties, `severity`, `id`, `tabWidth` and `<message>` overrides. These are the checks of the fleet's shared `checkstyle.xml`, and `NestedIfDepth`, which it leaves out.
+Six of them, `EmptyBlock`, `LocalFinalVariableName`, `TypeName`, `UnnecessaryParentheses`, `UnnecessarySemicolonAfterOuterTypeDeclaration` and `UnnecessarySemicolonAfterTypeMemberDeclaration`, look at their default tokens only: setting `tokens` on any of them is a configuration error, as is a non-empty `aliasList` on `SuppressWarningsHolder`.
+`SuppressWarningsHolder` with `SuppressWarningsFilter` is how a single place opts out of one check: `@SuppressWarnings("checkstyle:IllegalCatch")` on a method, field or class drops that check's messages inside it, as in checkstyle. The patterns of `EmptyCatchBlock`, `FallThrough`, `MutableException` and the naming checks' `format` are read as Rust regular expressions.
 Any other module, or a property this port does not reproduce, is a configuration error that names it, so a configuration either runs as checkstyle runs it or does not run. One property is checked more strictly than checkstyle checks it: a `tabWidth` of zero or less is a configuration error here, where checkstyle accepts it and then throws `ArithmeticException` on the first tab it meets.
 
 ### Fidelity
