@@ -1,0 +1,20 @@
+use strict;
+use warnings;
+my $class = 'Foo';
+my $o = new Foo;
+my $p = new Foo(1, 2);
+my $q = new $class;
+my $r = new $class 1;
+my $s = new { $class } 1;
+my $t = Foo->new;
+my $u = new(1);
+my $v = new Foo, 1;
+my $w = new Foo => 1;
+my $x = new @ARGV;
+my $y = create Foo;
+my $z = build $class 1;
+my %h = (new => 1);
+sub new { return }
+my $a1 = new;
+my $a2 = new 'Foo';
+my $a3 = new Foo::Bar->baz;

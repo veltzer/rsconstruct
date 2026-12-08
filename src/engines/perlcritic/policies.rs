@@ -1,5 +1,5 @@
 //! The policies of `Perl::Critic` 1.156 that are ported: the 22 of severity 5
-//! (the core policies a default profile enables) and, so far, fourteen of the 28
+//! (the core policies a default profile enables) and, so far, twenty of the 28
 //! of severity 4. Each is ported from its module.
 
 use std::collections::{HashMap, HashSet};
@@ -8,7 +8,8 @@ use super::document::CriticDoc;
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
 use super::utils::{
-    Arg, Fatal, first_arg, is_function_call, is_hash_key, is_method_call, parse_arg_list,
+    Arg, Fatal, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
+    is_perl_builtin, parse_arg_list,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -50,6 +51,12 @@ pub enum Policy {
     ProhibitNoWarnings,
     RequireExplicitPackage,
     ProhibitUnreachableCode,
+    ProhibitBuiltinHomonyms,
+    ProhibitIndirectSyntax,
+    ProhibitProlongedStrictureOverride,
+    ProhibitAugmentedAssignmentInDeclaration,
+    ProhibitMixedBooleanOperators,
+    ProhibitMatchVars,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -74,7 +81,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 36] = [
+    pub const ALL: [Self; 42] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -111,6 +118,12 @@ impl Policy {
         Self::ProhibitNoWarnings,
         Self::RequireExplicitPackage,
         Self::ProhibitUnreachableCode,
+        Self::ProhibitBuiltinHomonyms,
+        Self::ProhibitIndirectSyntax,
+        Self::ProhibitProlongedStrictureOverride,
+        Self::ProhibitAugmentedAssignmentInDeclaration,
+        Self::ProhibitMixedBooleanOperators,
+        Self::ProhibitMatchVars,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -156,6 +169,18 @@ impl Policy {
             Self::ProhibitNoWarnings => "TestingAndDebugging::ProhibitNoWarnings",
             Self::RequireExplicitPackage => "Modules::RequireExplicitPackage",
             Self::ProhibitUnreachableCode => "ControlStructures::ProhibitUnreachableCode",
+            Self::ProhibitBuiltinHomonyms => "Subroutines::ProhibitBuiltinHomonyms",
+            Self::ProhibitIndirectSyntax => "Objects::ProhibitIndirectSyntax",
+            Self::ProhibitProlongedStrictureOverride => {
+                "TestingAndDebugging::ProhibitProlongedStrictureOverride"
+            }
+            Self::ProhibitAugmentedAssignmentInDeclaration => {
+                "Variables::ProhibitAugmentedAssignmentInDeclaration"
+            }
+            Self::ProhibitMixedBooleanOperators => {
+                "ValuesAndExpressions::ProhibitMixedBooleanOperators"
+            }
+            Self::ProhibitMatchVars => "Variables::ProhibitMatchVars",
         }
     }
 
@@ -176,7 +201,11 @@ impl Policy {
             | Self::RequireBarewordIncludes
             | Self::ProhibitNoStrict
             | Self::ProhibitConstantPragma
-            | Self::ProhibitNoWarnings => Class::StatementInclude,
+            | Self::ProhibitNoWarnings
+            | Self::ProhibitProlongedStrictureOverride => Class::StatementInclude,
+            Self::ProhibitMixedBooleanOperators => Class::Statement,
+            // And `PPI::Statement::Include`: see `elements`.
+            Self::ProhibitMatchVars => Class::Symbol,
             Self::RequireFilenameMatchesPackage
             | Self::RequireUseStrict
             | Self::ProhibitMultiplePackages
@@ -184,9 +213,12 @@ impl Policy {
             | Self::RequireUseWarnings
             | Self::RequireExplicitPackage => Class::Document,
             Self::ProhibitLabelsWithSpecialBlockNames => Class::Label,
-            Self::ProhibitNestedSubs | Self::ProhibitSubroutinePrototypes => Class::StatementSub,
+            Self::ProhibitNestedSubs
+            | Self::ProhibitSubroutinePrototypes
+            | Self::ProhibitBuiltinHomonyms => Class::StatementSub,
             Self::ProhibitLeadingZeros => Class::NumberOctal,
-            Self::ProhibitConditionalDeclarations => Class::StatementVariable,
+            Self::ProhibitConditionalDeclarations
+            | Self::ProhibitAugmentedAssignmentInDeclaration => Class::StatementVariable,
             Self::RequireLexicalLoopIterators | Self::ProhibitReadlineInForLoop => {
                 Class::StatementCompound
             }
@@ -244,6 +276,14 @@ impl Policy {
             Self::RequireUseWarnings | Self::ProhibitNoWarnings => Explanation::Pages(&[431]),
             Self::RequireExplicitPackage => Explanation::Text("Violates encapsulation"),
             Self::ProhibitUnreachableCode => Explanation::Text("Consider removing it"),
+            Self::ProhibitBuiltinHomonyms => Explanation::Pages(&[177]),
+            Self::ProhibitIndirectSyntax => Explanation::Pages(&[349]),
+            Self::ProhibitProlongedStrictureOverride => Explanation::Pages(&[433]),
+            Self::ProhibitAugmentedAssignmentInDeclaration => {
+                Explanation::Text("Use simple assignment when initializing variables")
+            }
+            Self::ProhibitMixedBooleanOperators => Explanation::Pages(&[70]),
+            Self::ProhibitMatchVars => Explanation::Pages(&[82]),
         }
     }
 
@@ -253,7 +293,10 @@ impl Policy {
             Self::ProhibitStringyEval => &["allow_includes"],
             Self::ProhibitMutatingListFunctions => &["list_funcs", "add_list_funcs"],
             Self::ProhibitEvilModules => &["modules", "modules_file"],
-            Self::ProhibitNoStrict => &["allow"],
+            Self::ProhibitNoStrict | Self::ProhibitBuiltinHomonyms => &["allow"],
+            Self::ProhibitIndirectSyntax => &["forbid"],
+            Self::ProhibitProlongedStrictureOverride => &["statements"],
+            Self::ProhibitAugmentedAssignmentInDeclaration => &["allow_our"],
             Self::RequireUseStrict | Self::RequireUseWarnings => &["equivalent_modules"],
             Self::ProhibitNoWarnings => &["allow", "allow_with_category_restriction"],
             Self::RequireExplicitPackage => &["exempt_scripts", "allow_import_of"],
@@ -284,6 +327,10 @@ pub struct Settings {
     pub equivalent_modules: HashSet<Vec<u8>>,
     pub leading_zeros_strict: bool,
     pub no_warnings: NoWarnings,
+    pub homonyms_allow: HashSet<Vec<u8>>,
+    pub indirect_forbid: HashSet<Vec<u8>>,
+    pub strict_off_statements: usize,
+    pub augmented_allow_our: bool,
     pub explicit_package: ExplicitPackage,
 }
 
@@ -330,6 +377,10 @@ pub fn prepare_to_scan_document(policy: Policy, critic: &CriticDoc) -> Result<bo
 pub fn elements(policy: Policy, critic: &CriticDoc) -> Vec<Id> {
     match policy.applies_to() {
         Class::Document => vec![DOCUMENT],
+        // `applies_to` names two classes: each in turn.
+        class if policy == Policy::ProhibitMatchVars => {
+            [critic.find(class), critic.find(Class::StatementInclude)].concat()
+        }
         class => critic.find(class).to_vec(),
     }
 }
@@ -383,6 +434,16 @@ pub fn violates(
         Policy::ProhibitNoWarnings => prohibit_no_warnings(settings, critic, elem)?,
         Policy::RequireExplicitPackage => require_explicit_package(settings, critic),
         Policy::ProhibitUnreachableCode => prohibit_unreachable_code(critic, elem)?,
+        Policy::ProhibitBuiltinHomonyms => prohibit_builtin_homonyms(settings, critic, elem),
+        Policy::ProhibitIndirectSyntax => prohibit_indirect_syntax(settings, critic, elem),
+        Policy::ProhibitProlongedStrictureOverride => {
+            prohibit_prolonged_stricture_override(settings, critic, elem)
+        }
+        Policy::ProhibitAugmentedAssignmentInDeclaration => {
+            prohibit_augmented_assignment_in_declaration(settings, critic, elem)
+        }
+        Policy::ProhibitMixedBooleanOperators => prohibit_mixed_boolean_operators(critic, elem),
+        Policy::ProhibitMatchVars => prohibit_match_vars(critic, elem),
     })
 }
 
@@ -936,6 +997,214 @@ fn is_one_statement(content: &[u8]) -> bool {
         .strip_prefix(b"1")
         .and_then(|rest| rest.strip_suffix(b";"))
         .is_some_and(|middle| middle.iter().all(|&c| is_space(c)))
+}
+
+/// `ProhibitBuiltinHomonyms`.
+fn prohibit_builtin_homonyms(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.isa(elem, Class::StatementScheduled) {
+        return Vec::new();
+    }
+    let name = doc.sub_name(elem);
+    if matches!(
+        name.as_slice(),
+        b"import" | b"unimport" | b"AUTOLOAD" | b"DESTROY"
+    ) && doc.declaration_type(elem, false).is_none()
+    {
+        return Vec::new();
+    }
+    if settings.homonyms_allow.contains(&name) {
+        return Vec::new();
+    }
+    let kind: &[u8] = if is_perl_builtin(&name) {
+        b"function"
+    } else if is_perl_bareword(&name) {
+        b"keyword"
+    } else {
+        return Vec::new();
+    };
+    let mut description = b"Subroutine name is a homonym for builtin ".to_vec();
+    description.extend(kind);
+    description.push(b' ');
+    description.extend(&name);
+    found(description, elem)
+}
+
+/// `ProhibitIndirectSyntax`.
+fn prohibit_indirect_syntax(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let content = doc.content(elem);
+    if !settings.indirect_forbid.contains(&content) || !is_function_call(doc, elem) {
+        return Vec::new();
+    }
+    let Some(object) = doc.snext_sibling(elem) else {
+        return Vec::new();
+    };
+    let indirect = doc.isa(object, Class::Word)
+        || doc.isa(object, Class::Symbol) && doc.text(object).first() == Some(&b'$')
+        || doc.isa(object, Class::StructureBlock);
+    if !indirect {
+        return Vec::new();
+    }
+    if doc.snext_sibling(object).is_some_and(|operator| {
+        doc.isa(operator, Class::Operator)
+            && matches!(doc.content(operator).as_slice(), b"," | b"=>")
+    }) {
+        return Vec::new();
+    }
+    let mut description = b"Subroutine \"".to_vec();
+    description.extend(&content);
+    description.extend(b"\" called using indirect syntax");
+    found(description, elem)
+}
+
+/// `ProhibitProlongedStrictureOverride`: `no strict` in force for more
+/// than `statements` statements.
+fn prohibit_prolonged_stricture_override(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Vec<Found> {
+    let doc = &critic.doc;
+    if doc.include_type(elem).as_deref() != Some(b"no") || doc.include_module(elem) != b"strict" {
+        return Vec::new();
+    }
+    let mut sibling = doc.snext_sibling(elem);
+    for _ in 0..=settings.strict_off_statements {
+        let Some(sib) = sibling else {
+            return Vec::new();
+        };
+        if doc.isa(sib, Class::StatementInclude)
+            && doc.include_type(sib).as_deref() == Some(b"use")
+            && doc.include_module(sib) == b"strict"
+        {
+            return Vec::new();
+        }
+        sibling = doc.snext_sibling(sib);
+    }
+    found("Don't turn off strict for large blocks of code", elem)
+}
+
+/// `ProhibitAugmentedAssignmentInDeclaration`.
+fn prohibit_augmented_assignment_in_declaration(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Vec<Found> {
+    let doc = &critic.doc;
+    if settings.augmented_allow_our && doc.declaration_type(elem, true).as_deref() == Some(b"our") {
+        return Vec::new();
+    }
+    let Some(&operator) = doc
+        .children(elem)
+        .iter()
+        .find(|&&child| doc.isa(child, Class::Operator))
+    else {
+        return Vec::new();
+    };
+    let op = doc.content(operator);
+    if !matches!(
+        op.as_slice(),
+        b"**="
+            | b"+="
+            | b"-="
+            | b".="
+            | b"*="
+            | b"/="
+            | b"%="
+            | b"x="
+            | b"&="
+            | b"|="
+            | b"^="
+            | b"<<="
+            | b">>="
+            | b"&&="
+            | b"||="
+            | b"//="
+    ) {
+        return Vec::new();
+    }
+    let mut description = b"Augmented assignment operator '".to_vec();
+    description.extend(&op);
+    description.extend(b"' used in declaration");
+    found(description, operator)
+}
+
+/// `ProhibitMixedBooleanOperators`.
+fn prohibit_mixed_boolean_operators(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    // `ref $elem`: the class itself, not what it inherits from.
+    if matches!(
+        doc.class(elem),
+        Class::StatementScheduled
+            | Class::StatementPackage
+            | Class::StatementInclude
+            | Class::StatementSub
+            | Class::StatementVariable
+            | Class::StatementCompound
+            | Class::StatementData
+            | Class::StatementEnd
+    ) {
+        return Vec::new();
+    }
+    // Nested statements are judged on their own.
+    let has = |low: bool| {
+        doc.find_first(elem, |d, e| {
+            if d.isa(e, Class::Statement) {
+                return None;
+            }
+            let content = d.content(e);
+            let wanted = if low {
+                matches!(content.as_slice(), b"not" | b"or" | b"and")
+            } else {
+                matches!(
+                    content.as_slice(),
+                    b"!" | b"||" | b"&&" | b"||=" | b"&&=" | b"//="
+                )
+            };
+            Some(d.isa(e, Class::Operator) && wanted)
+        })
+        .is_some()
+    };
+    if has(true) && has(false) {
+        found("Mixed high and low-precedence booleans", elem)
+    } else {
+        Vec::new()
+    }
+}
+
+/// `ProhibitMatchVars`: the match variables, and `use English` importing
+/// them.
+fn prohibit_match_vars(critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let violation = if doc.isa(elem, Class::StatementInclude) {
+        doc.include_type(elem).as_deref() == Some(b"use")
+            && doc.include_module(elem) == b"English"
+            && use_english_imports_match_vars(&doc.content(elem))
+    } else {
+        doc.isa(elem, Class::Symbol)
+            && matches!(
+                doc.content(elem).as_slice(),
+                b"$`" | b"$&" | b"$'" | b"$MATCH" | b"$PREMATCH" | b"$POSTMATCH"
+            )
+    };
+    if violation {
+        found("Match variable used", elem)
+    } else {
+        Vec::new()
+    }
+}
+
+/// `_is_use_english`'s two patterns: a bare `use English;` is another
+/// policy's, an import list naming a match variable is this one's.
+fn use_english_imports_match_vars(content: &[u8]) -> bool {
+    static BARE: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?s-u)\Ause\s+English\s*;\z").expect("a valid pattern")
+    });
+    static MATCH: std::sync::LazyLock<regex::bytes::Regex> = std::sync::LazyLock::new(|| {
+        regex::bytes::Regex::new(r"(?s-u)\$(?:PRE|POST|)MATCH").expect("a valid pattern")
+    });
+    !BARE.is_match(content) && MATCH.is_match(content)
 }
 
 /// Perl's truth of a string.

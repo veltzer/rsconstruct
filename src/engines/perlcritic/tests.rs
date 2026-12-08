@@ -552,6 +552,18 @@ severity = 5
 severity = 5
 [ControlStructures::ProhibitUnreachableCode]
 severity = 5
+[Subroutines::ProhibitBuiltinHomonyms]
+severity = 5
+[Objects::ProhibitIndirectSyntax]
+severity = 5
+[TestingAndDebugging::ProhibitProlongedStrictureOverride]
+severity = 5
+[Variables::ProhibitAugmentedAssignmentInDeclaration]
+severity = 5
+[ValuesAndExpressions::ProhibitMixedBooleanOperators]
+severity = 5
+[Variables::ProhibitMatchVars]
+severity = 5
 ",
         true,
     );
@@ -574,6 +586,18 @@ allow = Once, experimental::signatures VOID recursion
 severity = 5
 exempt_scripts = 0
 allow_import_of = Carp Allowed::One
+[Subroutines::ProhibitBuiltinHomonyms]
+severity = 5
+allow = open allowed index
+[Objects::ProhibitIndirectSyntax]
+severity = 5
+forbid = create build
+[TestingAndDebugging::ProhibitProlongedStrictureOverride]
+severity = 5
+statements = 5
+[Variables::ProhibitAugmentedAssignmentInDeclaration]
+severity = 5
+allow_our = 1
 ",
         true,
     );
@@ -587,6 +611,9 @@ maximum_violations_per_document = no_limit
 [TestingAndDebugging::ProhibitNoWarnings]
 severity = 5
 allow_with_category_restriction = 1
+[TestingAndDebugging::ProhibitProlongedStrictureOverride]
+severity = 5
+statements = 1
 [Modules::RequireExplicitPackage]
 severity = 5
 maximum_violations_per_document = 3

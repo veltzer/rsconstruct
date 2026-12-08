@@ -491,6 +491,29 @@ fn policy_settings(policy: Policy, params: &HashMap<String, String>) -> Result<O
             settings.no_warnings.with_category_restriction =
                 truthy(get("allow_with_category_restriction").unwrap_or("0"));
         }
+        Policy::ProhibitBuiltinHomonyms => {
+            settings.homonyms_allow = words(get("allow").unwrap_or("")).into_iter().collect();
+        }
+        Policy::ProhibitIndirectSyntax => {
+            let mut forbid: HashSet<Vec<u8>> =
+                words(get("forbid").unwrap_or("")).into_iter().collect();
+            forbid.insert(b"new".to_vec());
+            settings.indirect_forbid = forbid;
+        }
+        Policy::ProhibitProlongedStrictureOverride => {
+            let value = get("statements").unwrap_or("3");
+            settings.strict_off_statements = parse_integer(value)
+                .filter(|n| *n >= 1)
+                .and_then(|n| usize::try_from(n).ok())
+                .with_context(|| {
+                    format!(
+                        "The value for the TestingAndDebugging::ProhibitProlongedStrictureOverride \"statements\" option (\"{value}\") is not an integer greater than or equal to one"
+                    )
+                })?;
+        }
+        Policy::ProhibitAugmentedAssignmentInDeclaration => {
+            settings.augmented_allow_our = truthy(get("allow_our").unwrap_or("0"));
+        }
         Policy::RequireExplicitPackage => {
             settings.explicit_package.exempt_scripts = truthy(get("exempt_scripts").unwrap_or("1"));
             settings.explicit_package.allow_import_of = words(get("allow_import_of").unwrap_or(""))
