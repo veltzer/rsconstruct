@@ -3,9 +3,11 @@
 //! annotations, and the facts some policies ask of it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space};
+use super::ppix::regexp::Regexp;
 use super::utils::shebang_line;
 
 /// Which lines have policies disabled: by full policy name, or all.
@@ -29,6 +31,8 @@ pub struct CriticDoc {
     /// The `## no critic` comments, each with whether it disables every
     /// policy (`annotations` and `disables_all_policies`).
     pub annotations: Vec<(Id, bool)>,
+    /// `_ppix_regexp_from_element`: each element's `PPIx::Regexp` parse.
+    ppix_regexps: std::sync::Mutex<HashMap<Id, Option<Arc<Regexp>>>>,
     /// `_highest_explicit_perl_version`, computed once.
     highest_version: std::sync::OnceLock<Result<Option<Version>, String>>,
 }
@@ -51,11 +55,34 @@ impl CriticDoc {
             disabled: HashMap::new(),
             is_module: true,
             annotations: Vec::new(),
+            ppix_regexps: std::sync::Mutex::default(),
             highest_version: std::sync::OnceLock::new(),
         };
         critic.disable_shebang_fix();
         critic.is_module = critic.determine_is_module(program_extensions);
         critic
+    }
+
+    /// The element's cached `PPIx::Regexp` parse, made by `parse` the first
+    /// time.
+    pub fn ppix_regexp(
+        &self,
+        elem: Id,
+        parse: impl FnOnce() -> Option<Arc<Regexp>>,
+    ) -> Option<Arc<Regexp>> {
+        if let Some(cached) = self
+            .ppix_regexps
+            .lock()
+            .ok()
+            .and_then(|c| c.get(&elem).cloned())
+        {
+            return cached;
+        }
+        let parsed = parse();
+        if let Ok(mut cache) = self.ppix_regexps.lock() {
+            cache.insert(elem, parsed.clone());
+        }
+        parsed
     }
 
     /// `find($class)`.

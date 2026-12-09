@@ -7,12 +7,12 @@ use std::collections::{HashMap, HashSet};
 use super::document::CriticDoc;
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
-use super::severity3;
 use super::utils::{
     Arg, Fatal, Node, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
     is_perl_builtin, is_perl_builtin_with_multiple_arguments,
     is_perl_builtin_with_zero_and_or_one_arguments, is_perl_global, parse_arg_list,
 };
+use super::{regexps, severity3};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Policy {
@@ -108,6 +108,11 @@ pub enum Policy {
     RequireCarping,
     RequireCheckingReturnValueOfEval,
     ProhibitCaptureWithoutTest,
+    RequireExtendedFormatting,
+    ProhibitComplexRegexes,
+    ProhibitUnusedCapture,
+    ProhibitUnusedVariables,
+    ProhibitUnusedPrivateSubroutines,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -132,7 +137,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 90] = [
+    pub const ALL: [Self; 95] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -223,6 +228,11 @@ impl Policy {
         Self::RequireCarping,
         Self::RequireCheckingReturnValueOfEval,
         Self::ProhibitCaptureWithoutTest,
+        Self::RequireExtendedFormatting,
+        Self::ProhibitComplexRegexes,
+        Self::ProhibitUnusedCapture,
+        Self::ProhibitUnusedVariables,
+        Self::ProhibitUnusedPrivateSubroutines,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -290,12 +300,25 @@ impl Policy {
             Self::RequireBriefOpen => "InputOutput::RequireBriefOpen",
             Self::RequireArgUnpacking => "Subroutines::RequireArgUnpacking",
             Self::RequireConsistentNewlines => "CodeLayout::RequireConsistentNewlines",
+            _ if self.reads_regexps() => regexps::short_name(self),
             _ => severity3::short_name(self),
         }
     }
 
     pub fn long_name(self) -> String {
         format!("Perl::Critic::Policy::{}", self.short_name())
+    }
+
+    /// The five policies `regexps` holds.
+    pub const fn reads_regexps(self) -> bool {
+        matches!(
+            self,
+            Self::RequireExtendedFormatting
+                | Self::ProhibitComplexRegexes
+                | Self::ProhibitUnusedCapture
+                | Self::ProhibitUnusedVariables
+                | Self::ProhibitUnusedPrivateSubroutines
+        )
     }
 
     pub fn from_short_name(name: &str) -> Option<Self> {
@@ -341,6 +364,7 @@ impl Policy {
             Self::RequireLexicalLoopIterators | Self::ProhibitReadlineInForLoop => {
                 Class::StatementCompound
             }
+            _ if self.reads_regexps() => regexps::applies_to(self),
             _ => severity3::applies_to(self),
         }
     }
@@ -415,6 +439,7 @@ impl Policy {
             Self::ProhibitAutomaticExportation => {
                 Explanation::Text("Use '@EXPORT_OK' or '%EXPORT_TAGS' instead")
             }
+            _ if self.reads_regexps() => regexps::explanation(self),
             _ => severity3::explanation(self),
         }
     }
@@ -446,6 +471,7 @@ impl Policy {
             Self::ProhibitNoWarnings => &["allow", "allow_with_category_restriction"],
             Self::RequireExplicitPackage => &["exempt_scripts", "allow_import_of"],
             Self::ProhibitLeadingZeros => &["strict"],
+            _ if self.reads_regexps() => regexps::parameters(self),
             _ => severity3::parameters(self),
         }
     }
@@ -558,6 +584,10 @@ pub fn elements(policy: Policy, critic: &CriticDoc) -> Vec<Id> {
     match policy.applies_to() {
         Class::Document => vec![DOCUMENT],
         // `applies_to` names two classes: each in turn.
+        class if !regexps::more_classes(policy).is_empty() => std::iter::once(class)
+            .chain(regexps::more_classes(policy).iter().copied())
+            .flat_map(|c| critic.find(c).iter().copied())
+            .collect(),
         class if policy == Policy::ProhibitMatchVars => {
             [critic.find(class), critic.find(Class::StatementInclude)].concat()
         }
@@ -659,6 +689,7 @@ pub fn violates(
         Policy::RequireBriefOpen => require_brief_open(settings, critic, elem)?,
         Policy::RequireArgUnpacking => require_arg_unpacking(settings, critic, elem)?,
         Policy::RequireConsistentNewlines => require_consistent_newlines(critic),
+        _ if policy.reads_regexps() => regexps::violates(policy, settings, critic, elem)?,
         _ => severity3::violates(policy, settings, critic, elem)?,
     })
 }
@@ -1583,7 +1614,7 @@ pub fn canonical_symbol(content: &[u8]) -> Vec<u8> {
 
 /// `PPI::Token::Symbol::symbol`: the variable a symbol token refers to
 /// (`$foo[0]` is `@foo`).
-fn symbol_name(doc: &Doc, elem: Id) -> Vec<u8> {
+pub fn symbol_name(doc: &Doc, elem: Id) -> Vec<u8> {
     let mut symbol = canonical_symbol(&doc.content(elem));
     let Some(&sigil) = symbol.first() else {
         return symbol;
@@ -1972,7 +2003,7 @@ fn prohibit_comma_separated_statements(critic: &CriticDoc, elem: Id) -> Vec<Foun
 }
 
 /// `PPI::Node::scope`: the nodes that are a lexical scope.
-fn is_scope(doc: &Doc, elem: Id) -> bool {
+pub fn is_scope(doc: &Doc, elem: Id) -> bool {
     elem == DOCUMENT
         || doc.isa(elem, Class::StructureBlock)
         || doc.isa(elem, Class::StatementCompound)

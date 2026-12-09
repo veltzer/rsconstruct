@@ -652,9 +652,52 @@ fn severity_three_settings(
                 .into_iter()
                 .collect();
         }
+        _ if policy.reads_regexps() => harsh.regexps = regexps_settings(policy, get)?,
         _ => {}
     }
     Ok(harsh)
+}
+
+/// The parameters of the policies that read regular expressions.
+fn regexps_settings<'a>(
+    policy: Policy,
+    get: impl Fn(&str) -> Option<&'a str>,
+) -> Result<super::regexps::Regexps> {
+    let mut regexps = super::regexps::Regexps::default();
+    match policy {
+        Policy::RequireExtendedFormatting => {
+            regexps.minimum_regex_length = integer_parameter(
+                policy,
+                "minimum_regex_length_to_complain_about",
+                get("minimum_regex_length_to_complain_about"),
+                "0",
+                0,
+            )?;
+            regexps.strict = truthy(get("strict").unwrap_or("0"));
+        }
+        Policy::ProhibitComplexRegexes => {
+            regexps.max_characters =
+                integer_parameter(policy, "max_characters", get("max_characters"), "60", 1)?;
+        }
+        Policy::ProhibitUnusedPrivateSubroutines => {
+            // `_parse_regex_parameter`: `qr/$config_string/`, matched as
+            // `m/ \A $regex \z /smx`.
+            let full_match = |name: &str, default: &str| {
+                let pattern = get(name).unwrap_or(default);
+                regex::bytes::Regex::new(&format!(r"(?-u)\A(?:{pattern})\z")).with_context(|| {
+                    format!(
+                        "The value for the Subroutines::ProhibitUnusedPrivateSubroutines \"{name}\" option (\"{pattern}\") is not a valid regular expression"
+                    )
+                })
+            };
+            regexps.private_name = Some(full_match("private_name_regex", r"\b_\w+\b")?);
+            regexps.allow_name = Some(full_match("allow_name_regex", "")?);
+            regexps.allow = words(get("allow").unwrap_or("")).into_iter().collect();
+            regexps.skip_when_using = words(get("skip_when_using").unwrap_or(""));
+        }
+        _ => {}
+    }
+    Ok(regexps)
 }
 
 /// An `integer` parameter with a minimum.

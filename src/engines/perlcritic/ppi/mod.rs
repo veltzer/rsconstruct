@@ -341,6 +341,8 @@ pub struct QuoteData {
 #[derive(Clone, Debug, Default)]
 pub struct HereDocData {
     pub heredoc: Vec<Vec<u8>>,
+    /// `_terminator`: the terminator, unquoted.
+    pub terminator: Vec<u8>,
 }
 
 /// `[line, character, column, logical line, logical file]`; the file is an

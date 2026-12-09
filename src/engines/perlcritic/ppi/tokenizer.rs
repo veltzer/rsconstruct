@@ -2338,7 +2338,10 @@ impl Parser {
             }
         }
         if let Some(token) = self.token {
-            self.doc.elems[token].heredoc = Some(Box::new(HereDocData { heredoc }));
+            self.doc.elems[token].heredoc = Some(Box::new(HereDocData {
+                heredoc,
+                terminator,
+            }));
         }
         self.finalize_and_continue()
     }

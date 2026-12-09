@@ -2329,6 +2329,8 @@ fn unambiguous_goto(doc: &Doc, transfer: Id, elem: Id) -> bool {
 /// The parameters of the policies of severity 3.
 #[derive(Clone, Debug, Default)]
 pub struct Harsh {
+    /// The settings of the policies that read regular expressions.
+    pub regexps: super::regexps::Regexps,
     pub autodie_modules: HashSet<Vec<u8>>,
     pub only_in_void_context: bool,
     pub max_mccabe: usize,

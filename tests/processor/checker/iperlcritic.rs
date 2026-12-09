@@ -180,7 +180,7 @@ fn iperlcritic_rejects_unported_policies() {
     let temp_dir = setup_project(
         CONFIG,
         &[
-            (".perlcriticrc", "severity = 3\n"),
+            (".perlcriticrc", "severity = 2\n"),
             ("src/ok.pl", "use strict;\n"),
         ],
     );

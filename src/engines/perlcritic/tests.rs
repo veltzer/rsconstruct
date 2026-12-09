@@ -13,8 +13,10 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use super::ppi::{DOCUMENT, Doc, parse};
-use super::{Outcome, check_file, profile};
+use super::document::CriticDoc;
+use super::ppi::{Class, DOCUMENT, Doc, parse};
+use super::ppix::regexp::{Class as RegexpClass, NodeId, Regexp};
+use super::{Outcome, check_file, profile, regexps};
 
 const PERL_CRITIC_VERSION: &str = "1.156";
 const PPI_VERSION: &str = "1.284";
@@ -39,6 +41,68 @@ sub dump_el { my ($e, $d) = @_; my $in = "  " x $d;
 for my $f (@ARGV) { print "== $f\n"; my $doc = PPI::Document->new($f);
   if (!$doc) { print "ERROR: ", PPI::Document::errstr(), "\n"; next }
   $doc->index_locations; print "PPI::Document\n"; dump_el($_, 1) for @{$doc->{children}}; }
+"#;
+
+/// Each string of each file as `PPIx::QuoteLike` parses it: whether it
+/// interpolates, its failures, its tokens, and what each interpolation
+/// hands to PPI.
+const QUOTELIKE_PL: &str = r#"
+use strict; use warnings; use PPI; use PPIx::QuoteLike; use PPIx::QuoteLike::Utils ();
+sub esc { my $s = shift; my $o = "'"; for my $c (split //, $s) { my $n = ord $c;
+  if ($c eq "\n") { $o .= "\\n" } elsif ($c eq "\t") { $o .= "\\t" } elsif ($c eq "\\") { $o .= "\\\\" }
+  elsif ($c eq "'") { $o .= "\\'" } elsif ($n >= 0x20 && $n <= 0x7e) { $o .= $c } else { $o .= sprintf("\\x%02x", $n) } }
+  return "$o'"; }
+my @classes = qw(PPI::Token::Quote PPI::Token::QuoteLike::Backtick PPI::Token::QuoteLike::Command
+  PPI::Token::QuoteLike::Readline PPI::Token::HereDoc);
+for my $f (@ARGV) { print "== $f\n"; my $doc = PPI::Document->new($f) or next;
+  my $strings = $doc->find(sub { my $e = $_[1]; for my $c (@classes) { return 1 if $e->isa($c) } 0 }) || [];
+  for my $e (@$strings) {
+    my $q = PPIx::QuoteLike->new($e);
+    printf "%s interpolates=%d failures=%d\n", esc($e->content), ($q->interpolates ? 1 : 0), $q->failures;
+    for my $t ($q->elements) { my ($c) = ref($t) =~ /::(\w+)\z/; print "  $c ", esc($t->content), "\n" }
+    for my $t ($q->elements) { $t->isa('PPIx::QuoteLike::Token::Interpolation') or next;
+      print "  ppi ", esc(PPIx::QuoteLike::Utils::__normalize_interpolation_for_ppi($t->content)), "\n" } } }
+"#;
+
+/// Each regular expression of each file as `Perl::Critic` hands it to
+/// `PPIx::Regexp` (`ppix_regexp_from_element`, with the `use re` modifiers
+/// in scope): its tree, failures, captures, modifiers, references and code.
+const REGEXP_PL: &str = r#"
+use strict; use warnings; use Perl::Critic::Document;
+$SIG{__WARN__} = sub { };
+sub esc { my ($s) = @_; return 'undef' unless defined $s;
+  $s =~ s/([^\x20-\x7e]|\\)/sprintf '\\x%02X', ord $1/ge; return $s; }
+my @MODS = qw{ i m s x xx g e r p n a aa u l d c o };
+my @WILD = qw{ i m s x g e r p n c o a d l u };
+sub attrs { my ($e) = @_; my $out = '';
+  if ($e->isa('PPIx::Regexp::Structure::Capture')) { my $n = $e->number(); $out .= ' num=' . (defined $n ? $n + 0 : 'undef') }
+  if ($e->isa('PPIx::Regexp::Structure::NamedCapture')) { my $n = eval { $e->name() }; $out .= " name='" . esc($n) . "'" }
+  if ($e->isa('PPIx::Regexp::Token::Reference')) { my $abs = $e->absolute();
+    $out .= ' named=' . ($e->is_named() ? 1 : 0) . " name='" . esc($e->name()) . "'"
+      . ' abs=' . (defined $abs ? $abs + 0 : 'undef') . ' rel=' . ($e->is_relative() ? 1 : 0) }
+  if ($e->isa('PPIx::Regexp::Token::Code')) { $out .= " ppi='" . esc($e->__ppi_normalize_content()) . "'" }
+  return $out; }
+sub walk { my ($e, $depth, $label) = @_; my $ind = '  ' x $depth; my $sig = $e->significant() ? 1 : 0;
+  if ($e->isa('PPIx::Regexp::Node')) { print "$ind$label", ref $e, " sig=$sig", attrs($e), "\n";
+    if ($e->isa('PPIx::Regexp::Structure')) {
+      walk($_, $depth + 1, 'S ') for $e->start(); walk($_, $depth + 1, 'T ') for $e->type();
+      walk($_, $depth + 1, 'C ') for $e->children(); walk($_, $depth + 1, 'F ') for $e->finish();
+    } else { walk($_, $depth + 1, 'C ') for $e->children() } }
+  else { print "$ind$label", ref $e, " sig=$sig '", esc($e->content()), "'", attrs($e), "\n" } }
+my @classes = qw(PPI::Token::Regexp::Match PPI::Token::Regexp::Substitute PPI::Token::QuoteLike::Regexp);
+for my $f (@ARGV) { print "== $f\n";
+  my $doc = eval { Perl::Critic::Document->new(-source => $f) } or next;
+  my $found = $doc->find(sub { my $e = $_[1]; for my $c (@classes) { return 1 if $e->isa($c) } 0 }) || [];
+  for my $elem (@$found) {
+    print "@@ ", esc($elem->content()), "\n";
+    my $re = eval { $doc->ppix_regexp_from_element($elem) };
+    unless ($re) { print "DIED\n"; next }
+    print 'failures=', $re->failures(), "\n";
+    my $max = $re->max_capture_number(); print 'maxcap=', (defined $max ? $max : 'undef'), "\n";
+    print 'mods:', join('', map { " $_=" . ($re->modifier_asserted($_) ? 1 : 0) } @MODS), "\n";
+    print 'counts:', join('', map { " $_=" . ($re->modifier_asserted("$_*") || 0) } @WILD), "\n";
+    print 'content=', esc($re->content()), "\n";
+    walk($_, 0, 'C ') for $re->children(); } }
 "#;
 
 /// Each file's report, as `perlcritic --profile PROFILE FILE...` prints it
@@ -461,6 +525,199 @@ fn trees_match_ppi() {
 }
 
 /// The fleet's shared `.perlcriticrc`.
+/// Every string of a source as `QUOTELIKE_PL` prints it.
+fn dump_strings(source: &[u8], name: &str) -> String {
+    let Ok(doc) = parse(source, name.as_bytes()) else {
+        return String::new();
+    };
+    let classes = [
+        Class::Quote,
+        Class::QuoteLikeBacktick,
+        Class::QuoteLikeCommand,
+        Class::QuoteLikeReadline,
+        Class::HereDoc,
+    ];
+    let mut out = String::new();
+    for elem in doc.find(DOCUMENT, |d, e| Some(classes.iter().any(|&c| d.isa(e, c)))) {
+        let q = regexps::parse_string(&doc, elem);
+        let _ = writeln!(
+            out,
+            "{} interpolates={} failures={}",
+            escape(&doc.content(elem)),
+            u8::from(q.interpolates()),
+            q.failures()
+        );
+        for token in q.tokens() {
+            let _ = writeln!(out, "  {} {}", token.class.name(), escape(&token.content));
+        }
+        for code in q.interpolation_ppi_sources() {
+            let _ = writeln!(out, "  ppi {}", escape(&code));
+        }
+    }
+    out
+}
+
+#[test]
+fn strings_match_ppix_quotelike() {
+    let corpus = corpus(true);
+    let expected = run_perl(QUOTELIKE_PL, &[], &corpus);
+    let actual: BTreeMap<String, String> = corpus
+        .files
+        .iter()
+        .map(|name| {
+            let source = std::fs::read(corpus.dir.path().join(name)).expect("read");
+            (name.clone(), dump_strings(&source, name))
+        })
+        .collect();
+    assert_same(&expected, &actual, "PPIx::QuoteLike");
+}
+
+/// `esc` of `REGEXP_PL`.
+fn regexp_escape(s: &[u8]) -> String {
+    let mut out = String::new();
+    for &b in s {
+        if (0x20..=0x7e).contains(&b) && b != b'\\' {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "\\x{b:02X}");
+        }
+    }
+    out
+}
+
+/// `attrs` of `REGEXP_PL`.
+fn regexp_attributes(re: &Regexp, id: NodeId, out: &mut String) {
+    let class = re.class(id);
+    if class.isa(RegexpClass::StructureCapture) {
+        match re.capture_number(id) {
+            Some(n) => {
+                let _ = write!(out, " num={n}");
+            }
+            None => out.push_str(" num=undef"),
+        }
+    }
+    if class.isa(RegexpClass::StructureNamedCapture) {
+        let _ = write!(out, " name='{}'", regexp_escape(&re.capture_name(id)));
+    }
+    if class.isa(RegexpClass::TokenReference) {
+        let named = re.reference_is_named(id);
+        let name = if named {
+            regexp_escape(&re.reference_name(id))
+        } else {
+            "undef".to_owned()
+        };
+        let abs = re
+            .reference_absolute_signed(id)
+            .map_or_else(|| "undef".to_owned(), |a| a.to_string());
+        let _ = write!(
+            out,
+            " named={} name='{name}' abs={abs} rel={}",
+            u8::from(named),
+            u8::from(re.reference_is_relative(id)),
+        );
+    }
+    if class.isa(RegexpClass::TokenCode) {
+        let _ = write!(out, " ppi='{}'", regexp_escape(&re.code_ppi_source(id)));
+    }
+}
+
+/// `walk` of `REGEXP_PL`.
+fn regexp_walk(re: &Regexp, id: NodeId, depth: usize, label: &str, out: &mut String) {
+    let ind = "  ".repeat(depth);
+    let class = re.class(id);
+    let sig = u8::from(re.significant(id));
+    if class.isa(RegexpClass::Node) {
+        let _ = write!(out, "{ind}{label}{} sig={sig}", class.perl_name());
+        regexp_attributes(re, id, out);
+        out.push('\n');
+        let parts = if class.isa(RegexpClass::Structure) {
+            vec![
+                ("S ", re.start(id)),
+                ("T ", re.type_elements(id)),
+                ("C ", re.children(id)),
+                ("F ", re.finish(id)),
+            ]
+        } else {
+            vec![("C ", re.children(id))]
+        };
+        for (l, kids) in parts {
+            for k in kids {
+                regexp_walk(re, k, depth + 1, l, out);
+            }
+        }
+    } else {
+        let _ = write!(
+            out,
+            "{ind}{label}{} sig={sig} '{}'",
+            class.perl_name(),
+            regexp_escape(&re.content(id))
+        );
+        regexp_attributes(re, id, out);
+        out.push('\n');
+    }
+}
+
+/// Every regular expression of a source as `REGEXP_PL` prints it.
+fn dump_regexps(source: &[u8], name: &str) -> String {
+    let Ok(doc) = parse(source, name.as_bytes()) else {
+        return String::new();
+    };
+    let critic = CriticDoc::new(doc, name.as_bytes(), &[]);
+    let classes = [
+        Class::RegexpMatch,
+        Class::RegexpSubstitute,
+        Class::QuoteLikeRegexp,
+    ];
+    let mut out = String::new();
+    let elems = critic
+        .doc
+        .find(DOCUMENT, |d, e| Some(classes.iter().any(|&c| d.isa(e, c))));
+    for elem in elems {
+        let _ = writeln!(out, "@@ {}", regexp_escape(&critic.doc.content(elem)));
+        let Ok(re) = regexps::regexp_of(&critic, elem) else {
+            out.push_str("DIED\n");
+            continue;
+        };
+        let _ = writeln!(out, "failures={}", re.failures());
+        match re.try_max_capture_number() {
+            Some(n) => {
+                let _ = writeln!(out, "maxcap={n}");
+            }
+            None => out.push_str("maxcap=undef\n"),
+        }
+        out.push_str("mods:");
+        for m in [
+            "i", "m", "s", "x", "xx", "g", "e", "r", "p", "n", "a", "aa", "u", "l", "d", "c", "o",
+        ] {
+            let _ = write!(out, " {m}={}", u8::from(re.modifier_asserted(m.as_bytes())));
+        }
+        out.push_str("\ncounts:");
+        for m in b"imsxgerpncoadlu" {
+            let _ = write!(out, " {}={}", char::from(*m), re.modifier_count(*m));
+        }
+        let _ = write!(out, "\ncontent={}\n", regexp_escape(&re.content(re.root())));
+        for k in re.children(re.root()) {
+            regexp_walk(&re, k, 0, "C ", &mut out);
+        }
+    }
+    out
+}
+
+#[test]
+fn regexps_match_ppix_regexp() {
+    let corpus = corpus(true);
+    let expected = run_perl(REGEXP_PL, &[], &corpus);
+    let actual: BTreeMap<String, String> = corpus
+        .files
+        .iter()
+        .map(|name| {
+            let source = std::fs::read(corpus.dir.path().join(name)).expect("read");
+            (name.clone(), dump_regexps(&source, name))
+        })
+        .collect();
+    assert_same(&expected, &actual, "PPIx::Regexp");
+}
+
 #[test]
 fn fleet_profile_matches_perl_critic() {
     critique_matches_perl_critic(
@@ -848,6 +1105,44 @@ severity = 5
 /// `only`, `include`, `exclude`, `force`, `top`, program extensions and a
 /// numbered format.
 #[test]
+fn severity_three_matches_perl_critic() {
+    critique_matches_perl_critic(
+        "severity = 3
+verbose = %f:%l:%c: [%p] %m (%e) (%s)\\n
+",
+        true,
+    );
+}
+
+#[test]
+fn regexp_policy_parameters_match_perl_critic() {
+    critique_matches_perl_critic(
+        "severity = 5
+verbose = %f:%l:%c: [%p] %m (%e) (%s)\\n
+
+[RegularExpressions::RequireExtendedFormatting]
+severity = 5
+minimum_regex_length_to_complain_about = 6
+strict = 1
+[RegularExpressions::ProhibitComplexRegexes]
+severity = 5
+max_characters = 12
+[RegularExpressions::ProhibitUnusedCapture]
+severity = 5
+[Variables::ProhibitUnusedVariables]
+severity = 5
+[Subroutines::ProhibitUnusedPrivateSubroutines]
+severity = 5
+private_name_regex = _[a-z]\\w*
+allow = _keep_me _also_kept
+skip_when_using = Moose Class::Std
+allow_name_regex = _build_\\w+
+",
+        false,
+    );
+}
+
+#[test]
 fn global_options_match_perl_critic() {
     critique_matches_perl_critic(
         "only = 1
@@ -901,8 +1196,8 @@ fn fixtures_exercise_every_policy_and_failure() {
 
 #[test]
 fn profiles_enabling_unported_policies_are_errors() {
-    profile::load("severity = 4\n").expect("every policy of severity 4 is ported");
-    let err = profile::load("severity = 3\n").expect_err("severity 3 enables unported policies");
+    profile::load("severity = 3\n").expect("every policy of severity 3 is ported");
+    let err = profile::load("severity = 2\n").expect_err("severity 2 enables unported policies");
     assert!(
         format!("{err:#}").contains("does not implement policy"),
         "{err:#}"
@@ -921,6 +1216,6 @@ fn profiles_enabling_unported_policies_are_errors() {
     // the threshold (Perl::Critic's `_load_policies` checks it after).
     profile::load("[CodeLayout::ProhibitHardTabs]\nmax_tabs = 2\n").expect("below the threshold");
     profile::load("[-CodeLayout::ProhibitHardTabs]\n").expect("a disabled unported policy");
-    profile::load("severity = 3\n[-CodeLayout::ProhibitHardTabs]\n")
-        .expect_err("other severity-3 policies");
+    profile::load("severity = 2\n[-CodeLayout::ProhibitHardTabs]\n")
+        .expect_err("other severity-2 policies");
 }
