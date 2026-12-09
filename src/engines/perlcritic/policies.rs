@@ -5,9 +5,9 @@
 use std::collections::{HashMap, HashSet};
 
 use super::document::CriticDoc;
-use super::severity3;
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id, is_space, is_word, parse};
+use super::severity3;
 use super::utils::{
     Arg, Fatal, Node, first_arg, is_function_call, is_hash_key, is_method_call, is_perl_bareword,
     is_perl_builtin, is_perl_builtin_with_multiple_arguments,
@@ -107,6 +107,7 @@ pub enum Policy {
     ProhibitQuotesAsQuotelikeOperatorDelimiters,
     RequireCarping,
     RequireCheckingReturnValueOfEval,
+    ProhibitCaptureWithoutTest,
 }
 
 /// `$EXPL`: a text, or pages of Perl Best Practices.
@@ -131,7 +132,7 @@ impl Explanation {
 }
 
 impl Policy {
-    pub const ALL: [Self; 89] = [
+    pub const ALL: [Self; 90] = [
         Self::ProhibitSleepViaSelect,
         Self::ProhibitStringyEval,
         Self::RequireGlobFunction,
@@ -221,6 +222,7 @@ impl Policy {
         Self::ProhibitQuotesAsQuotelikeOperatorDelimiters,
         Self::RequireCarping,
         Self::RequireCheckingReturnValueOfEval,
+        Self::ProhibitCaptureWithoutTest,
     ];
 
     /// The name without `Perl::Critic::Policy::` (`%p`).
@@ -288,49 +290,7 @@ impl Policy {
             Self::RequireBriefOpen => "InputOutput::RequireBriefOpen",
             Self::RequireArgUnpacking => "Subroutines::RequireArgUnpacking",
             Self::RequireConsistentNewlines => "CodeLayout::RequireConsistentNewlines",
-            Self::ProhibitImplicitNewlines => "ValuesAndExpressions::ProhibitImplicitNewlines",
-            Self::ProhibitFormats => "Miscellanea::ProhibitFormats",
-            Self::ProhibitUniversalCan => "BuiltinFunctions::ProhibitUniversalCan",
-            Self::ProhibitUniversalIsa => "BuiltinFunctions::ProhibitUniversalIsa",
-            Self::ProhibitVoidGrep => "BuiltinFunctions::ProhibitVoidGrep",
-            Self::ProhibitVoidMap => "BuiltinFunctions::ProhibitVoidMap",
-            Self::ProhibitAutoloading => "ClassHierarchies::ProhibitAutoloading",
-            Self::ProhibitExplicitIsa => "ClassHierarchies::ProhibitExplicitISA",
-            Self::ProtectPrivateVars => "Variables::ProtectPrivateVars",
-            Self::RequireQuotedHeredocTerminator => "ValuesAndExpressions::RequireQuotedHeredocTerminator",
-            Self::ProhibitJoinedReadline => "InputOutput::ProhibitJoinedReadline",
-            Self::ProhibitUnrestrictedNoCritic => "Miscellanea::ProhibitUnrestrictedNoCritic",
-            Self::ProhibitSpecialLiteralHeredocTerminator => "ValuesAndExpressions::ProhibitSpecialLiteralHeredocTerminator",
-            Self::RequireInitializationForLocalVars => "Variables::RequireInitializationForLocalVars",
-            Self::ProhibitVersionStrings => "ValuesAndExpressions::ProhibitVersionStrings",
-            Self::RequireCheckedOpen => "InputOutput::RequireCheckedOpen",
-            Self::RequireSimpleSortBlock => "BuiltinFunctions::RequireSimpleSortBlock",
-            Self::ProhibitBacktickOperators => "InputOutput::ProhibitBacktickOperators",
-            Self::ProhibitLvalueSubstr => "BuiltinFunctions::ProhibitLvalueSubstr",
-            Self::ProhibitShiftRef => "BuiltinFunctions::ProhibitShiftRef",
-            Self::ProhibitExcessMainComplexity => "Modules::ProhibitExcessMainComplexity",
-            Self::ProhibitExcessComplexity => "Subroutines::ProhibitExcessComplexity",
-            Self::ProhibitCascadingIfElse => "ControlStructures::ProhibitCascadingIfElse",
-            Self::ProhibitDeepNests => "ControlStructures::ProhibitDeepNests",
-            Self::ProhibitComplexMappings => "BuiltinFunctions::ProhibitComplexMappings",
-            Self::ProhibitHardTabs => "CodeLayout::ProhibitHardTabs",
-            Self::ProhibitReusedNames => "Variables::ProhibitReusedNames",
-            Self::RequireTestLabels => "TestingAndDebugging::RequireTestLabels",
-            Self::ProhibitConditionalUseStatements => "Modules::ProhibitConditionalUseStatements",
-            Self::ProhibitAmbiguousNames => "NamingConventions::ProhibitAmbiguousNames",
-            Self::ProhibitPackageVars => "Variables::ProhibitPackageVars",
-            Self::ProhibitNegativeExpressionsInUnlessAndUntilConditions => {
-                "ControlStructures::ProhibitNegativeExpressionsInUnlessAndUntilConditions"
-            }
-            Self::ProhibitManyArgs => "Subroutines::ProhibitManyArgs",
-            Self::ProhibitMismatchedOperators => "ValuesAndExpressions::ProhibitMismatchedOperators",
-            Self::ProhibitComplexVersion => "ValuesAndExpressions::ProhibitComplexVersion",
-            Self::ProtectPrivateSubs => "Subroutines::ProtectPrivateSubs",
-            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
-                "ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters"
-            }
-            Self::RequireCarping => "ErrorHandling::RequireCarping",
-            Self::RequireCheckingReturnValueOfEval => "ErrorHandling::RequireCheckingReturnValueOfEval",
+            _ => severity3::short_name(self),
         }
     }
 
@@ -346,32 +306,6 @@ impl Policy {
     const fn applies_to(self) -> Class {
         match self {
             Self::RequireGlobFunction | Self::ProhibitExplicitStdin => Class::QuoteLikeReadline,
-            Self::ProhibitImplicitNewlines => Class::Quote,
-            Self::ProhibitAutoloading | Self::ProhibitExcessComplexity | Self::ProhibitManyArgs => {
-                Class::StatementSub
-            }
-            Self::ProhibitConditionalUseStatements => Class::StatementInclude,
-            Self::ProhibitMismatchedOperators => Class::Operator,
-            Self::ProhibitComplexVersion => Class::Symbol,
-            // And seven more: see `elements`.
-            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => Class::QuoteInterpolate,
-            // And `PPI::Statement::Variable`: see `elements`.
-            Self::ProhibitAmbiguousNames => Class::StatementSub,
-            // And `PPI::Statement::Variable` and `PPI::Statement::Include`.
-            Self::ProhibitPackageVars => Class::Symbol,
-            Self::ProhibitExcessMainComplexity => Class::Document,
-            Self::ProhibitCascadingIfElse | Self::ProhibitDeepNests => Class::StatementCompound,
-            Self::ProhibitHardTabs => Class::Token,
-            Self::ProhibitReusedNames => Class::StatementVariable,
-            Self::ProhibitExplicitIsa | Self::ProtectPrivateVars => Class::Symbol,
-            Self::RequireQuotedHeredocTerminator | Self::ProhibitSpecialLiteralHeredocTerminator => {
-                Class::HereDoc
-            }
-            Self::ProhibitUnrestrictedNoCritic => Class::Document,
-            Self::RequireInitializationForLocalVars => Class::StatementVariable,
-            Self::ProhibitVersionStrings => Class::StatementInclude,
-            // And `PPI::Token::QuoteLike::Command`: see `elements`.
-            Self::ProhibitBacktickOperators => Class::QuoteLikeBacktick,
             Self::ProhibitInteractiveTest
             | Self::ProhibitYadaOperator
             | Self::RequireLocalizedPunctuationVars => Class::Operator,
@@ -407,7 +341,7 @@ impl Policy {
             Self::RequireLexicalLoopIterators | Self::ProhibitReadlineInForLoop => {
                 Class::StatementCompound
             }
-            _ => Class::Word,
+            _ => severity3::applies_to(self),
         }
     }
 
@@ -481,64 +415,7 @@ impl Policy {
             Self::ProhibitAutomaticExportation => {
                 Explanation::Text("Use '@EXPORT_OK' or '%EXPORT_TAGS' instead")
             }
-            Self::ProhibitImplicitNewlines => Explanation::Pages(&[60, 61]),
-            Self::ProhibitFormats => Explanation::Pages(&[449]),
-            Self::ProhibitUniversalCan => Explanation::Text("Use eval{$obj->can($pkg)} instead"),
-            Self::ProhibitUniversalIsa => Explanation::Text("Use eval{$obj->isa($pkg)} instead"),
-            Self::ProhibitVoidGrep | Self::ProhibitVoidMap => {
-                Explanation::Text("Use a \"for\" loop instead")
-            }
-            Self::ProhibitAutoloading => Explanation::Pages(&[393]),
-            Self::ProhibitExplicitIsa => Explanation::Pages(&[360]),
-            Self::ProtectPrivateVars => Explanation::Text("Use published APIs"),
-            Self::RequireQuotedHeredocTerminator => Explanation::Pages(&[64]),
-            Self::ProhibitJoinedReadline => Explanation::Pages(&[213]),
-            Self::ProhibitUnrestrictedNoCritic => {
-                Explanation::Text("Only disable the Policies you really need to disable")
-            }
-            // The violation carries its own.
-            Self::ProhibitSpecialLiteralHeredocTerminator => Explanation::Text(""),
-            Self::RequireInitializationForLocalVars => Explanation::Pages(&[78]),
-            Self::ProhibitVersionStrings => Explanation::Text("Use a real number instead"),
-            Self::RequireCheckedOpen => {
-                Explanation::Text("Check the return value of \"open\" for success")
-            }
-            Self::RequireSimpleSortBlock => Explanation::Pages(&[149]),
-            Self::ProhibitBacktickOperators => Explanation::Text("Use IPC::Open3 instead"),
-            Self::ProhibitLvalueSubstr | Self::ProhibitShiftRef => Explanation::Pages(&[165]),
-            Self::ProhibitExcessMainComplexity
-            | Self::ProhibitExcessComplexity
-            | Self::ProhibitDeepNests => Explanation::Text("Consider refactoring"),
-            Self::ProhibitCascadingIfElse => Explanation::Pages(&[117, 118]),
-            Self::ProhibitComplexMappings => Explanation::Pages(&[113]),
-            Self::ProhibitHardTabs => Explanation::Pages(&[20]),
-            Self::ProhibitReusedNames => Explanation::Text("Invent unique variable names"),
-            Self::RequireTestLabels => {
-                Explanation::Text("Add a label argument to all Test::More functions")
-            }
-            Self::ProhibitConditionalUseStatements => {
-                Explanation::Text("Use \"require\" to conditionally include a module.")
-            }
-            Self::ProhibitAmbiguousNames => Explanation::Pages(&[48]),
-            Self::ProhibitPackageVars => Explanation::Pages(&[73, 75]),
-            Self::ProhibitNegativeExpressionsInUnlessAndUntilConditions => {
-                Explanation::Pages(&[99])
-            }
-            Self::ProhibitManyArgs => Explanation::Pages(&[182]),
-            Self::ProhibitMismatchedOperators => {
-                Explanation::Text("Numeric/string operators and operands should match")
-            }
-            Self::ProhibitComplexVersion => Explanation::Text(
-                "If the version comes from outside the module, you can get everything from unexpected version changes to denial-of-service attacks.",
-            ),
-            Self::ProtectPrivateSubs => Explanation::Text("Use published APIs"),
-            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => Explanation::Text(
-                "Using quotes as delimiters for quote-like operators obfuscates code",
-            ),
-            Self::RequireCarping => Explanation::Pages(&[283]),
-            Self::RequireCheckingReturnValueOfEval => Explanation::Text(
-                "You can't depend upon the value of $@/$EVAL_ERROR to tell whether an eval failed.",
-            ),
+            _ => severity3::explanation(self),
         }
     }
 
@@ -569,30 +446,7 @@ impl Policy {
             Self::ProhibitNoWarnings => &["allow", "allow_with_category_restriction"],
             Self::RequireExplicitPackage => &["exempt_scripts", "allow_import_of"],
             Self::ProhibitLeadingZeros => &["strict"],
-            Self::RequireCheckedOpen => &["autodie_modules"],
-            Self::ProhibitBacktickOperators => &["only_in_void_context"],
-            Self::ProhibitExcessMainComplexity | Self::ProhibitExcessComplexity => &["max_mccabe"],
-            Self::ProhibitCascadingIfElse => &["max_elsif"],
-            Self::ProhibitDeepNests => &["max_nests"],
-            Self::ProhibitComplexMappings => &["max_statements"],
-            Self::ProhibitHardTabs => &["allow_leading_tabs"],
-            Self::ProhibitReusedNames => &["allow"],
-            Self::RequireTestLabels => &["modules"],
-            Self::ProhibitAmbiguousNames => &["forbid"],
-            Self::ProhibitPackageVars => &["packages", "add_packages"],
-            Self::ProhibitManyArgs => &["max_arguments", "skip_object"],
-            Self::ProhibitComplexVersion => &["forbid_use_version"],
-            Self::ProtectPrivateSubs => &["private_name_regex", "allow"],
-            Self::ProhibitQuotesAsQuotelikeOperatorDelimiters => &[
-                "single_quote_allowed_operators",
-                "double_quote_allowed_operators",
-                "back_quote_allowed_operators",
-            ],
-            Self::RequireCarping => &[
-                "allow_messages_ending_with_newlines",
-                "allow_in_main_unless_in_subroutine",
-            ],
-            _ => &[],
+            _ => severity3::parameters(self),
         }
     }
 
@@ -628,55 +482,8 @@ pub struct Settings {
     pub strict_off_statements: usize,
     pub augmented_allow_our: bool,
     pub explicit_package: ExplicitPackage,
-    pub autodie_modules: HashSet<Vec<u8>>,
-    pub only_in_void_context: bool,
-    pub max_mccabe: usize,
-    pub max_elsif: usize,
-    pub max_nests: usize,
-    pub max_statements: usize,
-    pub allow_leading_tabs: bool,
-    pub reused_allow: HashSet<Vec<u8>>,
-    pub test_modules: HashSet<Vec<u8>>,
-    pub ambiguous_forbid: HashSet<Vec<u8>>,
-    pub packages: HashSet<Vec<u8>>,
-    pub many_args: ManyArgs,
-    pub forbid_use_version: bool,
-    pub private_subs: PrivateSubs,
-    pub quote_delimiters: QuoteDelimiters,
-    pub carping: Carping,
-}
-
-/// `ProtectPrivateSubs`'s parameters: `private_name_regex` in the three
-/// patterns the policy builds of it, and `allow`.
-#[derive(Clone, Debug, Default)]
-pub struct PrivateSubs {
-    pub function: Option<regex::bytes::Regex>,
-    pub super_call: Option<regex::bytes::Regex>,
-    pub method: Option<regex::bytes::Regex>,
-    pub allow: HashSet<Vec<u8>>,
-}
-
-/// The operators `ProhibitQuotesAsQuotelikeOperatorDelimiters` allows
-/// each quote character to delimit.
-#[derive(Clone, Debug, Default)]
-pub struct QuoteDelimiters {
-    pub single: HashSet<Vec<u8>>,
-    pub double: HashSet<Vec<u8>>,
-    pub back: HashSet<Vec<u8>>,
-}
-
-/// `RequireCarping`'s parameters.
-#[derive(Clone, Debug, Default)]
-pub struct Carping {
-    pub allow_messages_ending_with_newlines: bool,
-    pub allow_in_main_unless_in_subroutine: bool,
-}
-
-/// `ProhibitManyArgs`'s parameters.
-#[derive(Clone, Debug, Default)]
-pub struct ManyArgs {
-    pub max_arguments: usize,
-    pub skip_object: bool,
+    /// The parameters of the policies of severity 3.
+    pub harsh: severity3::Harsh,
 }
 
 /// `RequireArgUnpacking`'s parameters.
@@ -741,9 +548,7 @@ pub fn prepare_to_scan_document(policy: Policy, critic: &CriticDoc) -> Result<bo
             Ok(version.is_none_or(|v| v >= Version::decimal(5, 4)))
         }
         Policy::ProhibitLvalueSubstr => severity3::perl_at_least(critic, &Version::decimal(5, 5)),
-        Policy::ProhibitShiftRef => {
-            severity3::perl_at_least(critic, &Version::dotted(&[5, 8, 8]))
-        }
+        Policy::ProhibitShiftRef => severity3::perl_at_least(critic, &Version::dotted(&[5, 8, 8])),
         _ => Ok(true),
     }
 }

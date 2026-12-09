@@ -564,45 +564,59 @@ fn severity_four_settings(
                 .into_iter()
                 .collect();
         }
+        _ => settings.harsh = severity_three_settings(policy, params)?,
+    }
+    Ok(Some(settings))
+}
+
+/// The parameters of the policies of severity 3.
+fn severity_three_settings(
+    policy: Policy,
+    params: &HashMap<String, String>,
+) -> Result<super::severity3::Harsh> {
+    let mut harsh = super::severity3::Harsh::default();
+    let get = |name: &str| params.get(name).map(String::as_str);
+    match policy {
         Policy::RequireCheckedOpen => {
-            settings.autodie_modules = words(get("autodie_modules").unwrap_or("autodie"))
+            harsh.autodie_modules = words(get("autodie_modules").unwrap_or("autodie"))
                 .into_iter()
                 .collect();
         }
         Policy::ProhibitBacktickOperators => {
-            settings.only_in_void_context = truthy(get("only_in_void_context").unwrap_or("0"));
+            harsh.only_in_void_context = truthy(get("only_in_void_context").unwrap_or("0"));
         }
         Policy::ProhibitExcessMainComplexity | Policy::ProhibitExcessComplexity => {
-            settings.max_mccabe = integer_parameter(policy, "max_mccabe", get("max_mccabe"), "20", 1)?;
+            harsh.max_mccabe = integer_parameter(policy, "max_mccabe", get("max_mccabe"), "20", 1)?;
         }
         Policy::ProhibitCascadingIfElse => {
-            settings.max_elsif = integer_parameter(policy, "max_elsif", get("max_elsif"), "2", 1)?;
+            harsh.max_elsif = integer_parameter(policy, "max_elsif", get("max_elsif"), "2", 1)?;
         }
         Policy::ProhibitDeepNests => {
-            settings.max_nests = integer_parameter(policy, "max_nests", get("max_nests"), "5", 1)?;
+            harsh.max_nests = integer_parameter(policy, "max_nests", get("max_nests"), "5", 1)?;
         }
         Policy::ProhibitComplexMappings => {
-            settings.max_statements =
+            harsh.max_statements =
                 integer_parameter(policy, "max_statements", get("max_statements"), "1", 1)?;
         }
         Policy::ProhibitHardTabs => {
-            settings.allow_leading_tabs = truthy(get("allow_leading_tabs").unwrap_or("1"));
+            harsh.allow_leading_tabs = truthy(get("allow_leading_tabs").unwrap_or("1"));
         }
         Policy::RequireTestLabels => {
-            settings.test_modules = words(get("modules").unwrap_or(""))
+            harsh.test_modules = words(get("modules").unwrap_or(""))
                 .into_iter()
                 .chain([b"Test::More".to_vec()])
                 .collect();
         }
         Policy::ProhibitAmbiguousNames => {
-            settings.ambiguous_forbid = words(get("forbid").unwrap_or(
-                "abstract bases close contract last left no record right second set",
-            ))
-            .into_iter()
-            .collect();
+            harsh.ambiguous_forbid =
+                words(get("forbid").unwrap_or(
+                    "abstract bases close contract last left no record right second set",
+                ))
+                .into_iter()
+                .collect();
         }
         Policy::ProhibitPackageVars => {
-            settings.packages = words(get("packages").unwrap_or(
+            harsh.packages = words(get("packages").unwrap_or(
                 "Data::Dumper File::Find FindBin Log::Log4perl Test::Builder Text::Wrap",
             ))
             .into_iter()
@@ -610,67 +624,37 @@ fn severity_four_settings(
             .collect();
         }
         Policy::ProhibitManyArgs => {
-            settings.many_args.max_arguments =
+            harsh.many_args.max_arguments =
                 integer_parameter(policy, "max_arguments", get("max_arguments"), "5", 1)?;
-            settings.many_args.skip_object = truthy(get("skip_object").unwrap_or("0"));
+            harsh.many_args.skip_object = truthy(get("skip_object").unwrap_or("0"));
         }
         Policy::ProhibitComplexVersion => {
-            settings.forbid_use_version = truthy(get("forbid_use_version").unwrap_or("0"));
+            harsh.forbid_use_version = truthy(get("forbid_use_version").unwrap_or("0"));
         }
-        Policy::ProtectPrivateSubs => {
-            let pattern = get("private_name_regex").unwrap_or(r"\b_\w+\b");
-            let compile = |template: String| {
-                regex::bytes::Regex::new(&template).with_context(|| {
-                    format!(
-                        "The value for the Subroutines::ProtectPrivateSubs \"private_name_regex\" option (\"{pattern}\") is not a valid regular expression"
-                    )
-                })
-            };
-            settings.private_subs.function =
-                Some(compile(format!(r"(?-u)\w+::(?:{pattern})\z"))?);
-            settings.private_subs.super_call =
-                Some(compile(format!(r"(?-u)\ASUPER::(?:{pattern})\z"))?);
-            settings.private_subs.method = Some(compile(format!(r"(?-u)\A(?:{pattern})\z"))?);
-            settings.private_subs.allow = words(get("allow").unwrap_or(""))
+        Policy::ProtectPrivateSubs => harsh.private_subs = private_subs(get)?,
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
+            harsh.quote_delimiters = quote_delimiters(get)?;
+        }
+        Policy::ProhibitCaptureWithoutTest => {
+            harsh.exception_sources = words(get("exception_source").unwrap_or(""))
                 .into_iter()
-                .chain(POSIX_PRIVATE.iter().map(|n| n.as_bytes().to_vec()))
+                .chain([b"die".to_vec(), b"croak".to_vec(), b"confess".to_vec()])
                 .collect();
         }
-        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
-            let operators = |name: &str, default: &str| -> Result<HashSet<Vec<u8>>> {
-                let value = get(name).unwrap_or(default);
-                let list = words(value);
-                for operator in &list {
-                    if !matches!(
-                        operator.as_slice(),
-                        b"m" | b"q" | b"qq" | b"qr" | b"qw" | b"qx" | b"s" | b"tr" | b"y"
-                    ) {
-                        bail!(
-                            "The value for the ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters \"{name}\" option (\"{value}\") is not one of the allowed values"
-                        );
-                    }
-                }
-                Ok(list.into_iter().collect())
-            };
-            settings.quote_delimiters.single =
-                operators("single_quote_allowed_operators", "m s qr qx")?;
-            settings.quote_delimiters.double = operators("double_quote_allowed_operators", "")?;
-            settings.quote_delimiters.back = operators("back_quote_allowed_operators", "")?;
-        }
         Policy::RequireCarping => {
-            settings.carping.allow_messages_ending_with_newlines =
+            harsh.carping.allow_messages_ending_with_newlines =
                 truthy(get("allow_messages_ending_with_newlines").unwrap_or("1"));
-            settings.carping.allow_in_main_unless_in_subroutine =
+            harsh.carping.allow_in_main_unless_in_subroutine =
                 truthy(get("allow_in_main_unless_in_subroutine").unwrap_or("0"));
         }
         Policy::ProhibitReusedNames => {
-            settings.reused_allow = words(get("allow").unwrap_or("$self $class"))
+            harsh.reused_allow = words(get("allow").unwrap_or("$self $class"))
                 .into_iter()
                 .collect();
         }
         _ => {}
     }
-    Ok(Some(settings))
+    Ok(harsh)
 }
 
 /// An `integer` parameter with a minimum.
@@ -959,3 +943,52 @@ const POSIX_PRIVATE: &[&str] = &[
     "POSIX::_SC_VERSION",
     "POSIX::_exit",
 ];
+
+/// `ProtectPrivateSubs`'s parameters.
+fn private_subs<'a>(
+    get: impl Fn(&str) -> Option<&'a str>,
+) -> Result<super::severity3::PrivateSubs> {
+    let mut private = super::severity3::PrivateSubs::default();
+    let pattern = get("private_name_regex").unwrap_or(r"\b_\w+\b");
+    let compile = |template: String| {
+        regex::bytes::Regex::new(&template).with_context(|| {
+            format!(
+                "The value for the Subroutines::ProtectPrivateSubs \"private_name_regex\" option (\"{pattern}\") is not a valid regular expression"
+            )
+        })
+    };
+    private.function = Some(compile(format!(r"(?-u)\w+::(?:{pattern})\z"))?);
+    private.super_call = Some(compile(format!(r"(?-u)\ASUPER::(?:{pattern})\z"))?);
+    private.method = Some(compile(format!(r"(?-u)\A(?:{pattern})\z"))?);
+    private.allow = words(get("allow").unwrap_or(""))
+        .into_iter()
+        .chain(POSIX_PRIVATE.iter().map(|n| n.as_bytes().to_vec()))
+        .collect();
+    Ok(private)
+}
+
+/// `ProhibitQuotesAsQuotelikeOperatorDelimiters`'s parameters.
+fn quote_delimiters<'a>(
+    get: impl Fn(&str) -> Option<&'a str>,
+) -> Result<super::severity3::QuoteDelimiters> {
+    let mut delimiters = super::severity3::QuoteDelimiters::default();
+    let operators = |name: &str, default: &str| -> Result<HashSet<Vec<u8>>> {
+        let value = get(name).unwrap_or(default);
+        let list = words(value);
+        for operator in &list {
+            if !matches!(
+                operator.as_slice(),
+                b"m" | b"q" | b"qq" | b"qr" | b"qw" | b"qx" | b"s" | b"tr" | b"y"
+            ) {
+                bail!(
+                    "The value for the ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters \"{name}\" option (\"{value}\") is not one of the allowed values"
+                );
+            }
+        }
+        Ok(list.into_iter().collect())
+    };
+    delimiters.single = operators("single_quote_allowed_operators", "m s qr qx")?;
+    delimiters.double = operators("double_quote_allowed_operators", "")?;
+    delimiters.back = operators("back_quote_allowed_operators", "")?;
+    Ok(delimiters)
+}

@@ -752,6 +752,8 @@ severity = 5
 severity = 5
 [ErrorHandling::RequireCheckingReturnValueOfEval]
 severity = 5
+[RegularExpressions::ProhibitCaptureWithoutTest]
+severity = 5
 ",
         true,
     );
@@ -823,6 +825,9 @@ back_quote_allowed_operators = qw
 severity = 5
 allow_messages_ending_with_newlines = 0
 allow_in_main_unless_in_subroutine = 1
+[RegularExpressions::ProhibitCaptureWithoutTest]
+severity = 5
+exception_source = fatal
 ",
         true,
     );

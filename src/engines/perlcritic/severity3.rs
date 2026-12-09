@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 
 use super::document::CriticDoc;
-use super::policies::{Found, Policy, Settings, found, our_variables, sub_prototype};
+use super::policies::{Explanation, Found, Policy, Settings, found, our_variables, sub_prototype};
 use super::ppi::version::Version;
 use super::ppi::{Class, DOCUMENT, Doc, Id};
 use super::utils::{
@@ -68,6 +68,7 @@ pub fn violates(
             prohibit_quotes_as_quotelike_operator_delimiters(settings, critic, elem)
         }
         Policy::RequireCarping => require_carping(settings, critic, elem),
+        Policy::ProhibitCaptureWithoutTest => prohibit_capture_without_test(settings, critic, elem),
         Policy::RequireCheckingReturnValueOfEval => {
             require_checking_return_value_of_eval(critic, elem)?
         }
@@ -202,7 +203,10 @@ fn require_quoted_heredoc_terminator(critic: &CriticDoc, elem: Id) -> Vec<Found>
     let text = critic.doc.text(elem);
     let quoted = text.strip_prefix(b"<<").is_some_and(|rest| {
         let rest = rest.strip_prefix(b"~").unwrap_or(rest);
-        let rest = &rest[rest.iter().take_while(|&&c| super::ppi::is_space(c)).count()..];
+        let rest = &rest[rest
+            .iter()
+            .take_while(|&&c| super::ppi::is_space(c))
+            .count()..];
         rest.len() >= 2
             && matches!(rest[0], b'"' | b'\'')
             && matches!(rest[rest.len() - 1], b'"' | b'\'')
@@ -221,7 +225,10 @@ fn prohibit_special_literal_heredoc_terminator(critic: &CriticDoc, elem: Id) -> 
         || text.to_vec(),
         |rest| {
             let rest = rest.strip_prefix(b"~").unwrap_or(rest);
-            let rest = &rest[rest.iter().take_while(|&&c| super::ppi::is_space(c)).count()..];
+            let rest = &rest[rest
+                .iter()
+                .take_while(|&&c| super::ppi::is_space(c))
+                .count()..];
             match rest.first() {
                 Some(&q @ (b'"' | b'\'')) if rest.len() >= 2 && rest[rest.len() - 1] == q => {
                     rest[1..rest.len() - 1].to_vec()
@@ -256,10 +263,7 @@ fn prohibit_joined_readline(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, 
             Arg::Nodes(None) => &[],
             Arg::Elem(_) => return Err("Not an ARRAY reference".to_string()),
         };
-        if nodes
-            .iter()
-            .any(|n| n.isa(doc, Class::QuoteLikeReadline))
-        {
+        if nodes.iter().any(|n| n.isa(doc, Class::QuoteLikeReadline)) {
             return Ok(found(
                 "Use \"local $/ = undef\" or Path::Tiny instead of joined readline",
                 elem,
@@ -286,7 +290,9 @@ fn require_initialization_for_local_vars(critic: &CriticDoc, elem: Id) -> Vec<Fo
         return Vec::new();
     }
     let initialized = doc
-        .find_first(elem, |d, e| Some(d.isa(e, Class::Operator) && d.text(e) == b"="))
+        .find_first(elem, |d, e| {
+            Some(d.isa(e, Class::Operator) && d.text(e) == b"=")
+        })
         .is_some();
     if initialized {
         return Vec::new();
@@ -319,7 +325,7 @@ fn require_checked_open(
     elem: Id,
 ) -> Result<Vec<Found>, Fatal> {
     if critic.doc.text(elem) != b"open"
-        || !is_unchecked_call(critic, elem, &settings.autodie_modules)?
+        || !is_unchecked_call(critic, elem, &settings.harsh.autodie_modules)?
     {
         return Ok(Vec::new());
     }
@@ -359,7 +365,8 @@ fn is_unchecked_call(
 
 /// `$node->[0]`, which Perl calls a method on.
 fn first_node(arg: &Arg) -> Result<&Node, Fatal> {
-    arg.first()?.ok_or_else(|| "Can't call method \"isa\" on an undefined value".to_string())
+    arg.first()?
+        .ok_or_else(|| "Can't call method \"isa\" on an undefined value".to_string())
 }
 
 /// `_is_fatal`.
@@ -394,32 +401,169 @@ fn is_fatal(
     Ok(false)
 }
 
+/// autodie's `:io`.
+const AUTODIE_IO: &[&str] = &[
+    "accept",
+    "bind",
+    "binmode",
+    "chdir",
+    "chmod",
+    "close",
+    "closedir",
+    "connect",
+    "dbmclose",
+    "dbmopen",
+    "fcntl",
+    "fileno",
+    "flock",
+    "getsockopt",
+    "ioctl",
+    "link",
+    "listen",
+    "mkdir",
+    "msgctl",
+    "msgget",
+    "msgrcv",
+    "msgsnd",
+    "open",
+    "opendir",
+    "pipe",
+    "read",
+    "readlink",
+    "recv",
+    "rename",
+    "rmdir",
+    "seek",
+    "semctl",
+    "semget",
+    "semop",
+    "send",
+    "setsockopt",
+    "shmctl",
+    "shmget",
+    "shmread",
+    "shutdown",
+    "socketpair",
+    "symlink",
+    "sysopen",
+    "sysread",
+    "sysseek",
+    "syswrite",
+    "truncate",
+    "umask",
+    "unlink",
+];
+/// autodie's `:default`.
+const AUTODIE_DEFAULT: &[&str] = &[
+    "accept",
+    "bind",
+    "binmode",
+    "chdir",
+    "chmod",
+    "close",
+    "closedir",
+    "connect",
+    "dbmclose",
+    "dbmopen",
+    "fcntl",
+    "fileno",
+    "flock",
+    "fork",
+    "getsockopt",
+    "ioctl",
+    "link",
+    "listen",
+    "mkdir",
+    "msgctl",
+    "msgget",
+    "msgrcv",
+    "msgsnd",
+    "open",
+    "opendir",
+    "pipe",
+    "read",
+    "readlink",
+    "recv",
+    "rename",
+    "rmdir",
+    "seek",
+    "semctl",
+    "semget",
+    "semop",
+    "send",
+    "setsockopt",
+    "shmctl",
+    "shmget",
+    "shmread",
+    "shutdown",
+    "socketpair",
+    "symlink",
+    "sysopen",
+    "sysread",
+    "sysseek",
+    "syswrite",
+    "truncate",
+    "umask",
+    "unlink",
+];
+/// autodie's `:all`.
+const AUTODIE_ALL: &[&str] = &[
+    "accept",
+    "bind",
+    "binmode",
+    "chdir",
+    "chmod",
+    "close",
+    "closedir",
+    "connect",
+    "dbmclose",
+    "dbmopen",
+    "exec",
+    "fcntl",
+    "fileno",
+    "flock",
+    "fork",
+    "getsockopt",
+    "ioctl",
+    "link",
+    "listen",
+    "mkdir",
+    "msgctl",
+    "msgget",
+    "msgrcv",
+    "msgsnd",
+    "open",
+    "opendir",
+    "pipe",
+    "read",
+    "readlink",
+    "recv",
+    "rename",
+    "rmdir",
+    "seek",
+    "semctl",
+    "semget",
+    "semop",
+    "send",
+    "setsockopt",
+    "shmctl",
+    "shmget",
+    "shmread",
+    "shutdown",
+    "socketpair",
+    "symlink",
+    "sysopen",
+    "sysread",
+    "sysseek",
+    "system",
+    "syswrite",
+    "truncate",
+    "umask",
+    "unlink",
+];
+
 /// The builtins an autodie argument makes fatal.
 fn autodie_builtins(argument: &[u8]) -> &'static [&'static str] {
-    const IO: &[&str] = &[
-        "accept", "bind", "binmode", "chdir", "chmod", "close", "closedir", "connect", "dbmclose",
-        "dbmopen", "fcntl", "fileno", "flock", "getsockopt", "ioctl", "link", "listen", "mkdir",
-        "msgctl", "msgget", "msgrcv", "msgsnd", "open", "opendir", "pipe", "read", "readlink",
-        "recv", "rename", "rmdir", "seek", "semctl", "semget", "semop", "send", "setsockopt",
-        "shmctl", "shmget", "shmread", "shutdown", "socketpair", "symlink", "sysopen", "sysread",
-        "sysseek", "syswrite", "truncate", "umask", "unlink",
-    ];
-    const DEFAULT: &[&str] = &[
-        "accept", "bind", "binmode", "chdir", "chmod", "close", "closedir", "connect", "dbmclose",
-        "dbmopen", "fcntl", "fileno", "flock", "fork", "getsockopt", "ioctl", "link", "listen",
-        "mkdir", "msgctl", "msgget", "msgrcv", "msgsnd", "open", "opendir", "pipe", "read",
-        "readlink", "recv", "rename", "rmdir", "seek", "semctl", "semget", "semop", "send",
-        "setsockopt", "shmctl", "shmget", "shmread", "shutdown", "socketpair", "symlink",
-        "sysopen", "sysread", "sysseek", "syswrite", "truncate", "umask", "unlink",
-    ];
-    const ALL: &[&str] = &[
-        "accept", "bind", "binmode", "chdir", "chmod", "close", "closedir", "connect", "dbmclose",
-        "dbmopen", "exec", "fcntl", "fileno", "flock", "fork", "getsockopt", "ioctl", "link",
-        "listen", "mkdir", "msgctl", "msgget", "msgrcv", "msgsnd", "open", "opendir", "pipe",
-        "read", "readlink", "recv", "rename", "rmdir", "seek", "semctl", "semget", "semop", "send",
-        "setsockopt", "shmctl", "shmget", "shmread", "shutdown", "socketpair", "symlink",
-        "sysopen", "sysread", "sysseek", "system", "syswrite", "truncate", "umask", "unlink",
-    ];
     match argument {
         b":threads" => &["fork"],
         b":system" => &["exec", "system"],
@@ -440,14 +584,22 @@ fn autodie_builtins(argument: &[u8]) -> &'static [&'static str] {
             "shmget", "shmread",
         ],
         b":socket" => &[
-            "accept", "bind", "connect", "getsockopt", "listen", "recv", "send", "setsockopt",
-            "shutdown", "socketpair",
+            "accept",
+            "bind",
+            "connect",
+            "getsockopt",
+            "listen",
+            "recv",
+            "send",
+            "setsockopt",
+            "shutdown",
+            "socketpair",
         ],
-        b":io" => IO,
-        b":default" => DEFAULT,
-        b":all" => ALL,
+        b":io" => AUTODIE_IO,
+        b":default" => AUTODIE_DEFAULT,
+        b":all" => AUTODIE_ALL,
         // Each builtin maps to itself.
-        other => ALL
+        other => AUTODIE_ALL
             .iter()
             .find(|b| b.as_bytes() == other)
             .map_or(&[], std::slice::from_ref),
@@ -457,7 +609,11 @@ fn autodie_builtins(argument: &[u8]) -> &'static [&'static str] {
 /// `_is_covered_by_autodie`.
 fn is_covered_by_autodie(doc: &Doc, elem: Id, include: Id) -> Result<bool, Fatal> {
     let name = doc.text(elem);
-    let covers = |argument: &[u8]| autodie_builtins(argument).iter().any(|b| b.as_bytes() == name);
+    let covers = |argument: &[u8]| {
+        autodie_builtins(argument)
+            .iter()
+            .any(|b| b.as_bytes() == name)
+    };
     let Some(autodie) = doc.schild(include, 1) else {
         return Ok(covers(b":default"));
     };
@@ -469,13 +625,14 @@ fn is_covered_by_autodie(doc: &Doc, elem: Id, include: Id) -> Result<bool, Fatal
         return Ok(covers(b":default"));
     }
     for arg in &args {
-        let node = arg.first()?.ok_or_else(|| {
-            "Can't call method \"string\" on an undefined value".to_string()
-        })?;
+        let node = arg
+            .first()?
+            .ok_or_else(|| "Can't call method \"string\" on an undefined value".to_string())?;
         if !node.isa(doc, Class::Quote) {
             return Err(format!(
                 "Can't locate object method \"string\" via package \"{}\"",
-                node.elem().map_or("PPI::Token::Quote::Single", |id| doc.class(id).name())
+                node.elem()
+                    .map_or("PPI::Token::Quote::Single", |id| doc.class(id).name())
             ));
         }
         if covers(&node.string(doc)) {
@@ -518,7 +675,7 @@ fn prohibit_backtick_operators(
     critic: &CriticDoc,
     elem: Id,
 ) -> Result<Vec<Found>, Fatal> {
-    if !settings.only_in_void_context {
+    if !settings.harsh.only_in_void_context {
         return Ok(found("Backtick operator used", elem));
     }
     if !is_in_void_context(&critic.doc, elem)? {
@@ -611,7 +768,7 @@ fn prohibit_excess_main_complexity(settings: &Settings, critic: &CriticDoc) -> V
         })
         .len();
     let score = 1 + count;
-    if score <= settings.max_mccabe {
+    if score <= settings.harsh.max_mccabe {
         return Vec::new();
     }
     found(
@@ -624,7 +781,7 @@ fn prohibit_excess_main_complexity(settings: &Settings, critic: &CriticDoc) -> V
 fn prohibit_excess_complexity(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
     let doc = &critic.doc;
     let score = 1 + doc.find(elem, |d, e| Some(is_logic(d, e))).len();
-    if score <= settings.max_mccabe {
+    if score <= settings.harsh.max_mccabe {
         return Vec::new();
     }
     let name = doc.sub_name(elem);
@@ -659,7 +816,7 @@ fn prohibit_cascading_if_else(
         .into_iter()
         .filter(|&c| doc.isa(c, Class::Word) && doc.text(c) == b"elsif")
         .count();
-    if elsifs <= settings.max_elsif {
+    if elsifs <= settings.harsh.max_elsif {
         return Ok(Vec::new());
     }
     Ok(found("Cascading if-elsif chain", elem))
@@ -676,7 +833,7 @@ fn prohibit_deep_nests(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec
         }
         cursor = parent;
     }
-    if nests <= settings.max_nests {
+    if nests <= settings.harsh.max_nests {
         return Vec::new();
     }
     found("Code structure is deeply nested", elem)
@@ -707,7 +864,7 @@ fn prohibit_complex_mappings(settings: &Settings, critic: &CriticDoc, elem: Id) 
         return Vec::new();
     }
     let statements = doc.schildren(arg);
-    if settings.max_statements >= statements.len()
+    if settings.harsh.max_statements >= statements.len()
         && !statements
             .iter()
             .any(|&s| doc.isa(s, Class::StatementCompound))
@@ -737,7 +894,7 @@ fn prohibit_hard_tabs(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<
     {
         return Vec::new();
     }
-    if settings.allow_leading_tabs {
+    if settings.harsh.allow_leading_tabs {
         if doc.location(elem).is_some_and(|l| l.character == 1) {
             return Vec::new();
         }
@@ -765,7 +922,7 @@ fn prohibit_reused_names(settings: &Settings, critic: &CriticDoc, elem: Id) -> V
     }
     let mut names: Vec<Vec<u8>> = our_variables(doc, elem)
         .into_iter()
-        .filter(|n| !settings.reused_allow.contains(n))
+        .filter(|n| !settings.harsh.reused_allow.contains(n))
         .collect();
     let mut out = Vec::new();
     let mut outer = elem;
@@ -801,10 +958,12 @@ fn require_test_labels(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec
     if !is_function_call(doc, elem) {
         return Vec::new();
     }
-    let has_test_more = critic
-        .find(Class::StatementInclude)
-        .iter()
-        .any(|&include| settings.test_modules.contains(&doc.include_module(include)));
+    let has_test_more = critic.find(Class::StatementInclude).iter().any(|&include| {
+        settings
+            .harsh
+            .test_modules
+            .contains(&doc.include_module(include))
+    });
     if !has_test_more || parse_arg_list(doc, elem).len() > position {
         return Vec::new();
     }
@@ -828,14 +987,15 @@ fn prohibit_conditional_use_statements(critic: &CriticDoc, elem: Id) -> Result<V
         if cursor == DOCUMENT {
             break;
         }
-        if doc.isa(cursor, Class::StatementCompound) && doc.compound_type(cursor)? != Some("continue")
+        if doc.isa(cursor, Class::StatementCompound)
+            && doc.compound_type(cursor)? != Some("continue")
         {
             return Ok(found("Conditional \"use\" statement", elem));
         }
         if doc.isa(cursor, Class::Statement) {
-            let first = doc.first_element(cursor).ok_or_else(|| {
-                "Can't call method \"isa\" on an undefined value".to_string()
-            })?;
+            let first = doc
+                .first_element(cursor)
+                .ok_or_else(|| "Can't call method \"isa\" on an undefined value".to_string())?;
             if doc.isa(first, Class::Word) && doc.text(first) == b"eval" {
                 return Ok(found("Conditional \"use\" statement", elem));
             }
@@ -852,7 +1012,8 @@ fn prohibit_conditional_use_statements(critic: &CriticDoc, elem: Id) -> Result<V
                 return Ok(found("Conditional \"use\" statement", elem));
             }
             if doc.sprevious_sibling(prev).is_some_and(|op| {
-                doc.isa(op, Class::Operator) && matches!(doc.text(op), b"||" | b"&&" | b"or" | b"and")
+                doc.isa(op, Class::Operator)
+                    && matches!(doc.text(op), b"||" | b"&&" | b"or" | b"and")
             }) {
                 return Ok(found("Conditional \"use\" statement", elem));
             }
@@ -886,7 +1047,7 @@ fn prohibit_ambiguous_names(settings: &Settings, critic: &CriticDoc, elem: Id) -
                 continue;
             }
             if let Some(name) = trailing_word(doc.text(word))
-                && settings.ambiguous_forbid.contains(name)
+                && settings.harsh.ambiguous_forbid.contains(name)
             {
                 return found(message("subroutine", name), elem);
             }
@@ -896,7 +1057,7 @@ fn prohibit_ambiguous_names(settings: &Settings, critic: &CriticDoc, elem: Id) -
     let mut out = Vec::new();
     for symbol in doc.find(elem, |d, e| Some(d.isa(e, Class::Symbol))) {
         if let Some(name) = trailing_word(doc.text(symbol))
-            && settings.ambiguous_forbid.contains(name)
+            && settings.harsh.ambiguous_forbid.contains(name)
         {
             out.extend(found(message("variable", name), elem));
         }
@@ -924,7 +1085,7 @@ fn prohibit_package_vars(settings: &Settings, critic: &CriticDoc, elem: Id) -> V
             end >= 3
                 && &text[end - 2..end] == b"::"
                 && !all_upcase(std::iter::once(name))
-                && !settings.packages.contains(&text[1..end - 2])
+                && !settings.harsh.packages.contains(&text[1..end - 2])
         })
     } else if doc.isa(elem, Class::StatementVariable) {
         doc.declaration_type(elem, true).as_deref() == Some(b"our") && {
@@ -1039,7 +1200,11 @@ fn prohibit_negative_expressions(critic: &CriticDoc, token: Id) -> Vec<Found> {
 }
 
 /// `ProhibitManyArgs`.
-fn prohibit_many_args(settings: &Settings, critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+fn prohibit_many_args(
+    settings: &Settings,
+    critic: &CriticDoc,
+    elem: Id,
+) -> Result<Vec<Found>, Fatal> {
     let doc = &critic.doc;
     let Some(block) = doc
         .schild(elem, -1)
@@ -1047,7 +1212,7 @@ fn prohibit_many_args(settings: &Settings, critic: &CriticDoc, elem: Id) -> Resu
     else {
         return Ok(Vec::new());
     };
-    let skip_object = settings.many_args.skip_object;
+    let skip_object = settings.harsh.many_args.skip_object;
     let count = match sub_prototype(doc, elem).filter(|p| !p.is_empty() && p != b"0") {
         Some(prototype) if prototype.iter().any(u8::is_ascii_alphabetic) => {
             let mut signature = prototype.as_slice();
@@ -1086,7 +1251,7 @@ fn prohibit_many_args(settings: &Settings, critic: &CriticDoc, elem: Id) -> Resu
         }
         None => count_args(doc, skip_object, &doc.schildren(block))?,
     };
-    if settings.many_args.max_arguments >= count {
+    if settings.harsh.many_args.max_arguments >= count {
         return Ok(Vec::new());
     }
     Ok(found("Too many arguments", elem))
@@ -1126,7 +1291,11 @@ fn count_args(doc: &Doc, skip_object: bool, statements: &[Id]) -> Result<usize, 
 }
 
 /// `_count_list_elements`.
-fn count_list_elements(doc: &Doc, skip_object: bool, elements: &mut Vec<Id>) -> Result<usize, Fatal> {
+fn count_list_elements(
+    doc: &Doc,
+    skip_object: bool,
+    elements: &mut Vec<Id>,
+) -> Result<usize, Fatal> {
     let Some(list) = elements.pop() else {
         return Ok(0);
     };
@@ -1181,15 +1350,38 @@ fn is_file_operator(doc: &Doc, elem: Option<Id>) -> bool {
         doc.isa(e, Class::Operator)
             && matches!(
                 doc.text(e),
-                b"-r" | b"-w" | b"-x" | b"-o" | b"-R" | b"-W" | b"-X" | b"-O" | b"-e" | b"-z"
-                    | b"-s" | b"-f" | b"-d" | b"-l" | b"-p" | b"-S" | b"-b" | b"-c" | b"-t"
-                    | b"-u" | b"-g" | b"-k" | b"-T" | b"-B" | b"-M" | b"-A"
+                b"-r"
+                    | b"-w"
+                    | b"-x"
+                    | b"-o"
+                    | b"-R"
+                    | b"-W"
+                    | b"-X"
+                    | b"-O"
+                    | b"-e"
+                    | b"-z"
+                    | b"-s"
+                    | b"-f"
+                    | b"-d"
+                    | b"-l"
+                    | b"-p"
+                    | b"-S"
+                    | b"-b"
+                    | b"-c"
+                    | b"-t"
+                    | b"-u"
+                    | b"-g"
+                    | b"-k"
+                    | b"-T"
+                    | b"-B"
+                    | b"-M"
+                    | b"-A"
             )
     })
 }
 
 /// `%OPERATOR_TYPES`: 0 numeric, 1 string.
-fn operator_type(op: &[u8]) -> Option<usize> {
+const fn operator_type(op: &[u8]) -> Option<usize> {
     match op {
         b"==" | b"!=" | b">" | b">=" | b"<" | b"<=" | b"+" | b"-" | b"*" | b"/" | b"+=" | b"-="
         | b"*=" | b"/=" => Some(0),
@@ -1215,24 +1407,24 @@ fn prohibit_mismatched_operators(critic: &CriticDoc, elem: Id) -> Result<Vec<Fou
     {
         leading = previous;
     }
-    let Some(mut next) = doc.snext_sibling(elem) else {
+    let Some(next) = doc.snext_sibling(elem) else {
         return Ok(Vec::new());
     };
-    let mut after_operator = Some(next);
-    if doc.isa(next, Class::Operator) {
+    let after_operator = if doc.isa(next, Class::Operator) {
         text.extend_from_slice(doc.text(next));
-        after_operator = doc.snext_sibling(next);
-    }
+        doc.snext_sibling(next)
+    } else {
+        Some(next)
+    };
     let Some(kind) = operator_type(&text) else {
         return Ok(Vec::new());
     };
     let leading_compatibility = token_compatibility(doc, leading);
     // `_get_token_compatibility(undef)` calls `isa` on undef.
-    next = after_operator
+    let next = after_operator
         .ok_or_else(|| "Can't call method \"isa\" on an undefined value".to_string())?;
     let next_compatibility = token_compatibility(doc, next);
-    if leading_compatibility.is_none_or(|c| c[kind]) && next_compatibility.is_none_or(|c| c[kind])
-    {
+    if leading_compatibility.is_none_or(|c| c[kind]) && next_compatibility.is_none_or(|c| c[kind]) {
         return Ok(Vec::new());
     }
     if kind == 1 && leading_compatibility.is_some_and(|c| !c[kind]) && have_stringy_x(doc, leading)
@@ -1286,7 +1478,11 @@ fn perl_numify(s: &[u8]) -> f64 {
     if int == 0 && frac == 0 {
         let rest = s[end..].to_ascii_lowercase();
         if rest.starts_with(b"inf") {
-            return if s.first() == Some(&b'-') { f64::NEG_INFINITY } else { f64::INFINITY };
+            return if s.first() == Some(&b'-') {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
         }
         if rest.starts_with(b"nan") {
             return f64::NAN;
@@ -1381,7 +1577,7 @@ fn prohibit_complex_version(settings: &Settings, critic: &CriticDoc, elem: Id) -
     if doc.text(elem) != b"$VERSION" {
         return Vec::new();
     }
-    if !next_element_in_same_simple_statement(doc, elem).is_some_and(|op| doc.content(op) == b"=") {
+    if next_element_in_same_simple_statement(doc, elem).is_none_or(|op| doc.content(op) != b"=") {
         return Vec::new();
     }
     // `_get_simple_statement`.
@@ -1440,7 +1636,7 @@ fn prohibit_complex_version(settings: &Settings, critic: &CriticDoc, elem: Id) -
     let Some(module) = previous_module_used_on_same_line(doc, elem) else {
         return Vec::new();
     };
-    if doc.content(module) == b"version" && !settings.forbid_use_version {
+    if doc.content(module) == b"version" && !settings.harsh.forbid_use_version {
         return Vec::new();
     }
     violation()
@@ -1449,7 +1645,7 @@ fn prohibit_complex_version(settings: &Settings, critic: &CriticDoc, elem: Id) -
 /// `ProtectPrivateSubs`.
 fn protect_private_subs(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
     let doc = &critic.doc;
-    let private = &settings.private_subs;
+    let private = &settings.harsh.private_subs;
     let (Some(function), Some(super_call), Some(method)) =
         (&private.function, &private.super_call, &private.method)
     else {
@@ -1479,7 +1675,8 @@ fn protect_private_subs(settings: &Settings, critic: &CriticDoc, elem: Id) -> Ve
         let Some(package) = doc.sprevious_sibling(operator) else {
             return false;
         };
-        if !doc.isa(package, Class::Word) || matches!(doc.text(package), b"shift" | b"__PACKAGE__") {
+        if !doc.isa(package, Class::Word) || matches!(doc.text(package), b"shift" | b"__PACKAGE__")
+        {
             return false;
         }
         let mut qualified = doc.text(package).to_vec();
@@ -1516,15 +1713,15 @@ fn prohibit_quotes_as_quotelike_operator_delimiters(
     };
     let (allowed, description) = match delimiter {
         Some(b'\'') => (
-            &settings.quote_delimiters.single,
+            &settings.harsh.quote_delimiters.single,
             "Single-quote used as quote-like operator delimiter",
         ),
         Some(b'"') => (
-            &settings.quote_delimiters.double,
+            &settings.harsh.quote_delimiters.double,
             "Double-quote used as quote-like operator delimiter",
         ),
         Some(b'`') => (
-            &settings.quote_delimiters.back,
+            &settings.harsh.quote_delimiters.back,
             "Back-quote (back-tick) used as quote-like operator delimiter",
         ),
         _ => return Vec::new(),
@@ -1546,10 +1743,10 @@ fn require_carping(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Fou
     if !is_function_call(doc, elem) {
         return Vec::new();
     }
-    if settings.carping.allow_messages_ending_with_newlines && ends_in_newline(doc, elem) {
+    if settings.harsh.carping.allow_messages_ending_with_newlines && ends_in_newline(doc, elem) {
         return Vec::new();
     }
-    if settings.carping.allow_in_main_unless_in_subroutine
+    if settings.harsh.carping.allow_in_main_unless_in_subroutine
         && !is_in_subroutine(doc, elem)
         && is_in_namespace_main(doc, elem)
     {
@@ -1716,7 +1913,10 @@ fn is_comma(doc: &Doc, elem: Option<Id>) -> bool {
 }
 
 /// `RequireCheckingReturnValueOfEval`.
-fn require_checking_return_value_of_eval(critic: &CriticDoc, elem: Id) -> Result<Vec<Found>, Fatal> {
+fn require_checking_return_value_of_eval(
+    critic: &CriticDoc,
+    elem: Id,
+) -> Result<Vec<Found>, Fatal> {
     let doc = &critic.doc;
     if doc.text(elem) != b"eval" {
         return Ok(Vec::new());
@@ -1752,8 +1952,9 @@ fn list_or_constructor_grandparent(doc: &Doc, elem: Id) -> Option<Id> {
         return None;
     }
     let grandparent = doc.parent(parent)?;
-    (doc.isa(grandparent, Class::StructureConstructor) || doc.isa(grandparent, Class::StructureList))
-        .then_some(grandparent)
+    (doc.isa(grandparent, Class::StructureConstructor)
+        || doc.isa(grandparent, Class::StructureList))
+    .then_some(grandparent)
 }
 
 /// `_is_in_right_hand_side_of_assignment`.
@@ -1860,7 +2061,11 @@ fn is_in_condition_or_foreach_collection(
 fn is_in_correct_position_in_condition(doc: &Doc, elem: Id, following: Option<Id>) -> bool {
     let mut level = elem;
     loop {
-        let mut cursor = if level == elem { following } else { Some(level) };
+        let mut cursor = if level == elem {
+            following
+        } else {
+            Some(level)
+        };
         while let Some(c) = cursor {
             if is_comma(doc, Some(c)) {
                 let mut after = doc.snext_sibling(c);
@@ -1912,4 +2117,453 @@ fn scan_backwards_for_grep(doc: &Doc, elem: Id) -> bool {
         current = parent;
     }
     false
+}
+
+/// `ProhibitCaptureWithoutTest`.
+fn prohibit_capture_without_test(settings: &Settings, critic: &CriticDoc, elem: Id) -> Vec<Found> {
+    let doc = &critic.doc;
+    let text = doc.text(elem);
+    if !(text.len() == 2 && text[0] == b'$' && (b'1'..=b'9').contains(&text[1])) {
+        return Vec::new();
+    }
+    if is_in_conditional_expression(doc, elem) || is_in_conditional_structure(settings, doc, elem) {
+        return Vec::new();
+    }
+    found("Capture variable used outside conditional", elem)
+}
+
+/// `_is_in_conditional_expression`.
+fn is_in_conditional_expression(doc: &Doc, elem: Id) -> bool {
+    let mut previous = doc.sprevious_sibling(elem);
+    while let Some(p) = previous {
+        if doc.isa(p, Class::Operator)
+            && matches!(doc.text(p), b"&&" | b"||" | b"?" | b"and" | b"or" | b"xor")
+        {
+            let mut before = doc.sprevious_sibling(p);
+            while let Some(b) = before {
+                if doc.isa(b, Class::RegexpMatch) || doc.isa(b, Class::RegexpSubstitute) {
+                    return true;
+                }
+                before = doc.sprevious_sibling(b);
+            }
+            return false;
+        }
+        previous = doc.sprevious_sibling(p);
+    }
+    false
+}
+
+/// `_is_in_conditional_structure`.
+fn is_in_conditional_structure(settings: &Settings, doc: &Doc, elem: Id) -> bool {
+    let Some(statement) = doc.statement(elem) else {
+        return false;
+    };
+    let mut previous = doc.sprevious_sibling(statement);
+    while let Some(p) = previous {
+        if doc.class(p).is_node()
+            && let Some(regexp) = exposed_match_or_substitute(doc, p)
+        {
+            return is_control_transfer_to_left(settings, doc, regexp, elem)
+                || is_control_transfer_to_right(settings, doc, regexp, elem);
+        }
+        previous = doc.sprevious_sibling(p);
+    }
+    let mut parent = doc.parent(statement);
+    while let Some(p) = parent {
+        if doc.isa(p, Class::StatementCompound) || doc.isa(p, Class::StatementWhen) {
+            return true;
+        }
+        if !doc.class(p).is_structure() {
+            break;
+        }
+        if is_in_conditional_expression(doc, p) || is_in_conditional_structure(settings, doc, p) {
+            return true;
+        }
+        parent = doc.parent(p);
+    }
+    false
+}
+
+/// `_find_exposed_match_or_substitute`: the last match or substitution
+/// under `elem` not inside a block.
+fn exposed_match_or_substitute(doc: &Doc, elem: Id) -> Option<Id> {
+    let regexps = doc.find(elem, |d, e| {
+        Some(d.isa(e, Class::RegexpSubstitute) || d.isa(e, Class::RegexpMatch))
+    });
+    'regexps: for &regexp in regexps.iter().rev() {
+        let mut parent = doc.parent(regexp);
+        while let Some(p) = parent {
+            if p == elem {
+                return Some(regexp);
+            }
+            if doc.isa(p, Class::StructureBlock) {
+                continue 'regexps;
+            }
+            parent = doc.parent(p);
+        }
+    }
+    None
+}
+
+/// `_is_control_transfer_to_left`.
+fn is_control_transfer_to_left(settings: &Settings, doc: &Doc, regexp: Id, elem: Id) -> bool {
+    let mut previous = doc.sprevious_sibling(regexp);
+    let unless = loop {
+        let Some(p) = previous else {
+            return false;
+        };
+        if doc.isa(p, Class::Word) && doc.text(p) == b"unless" {
+            break p;
+        }
+        previous = doc.sprevious_sibling(p);
+    };
+    let Some(first) = doc.parent(unless).and_then(|parent| doc.schild(parent, 0)) else {
+        return false;
+    };
+    is_control_transfer(settings, doc, first, elem)
+}
+
+/// `_is_control_transfer_to_right`.
+fn is_control_transfer_to_right(settings: &Settings, doc: &Doc, regexp: Id, elem: Id) -> bool {
+    let Some(operator) = doc.snext_sibling(regexp) else {
+        return false;
+    };
+    if !matches!(doc.content(operator).as_slice(), b"or" | b"||") {
+        return false;
+    }
+    let Some(next) = doc.snext_sibling(operator) else {
+        return false;
+    };
+    is_control_transfer(settings, doc, next, elem)
+}
+
+/// The shared end of `_is_control_transfer_to_left` and `_right`.
+fn is_control_transfer(settings: &Settings, doc: &Doc, first: Id, elem: Id) -> bool {
+    if let Some(method) = method_name(doc, first) {
+        return settings.harsh.exception_sources.contains(doc.text(method));
+    }
+    settings
+        .harsh
+        .exception_sources
+        .contains(&doc.content(first))
+        || unambiguous_control_transfer(doc, first, elem)
+}
+
+/// `_get_method_name`.
+fn method_name(doc: &Doc, elem: Id) -> Option<Id> {
+    let text = doc.text(elem);
+    let candidate = (doc.isa(elem, Class::Symbol) && text.first() == Some(&b'$'))
+        || (doc.isa(elem, Class::Word)
+            && !text.is_empty()
+            && text.iter().all(|&c| super::ppi::is_word(c) || c == b':'));
+    if !candidate {
+        return None;
+    }
+    let mut prior = None;
+    let mut next = doc.snext_sibling(elem)?;
+    while doc.isa(next, Class::Operator) && doc.text(next) == b"->" {
+        prior = Some(next);
+        next = doc.snext_sibling(next)?;
+    }
+    prior?;
+    doc.isa(next, Class::Word).then_some(next)
+}
+
+/// `_unambiguous_control_transfer`.
+fn unambiguous_control_transfer(doc: &Doc, transfer: Id, elem: Id) -> bool {
+    match doc.content(transfer).as_slice() {
+        b"next" | b"last" | b"redo" | b"return" => true,
+        b"goto" => unambiguous_goto(doc, transfer, elem),
+        _ => false,
+    }
+}
+
+/// `_unambiguous_goto`.
+fn unambiguous_goto(doc: &Doc, transfer: Id, elem: Id) -> bool {
+    let Some(target) = doc.snext_sibling(transfer) else {
+        return false;
+    };
+    if doc.isa(target, Class::Symbol) && doc.text(target).first() == Some(&b'&') {
+        return true;
+    }
+    if !doc.isa(target, Class::Word) {
+        return false;
+    }
+    let mut container = target;
+    while let Some(parent) = doc.parent(container) {
+        container = parent;
+        if doc.isa(container, Class::StructureBlock) {
+            break;
+        }
+    }
+    let name = doc.text(target);
+    let Some(start) = doc.location(transfer) else {
+        return false;
+    };
+    let end = doc.location(elem);
+    let position = |l: &super::ppi::Location| (l.line, l.character);
+    for label in doc.find(container, |d, e| Some(d.isa(e, Class::Label))) {
+        // `\A $name \s* : \z`.
+        let content = doc.text(label);
+        let names_it = content.strip_prefix(name).is_some_and(|rest| {
+            let rest = &rest[rest
+                .iter()
+                .take_while(|&&c| super::ppi::is_space(c))
+                .count()..];
+            rest == b":"
+        });
+        if !names_it {
+            continue;
+        }
+        let Some(at) = doc.location(label) else {
+            return false;
+        };
+        if position(&at) < position(&start) {
+            return true;
+        }
+        return end.is_none_or(|e| position(&at) > position(&e));
+    }
+    true
+}
+
+/// The parameters of the policies of severity 3.
+#[derive(Clone, Debug, Default)]
+pub struct Harsh {
+    pub autodie_modules: HashSet<Vec<u8>>,
+    pub only_in_void_context: bool,
+    pub max_mccabe: usize,
+    pub max_elsif: usize,
+    pub max_nests: usize,
+    pub max_statements: usize,
+    pub allow_leading_tabs: bool,
+    pub reused_allow: HashSet<Vec<u8>>,
+    pub test_modules: HashSet<Vec<u8>>,
+    pub ambiguous_forbid: HashSet<Vec<u8>>,
+    pub packages: HashSet<Vec<u8>>,
+    pub many_args: ManyArgs,
+    pub forbid_use_version: bool,
+    pub private_subs: PrivateSubs,
+    pub quote_delimiters: QuoteDelimiters,
+    pub carping: Carping,
+    pub exception_sources: HashSet<Vec<u8>>,
+}
+
+/// `ProhibitManyArgs`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct ManyArgs {
+    pub max_arguments: usize,
+    pub skip_object: bool,
+}
+
+/// `ProtectPrivateSubs`'s parameters: `private_name_regex` in the three
+/// patterns the policy builds of it, and `allow`.
+#[derive(Clone, Debug, Default)]
+pub struct PrivateSubs {
+    pub function: Option<regex::bytes::Regex>,
+    pub super_call: Option<regex::bytes::Regex>,
+    pub method: Option<regex::bytes::Regex>,
+    pub allow: HashSet<Vec<u8>>,
+}
+
+/// The operators `ProhibitQuotesAsQuotelikeOperatorDelimiters` allows
+/// each quote character to delimit.
+#[derive(Clone, Debug, Default)]
+pub struct QuoteDelimiters {
+    pub single: HashSet<Vec<u8>>,
+    pub double: HashSet<Vec<u8>>,
+    pub back: HashSet<Vec<u8>>,
+}
+
+/// `RequireCarping`'s parameters.
+#[derive(Clone, Debug, Default)]
+pub struct Carping {
+    pub allow_messages_ending_with_newlines: bool,
+    pub allow_in_main_unless_in_subroutine: bool,
+}
+
+/// `short_name` for the policies of severity 3.
+pub const fn short_name(policy: Policy) -> &'static str {
+    match policy {
+        Policy::ProhibitImplicitNewlines => "ValuesAndExpressions::ProhibitImplicitNewlines",
+        Policy::ProhibitFormats => "Miscellanea::ProhibitFormats",
+        Policy::ProhibitUniversalCan => "BuiltinFunctions::ProhibitUniversalCan",
+        Policy::ProhibitUniversalIsa => "BuiltinFunctions::ProhibitUniversalIsa",
+        Policy::ProhibitVoidGrep => "BuiltinFunctions::ProhibitVoidGrep",
+        Policy::ProhibitVoidMap => "BuiltinFunctions::ProhibitVoidMap",
+        Policy::ProhibitAutoloading => "ClassHierarchies::ProhibitAutoloading",
+        Policy::ProhibitExplicitIsa => "ClassHierarchies::ProhibitExplicitISA",
+        Policy::ProtectPrivateVars => "Variables::ProtectPrivateVars",
+        Policy::RequireQuotedHeredocTerminator => {
+            "ValuesAndExpressions::RequireQuotedHeredocTerminator"
+        }
+        Policy::ProhibitJoinedReadline => "InputOutput::ProhibitJoinedReadline",
+        Policy::ProhibitUnrestrictedNoCritic => "Miscellanea::ProhibitUnrestrictedNoCritic",
+        Policy::ProhibitSpecialLiteralHeredocTerminator => {
+            "ValuesAndExpressions::ProhibitSpecialLiteralHeredocTerminator"
+        }
+        Policy::RequireInitializationForLocalVars => "Variables::RequireInitializationForLocalVars",
+        Policy::ProhibitVersionStrings => "ValuesAndExpressions::ProhibitVersionStrings",
+        Policy::RequireCheckedOpen => "InputOutput::RequireCheckedOpen",
+        Policy::RequireSimpleSortBlock => "BuiltinFunctions::RequireSimpleSortBlock",
+        Policy::ProhibitBacktickOperators => "InputOutput::ProhibitBacktickOperators",
+        Policy::ProhibitLvalueSubstr => "BuiltinFunctions::ProhibitLvalueSubstr",
+        Policy::ProhibitShiftRef => "BuiltinFunctions::ProhibitShiftRef",
+        Policy::ProhibitExcessMainComplexity => "Modules::ProhibitExcessMainComplexity",
+        Policy::ProhibitExcessComplexity => "Subroutines::ProhibitExcessComplexity",
+        Policy::ProhibitCascadingIfElse => "ControlStructures::ProhibitCascadingIfElse",
+        Policy::ProhibitDeepNests => "ControlStructures::ProhibitDeepNests",
+        Policy::ProhibitComplexMappings => "BuiltinFunctions::ProhibitComplexMappings",
+        Policy::ProhibitHardTabs => "CodeLayout::ProhibitHardTabs",
+        Policy::ProhibitReusedNames => "Variables::ProhibitReusedNames",
+        Policy::RequireTestLabels => "TestingAndDebugging::RequireTestLabels",
+        Policy::ProhibitConditionalUseStatements => "Modules::ProhibitConditionalUseStatements",
+        Policy::ProhibitAmbiguousNames => "NamingConventions::ProhibitAmbiguousNames",
+        Policy::ProhibitPackageVars => "Variables::ProhibitPackageVars",
+        Policy::ProhibitNegativeExpressionsInUnlessAndUntilConditions => {
+            "ControlStructures::ProhibitNegativeExpressionsInUnlessAndUntilConditions"
+        }
+        Policy::ProhibitManyArgs => "Subroutines::ProhibitManyArgs",
+        Policy::ProhibitMismatchedOperators => "ValuesAndExpressions::ProhibitMismatchedOperators",
+        Policy::ProhibitComplexVersion => "ValuesAndExpressions::ProhibitComplexVersion",
+        Policy::ProtectPrivateSubs => "Subroutines::ProtectPrivateSubs",
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
+            "ValuesAndExpressions::ProhibitQuotesAsQuotelikeOperatorDelimiters"
+        }
+        Policy::RequireCarping => "ErrorHandling::RequireCarping",
+        Policy::RequireCheckingReturnValueOfEval => {
+            "ErrorHandling::RequireCheckingReturnValueOfEval"
+        }
+        Policy::ProhibitCaptureWithoutTest => "RegularExpressions::ProhibitCaptureWithoutTest",
+        _ => "",
+    }
+}
+
+/// `applies_to` for the policies of severity 3 (the first class, where a
+/// policy names several: `elements` adds the others).
+pub const fn applies_to(policy: Policy) -> Class {
+    match policy {
+        Policy::ProhibitImplicitNewlines => Class::Quote,
+        Policy::ProhibitAutoloading
+        | Policy::ProhibitExcessComplexity
+        | Policy::ProhibitManyArgs
+        | Policy::ProhibitAmbiguousNames => Class::StatementSub,
+        Policy::ProhibitConditionalUseStatements | Policy::ProhibitVersionStrings => {
+            Class::StatementInclude
+        }
+        Policy::ProhibitMismatchedOperators => Class::Operator,
+        Policy::ProhibitCaptureWithoutTest => Class::Magic,
+        Policy::ProhibitComplexVersion
+        | Policy::ProhibitPackageVars
+        | Policy::ProhibitExplicitIsa
+        | Policy::ProtectPrivateVars => Class::Symbol,
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => Class::QuoteInterpolate,
+        Policy::ProhibitExcessMainComplexity | Policy::ProhibitUnrestrictedNoCritic => {
+            Class::Document
+        }
+        Policy::ProhibitCascadingIfElse | Policy::ProhibitDeepNests => Class::StatementCompound,
+        Policy::ProhibitHardTabs => Class::Token,
+        Policy::ProhibitReusedNames | Policy::RequireInitializationForLocalVars => {
+            Class::StatementVariable
+        }
+        Policy::RequireQuotedHeredocTerminator
+        | Policy::ProhibitSpecialLiteralHeredocTerminator => Class::HereDoc,
+        Policy::ProhibitBacktickOperators => Class::QuoteLikeBacktick,
+        _ => Class::Word,
+    }
+}
+
+/// `$EXPL` of the policies of severity 3.
+pub const fn explanation(policy: Policy) -> Explanation {
+    match policy {
+        Policy::ProhibitImplicitNewlines => Explanation::Pages(&[60, 61]),
+        Policy::ProhibitFormats => Explanation::Pages(&[449]),
+        Policy::ProhibitUniversalCan => Explanation::Text("Use eval{$obj->can($pkg)} instead"),
+        Policy::ProhibitUniversalIsa => Explanation::Text("Use eval{$obj->isa($pkg)} instead"),
+        Policy::ProhibitVoidGrep | Policy::ProhibitVoidMap => {
+            Explanation::Text("Use a \"for\" loop instead")
+        }
+        Policy::ProhibitAutoloading => Explanation::Pages(&[393]),
+        Policy::ProhibitExplicitIsa => Explanation::Pages(&[360]),
+        Policy::ProtectPrivateVars | Policy::ProtectPrivateSubs => {
+            Explanation::Text("Use published APIs")
+        }
+        Policy::RequireQuotedHeredocTerminator => Explanation::Pages(&[64]),
+        Policy::ProhibitJoinedReadline => Explanation::Pages(&[213]),
+        Policy::ProhibitUnrestrictedNoCritic => {
+            Explanation::Text("Only disable the Policies you really need to disable")
+        }
+        Policy::RequireInitializationForLocalVars => Explanation::Pages(&[78]),
+        Policy::ProhibitVersionStrings => Explanation::Text("Use a real number instead"),
+        Policy::RequireCheckedOpen => {
+            Explanation::Text("Check the return value of \"open\" for success")
+        }
+        Policy::RequireSimpleSortBlock => Explanation::Pages(&[149]),
+        Policy::ProhibitBacktickOperators => Explanation::Text("Use IPC::Open3 instead"),
+        Policy::ProhibitLvalueSubstr | Policy::ProhibitShiftRef => Explanation::Pages(&[165]),
+        Policy::ProhibitExcessMainComplexity
+        | Policy::ProhibitExcessComplexity
+        | Policy::ProhibitDeepNests => Explanation::Text("Consider refactoring"),
+        Policy::ProhibitCascadingIfElse => Explanation::Pages(&[117, 118]),
+        Policy::ProhibitComplexMappings => Explanation::Pages(&[113]),
+        Policy::ProhibitHardTabs => Explanation::Pages(&[20]),
+        Policy::ProhibitReusedNames => Explanation::Text("Invent unique variable names"),
+        Policy::RequireTestLabels => {
+            Explanation::Text("Add a label argument to all Test::More functions")
+        }
+        Policy::ProhibitConditionalUseStatements => {
+            Explanation::Text("Use \"require\" to conditionally include a module.")
+        }
+        Policy::ProhibitAmbiguousNames => Explanation::Pages(&[48]),
+        Policy::ProhibitPackageVars => Explanation::Pages(&[73, 75]),
+        Policy::ProhibitNegativeExpressionsInUnlessAndUntilConditions => Explanation::Pages(&[99]),
+        Policy::ProhibitManyArgs => Explanation::Pages(&[182]),
+        Policy::ProhibitMismatchedOperators => {
+            Explanation::Text("Numeric/string operators and operands should match")
+        }
+        Policy::ProhibitComplexVersion => Explanation::Text(
+            "If the version comes from outside the module, you can get everything from unexpected version changes to denial-of-service attacks.",
+        ),
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => {
+            Explanation::Text("Using quotes as delimiters for quote-like operators obfuscates code")
+        }
+        Policy::RequireCarping => Explanation::Pages(&[283]),
+        Policy::ProhibitCaptureWithoutTest => Explanation::Pages(&[253]),
+        Policy::RequireCheckingReturnValueOfEval => Explanation::Text(
+            "You can't depend upon the value of $@/$EVAL_ERROR to tell whether an eval failed.",
+        ),
+        // `ProhibitSpecialLiteralHeredocTerminator`'s violations carry their
+        // own.
+        _ => Explanation::Text(""),
+    }
+}
+
+/// `supported_parameters` of the policies of severity 3.
+pub const fn parameters(policy: Policy) -> &'static [&'static str] {
+    match policy {
+        Policy::RequireCheckedOpen => &["autodie_modules"],
+        Policy::ProhibitBacktickOperators => &["only_in_void_context"],
+        Policy::ProhibitExcessMainComplexity | Policy::ProhibitExcessComplexity => &["max_mccabe"],
+        Policy::ProhibitCascadingIfElse => &["max_elsif"],
+        Policy::ProhibitDeepNests => &["max_nests"],
+        Policy::ProhibitComplexMappings => &["max_statements"],
+        Policy::ProhibitHardTabs => &["allow_leading_tabs"],
+        Policy::ProhibitReusedNames => &["allow"],
+        Policy::RequireTestLabels => &["modules"],
+        Policy::ProhibitAmbiguousNames => &["forbid"],
+        Policy::ProhibitPackageVars => &["packages", "add_packages"],
+        Policy::ProhibitManyArgs => &["max_arguments", "skip_object"],
+        Policy::ProhibitComplexVersion => &["forbid_use_version"],
+        Policy::ProhibitCaptureWithoutTest => &["exception_source"],
+        Policy::ProtectPrivateSubs => &["private_name_regex", "allow"],
+        Policy::ProhibitQuotesAsQuotelikeOperatorDelimiters => &[
+            "single_quote_allowed_operators",
+            "double_quote_allowed_operators",
+            "back_quote_allowed_operators",
+        ],
+        Policy::RequireCarping => &[
+            "allow_messages_ending_with_newlines",
+            "allow_in_main_unless_in_subroutine",
+        ],
+        _ => &[],
+    }
 }
