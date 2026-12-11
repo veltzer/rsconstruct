@@ -38,7 +38,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::build_context::BuildContext;
 use crate::processor::ProcessorMap;
@@ -915,9 +915,11 @@ pub fn verify(ctx: &BuildContext, wanted: &Wanted, coverage: Coverage) -> Result
     Ok(lock)
 }
 
-/// Identify a single tool for cache-keying purposes, by the resolved
-/// binary's `(path, size, mtime)` — no `--version` subprocess and,
-/// critically, no read of the file's bytes.
+/// Identify a single tool for cache-keying purposes.
+///
+/// A tool outside the project (a system binary, a tool linked from the tool
+/// store) is identified by the resolved binary's `(path, size, mtime)` — no
+/// `--version` subprocess and, critically, no read of the file's bytes.
 ///
 /// Content-hashing the binary was the obvious choice and measured terribly:
 /// tool binaries are big (pandoc is ~200 MB here) and there are dozens of
@@ -929,22 +931,95 @@ pub fn verify(ctx: &BuildContext, wanted: &Wanted, coverage: Coverage) -> Result
 /// version. Reinstalling a tool changes its mtime, which is the case that
 /// has to invalidate.
 ///
+/// The mtime says nothing, though, about a file that is written anew
+/// wherever the project is set up, and a tool inside the project is one: a
+/// checkout stamps `scripts/check.py` with the time of the checkout, and
+/// `uv sync` writes `.venv/bin/ruff` when it creates the venv. A CI run
+/// does both on every push, so keyed by mtime every product of such a tool
+/// was rebuilt on every run with nothing changed (22,000 of the fleet's
+/// 94,000 products, 2026-12). A tool inside the project is therefore
+/// identified by its path in the project and its content, like any input
+/// file and through the same mtime cache, so only a file whose stamp moved
+/// is read: the two big ones, ruff and pyrefly, hash in 0.1s together.
+///
+/// A Python console script in the venv (`.venv/bin/pytest`) is a few lines
+/// that import the package, the same for every release of it. What such a
+/// tool runs is the venv's packages, and that is the `python_env` component
+/// of the key (see `python_env.rs`), not this one.
+///
 /// Returns None for a tool that is not on PATH: a missing tool is the tool
 /// preflight's problem, not the cache key's, and failing here would break
 /// builds whose products don't need that processor at all.
-fn tool_identity(tool: &str) -> Option<String> {
+fn tool_identity(ctx: &BuildContext, tool: &str) -> Option<String> {
     let path = which::which(tool).ok()?;
-    let meta = match fs::metadata(&path) {
+    let root = match std::env::current_dir() {
+        Ok(root) => root,
+        Err(e) => {
+            crate::output::warn(&format!(
+                "Cannot read the working directory to identify tool '{tool}': {e} — excluding it from cache keys"
+            ));
+            return None;
+        }
+    };
+    // The project root is the working directory, so the path in the
+    // project is the path the mtime cache knows the file by.
+    identity_at(tool, &path, &root, &|in_project| {
+        crate::checksum::checksum_fast(ctx, in_project).map(|(checksum, _)| checksum)
+    })
+}
+
+/// rsconstruct's own directory in the project: the cache and, under
+/// `tools`, the project's installed tools.
+const STATE_DIR: &str = ".rsconstruct";
+
+/// The path in the project at `root` of the file `path` resolves to
+/// (symlinks followed), or None when that file is not the project's.
+/// `.venv/bin/python` is a symlink to the system interpreter and so is not,
+/// and neither are the links in `.rsconstruct/tools`, whether they lead to
+/// the machine-wide tool store or to a package kept under `.rsconstruct`:
+/// those are installed tools, big and with an mtime that stays put.
+fn path_in_project(path: &Path, root: &Path) -> Option<PathBuf> {
+    let resolved = fs::canonicalize(path).ok()?;
+    let root = fs::canonicalize(root).ok()?;
+    let in_project = resolved.strip_prefix(&root).ok()?;
+    if in_project.starts_with(STATE_DIR) {
+        return None;
+    }
+    Some(in_project.to_path_buf())
+}
+
+/// [`tool_identity`] for a tool already resolved to `path`, in the project
+/// at `root`. `checksum` takes the content checksum of a file given by its
+/// path in the project.
+fn identity_at(
+    tool: &str,
+    path: &Path,
+    root: &Path,
+    checksum: &dyn Fn(&Path) -> Result<String>,
+) -> Option<String> {
+    // A tool that IS on PATH but can't be stat'd or read (dangling symlink,
+    // unreadable parent) must not silently drop out of the cache key — that
+    // reopens the "tool upgrade leaves stale PASSes valid" hole this
+    // mechanism exists to close. Surface it.
+    let unusable = |what: &str, e: &dyn std::fmt::Display| {
+        crate::output::warn(&format!(
+            "Cannot {what} tool '{tool}' at {}: {e} — excluding it from cache keys",
+            path.display()
+        ));
+    };
+    if let Some(rel) = path_in_project(path, root) {
+        return match checksum(&rel) {
+            Ok(content) => Some(format!("{tool}@{}:content:{content}", rel.display())),
+            Err(e) => {
+                unusable("read", &format!("{e:#}"));
+                None
+            }
+        };
+    }
+    let meta = match fs::metadata(path) {
         Ok(m) => m,
         Err(e) => {
-            // A tool that IS on PATH but can't be stat'd (dangling symlink,
-            // unreadable parent) must not silently drop out of the cache key
-            // — that reopens the "tool upgrade leaves stale PASSes valid"
-            // hole this mechanism exists to close. Surface it.
-            crate::output::warn(&format!(
-                "Cannot stat tool '{tool}' at {}: {e} — excluding it from cache keys",
-                path.display()
-            ));
+            unusable("stat", &e);
             return None;
         }
     };
@@ -963,6 +1038,7 @@ fn tool_identity(tool: &str) -> Option<String> {
 /// invalidates what that tool produced. Set `[build] hash_tool_versions =
 /// false` to opt out.
 pub fn processor_tool_hashes(
+    ctx: &BuildContext,
     processors: &ProcessorMap,
     enabled: &dyn Fn(&str) -> bool,
 ) -> std::collections::HashMap<String, String> {
@@ -994,7 +1070,7 @@ pub fn processor_tool_hashes(
     // cheap beat making it concurrent — see `tool_identity`.
     let identity_cache: BTreeMap<String, Option<String>> = distinct
         .iter()
-        .map(|t| (t.clone(), tool_identity(t)))
+        .map(|t| (t.clone(), tool_identity(ctx, t)))
         .collect();
 
     for name in names {
@@ -1024,6 +1100,103 @@ pub fn processor_tool_hashes(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Put a file's mtime an hour back, as a stand-in for "written at
+    /// another time": a fresh checkout, a recreated venv.
+    fn age(path: &Path) {
+        let then = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(then)
+            .unwrap();
+    }
+
+    /// A project with a script and a venv holding one tool.
+    fn project_with_tools() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path().to_path_buf();
+        let script = root.join("scripts/check.py");
+        fs::create_dir_all(script.parent().unwrap()).unwrap();
+        fs::write(&script, "#!/usr/bin/env python\nprint(1)\n").unwrap();
+        let ruff = root.join(".venv/bin/ruff");
+        fs::create_dir_all(ruff.parent().unwrap()).unwrap();
+        fs::write(&ruff, "ruff 0.1.0").unwrap();
+        (tmp, script, ruff)
+    }
+
+    /// The identity of `tool` at `path`, reading content straight from disk.
+    fn identity(tool: &str, path: &Path, root: &Path) -> String {
+        identity_at(tool, path, root, &|in_project| {
+            Ok(crate::checksum::bytes_checksum(&fs::read(
+                root.join(in_project),
+            )?))
+        })
+        .unwrap()
+    }
+
+    /// A checkout gives every file the time of the checkout; a script of
+    /// the project is the same tool for it, and another one once edited.
+    #[test]
+    fn project_script_is_identified_by_content_not_mtime() {
+        let (tmp, script, _) = project_with_tools();
+        let root = tmp.path();
+        let before = identity("scripts/check.py", &script, root);
+        assert!(
+            before.starts_with("scripts/check.py@scripts/check.py:content:"),
+            "{before}"
+        );
+        age(&script);
+        assert_eq!(identity("scripts/check.py", &script, root), before);
+        fs::write(&script, "#!/usr/bin/env python\nprint(2)\n").unwrap();
+        assert_ne!(identity("scripts/check.py", &script, root), before);
+    }
+
+    /// `uv sync` into a new venv writes the same binary with a new mtime;
+    /// another release of the tool is other bytes.
+    #[test]
+    fn venv_tool_is_identified_by_content_not_mtime() {
+        let (tmp, _, ruff) = project_with_tools();
+        let root = tmp.path();
+        let before = identity("ruff", &ruff, root);
+        assert!(
+            before.starts_with("ruff@.venv/bin/ruff:content:"),
+            "{before}"
+        );
+        age(&ruff);
+        assert_eq!(identity("ruff", &ruff, root), before);
+        fs::write(&ruff, "ruff 0.2.0").unwrap();
+        assert_ne!(identity("ruff", &ruff, root), before);
+    }
+
+    /// The venv's `python` is a symlink to the system interpreter, which no
+    /// sync rewrites: it keeps the `(path, size, mtime)` identity, and so
+    /// does a tool installed under `.rsconstruct`. Neither is read.
+    #[test]
+    fn tools_outside_the_project_keep_the_mtime_identity() {
+        let (tmp, _, _) = project_with_tools();
+        let root = tmp.path();
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let system = elsewhere.path().join("python3.14");
+        fs::write(&system, "interpreter").unwrap();
+        let link = root.join(".venv/bin/python");
+        std::os::unix::fs::symlink(&system, &link).unwrap();
+        let stored = root.join(".rsconstruct/tools/pkgs/binary/rumdl");
+        fs::create_dir_all(stored.parent().unwrap()).unwrap();
+        fs::write(&stored, "binary").unwrap();
+        let unread = |tool: &str, path: &Path| {
+            identity_at(tool, path, root, &|in_project| {
+                panic!("{} must not be read", in_project.display())
+            })
+            .unwrap()
+        };
+        for (tool, path, target) in [("python", &link, &system), ("rumdl", &stored, &stored)] {
+            let before = unread(tool, path);
+            age(target);
+            assert_ne!(unread(tool, path), before);
+        }
+    }
 
     fn sample_lock() -> ToolLock {
         let mut lock = ToolLock::empty();

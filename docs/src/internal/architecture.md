@@ -199,6 +199,21 @@ This ensures that upgrading a tool (e.g., `ruff` 0.4 → 0.5) triggers
 rebuilds even if source files haven't changed. Which release gets installed
 is decided separately, by `rsconstruct.lock` (see `docs/src/tool-lock.md`).
 
+A tool whose file is inside the project is not identified by mtime, because
+that file is written anew wherever the project is set up: a checkout stamps a
+script of the project (`command = "scripts/check.py"`) with the time of the
+checkout, and `uv sync` writes `.venv/bin/ruff` when it creates the venv. A CI
+run does both on every push, so by mtime it would see a new tool each time and
+rebuild all of its products. Such a tool is identified by its path in the
+project and its content, taken through the mtime cache like an input file's.
+
+`.venv/bin/python` is a symlink to the system interpreter and the links in
+`.rsconstruct/tools` lead to installed packages whose files keep their
+mtime, so both stay on the mtime identity and are never read. A Python
+console script (`.venv/bin/pytest`) has the same few lines in every release
+of its package; what it runs is covered by the
+[Python environment fingerprint](python-env-fingerprint.md).
+
 ## Tool detection
 
 The tool registry lists every external tool rsconstruct knows about:

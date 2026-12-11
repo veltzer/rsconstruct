@@ -363,8 +363,11 @@ Detail: `docs/src/internal/sandbox.md`, `sandbox-chromium.md`,
   (system packages).
 - Python tools are not installed by rsconstruct: they belong to the repo's
   `.venv`, owned by uv.
-- Tool identity (path, size, mtime of the resolved binary) is hashed into
-  the cache key when `[build] hash_tool_versions` is on.
+- Tool identity is hashed into the cache key when `[build]
+  hash_tool_versions` is on: path, size and mtime of the resolved binary,
+  except for a tool inside the project (a script of the project, a tool
+  in `./.venv`), whose mtime is new on every checkout or `uv sync` and
+  which is identified by its content (`tool_lock::tool_identity`).
 
 Detail: `docs/src/tool-lock.md`, `docs/src/internal/download-policy.md`.
 

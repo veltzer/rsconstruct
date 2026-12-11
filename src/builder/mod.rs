@@ -1115,7 +1115,7 @@ impl Builder {
         }
         let t = Instant::now();
         if self.config.build.hash_tool_versions {
-            let tool_hashes = tool_lock::processor_tool_hashes(processors, &|name| {
+            let tool_hashes = tool_lock::processor_tool_hashes(ctx, processors, &|name| {
                 tools::instance_enabled(processors, name)
             });
             if !tool_hashes.is_empty() {
