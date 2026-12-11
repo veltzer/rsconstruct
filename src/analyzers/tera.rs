@@ -26,7 +26,7 @@ use crate::errors;
 use crate::file_index::FileIndex;
 use crate::graph::Product;
 
-use super::{DepAnalyzer, ScanResult};
+use super::{DepAnalyzer, Probe, ScanResult};
 
 /// Tera template dependency analyzer that scans for include/import/extends directives.
 pub struct TeraDepAnalyzer {
@@ -50,30 +50,22 @@ impl TeraDepAnalyzer {
         source: &Path,
         file_index: &FileIndex,
     ) -> Result<ScanResult> {
-        let mut paths: Vec<PathBuf> = Vec::new();
-        let mut seen: HashSet<PathBuf> = HashSet::new();
-        // Pieces accumulated into the config_hash: sorted paths from each glob,
-        // plus literal command strings. Order matters and is determined by the
-        // order in which they appear in the template, which is stable.
-        let mut hash_pieces: Vec<String> = Vec::new();
-        // Templates whose contents we've already scanned, to avoid infinite
-        // recursion on cyclic includes.
-        let mut scanned: HashSet<PathBuf> = HashSet::new();
-
-        scan_template_recursive(
+        let mut scan = Scan {
             ctx,
-            source,
             file_index,
-            &mut paths,
-            &mut seen,
-            &mut hash_pieces,
-            &mut scanned,
-        )?;
-
-        Ok(ScanResult {
-            deps: paths,
-            hash_pieces,
+            paths: Vec::new(),
+            seen: HashSet::new(),
+            hash_pieces: Vec::new(),
             absent: Vec::new(),
+            probes: Vec::new(),
+            scanned: HashSet::new(),
+        };
+        scan.template(source)?;
+        Ok(ScanResult {
+            deps: scan.paths,
+            hash_pieces: scan.hash_pieces,
+            absent: scan.absent,
+            probes: scan.probes,
         })
     }
 }
@@ -176,6 +168,12 @@ fn top_level_split(s: &str, sep: char) -> Vec<&str> {
 /// skipped: Tera rejects the template when it renders.
 fn calls<'a>(content: &'a str, names: &[&str]) -> Vec<&'a str> {
     let mut found = Vec::new();
+    // Most templates call none of `names`; a substring search settles that
+    // far faster than the walk below, which every scan repeats per group
+    // of functions.
+    if !names.iter().any(|name| content.contains(name)) {
+        return found;
+    }
     let mut i = 0;
     let mut prev_ident = false;
     while i < content.len() {
@@ -243,267 +241,336 @@ fn string_list(raw: &str) -> Option<Vec<String>> {
     )
 }
 
-/// Resolve a path a template names, as the tera processor does: against
-/// the project root only. A file that another product generates is in
-/// `file_index` before it exists.
-fn resolve_project_path(path_str: &str, file_index: &FileIndex) -> Option<PathBuf> {
-    if path_str.is_empty() {
-        return None;
-    }
-    let candidate = PathBuf::from(path_str);
-    (candidate.is_file() || file_index.contains(&candidate)).then_some(candidate)
+/// Probe queries (see `Probe`): what a scan reads besides file contents.
+/// `answer_probe` answers each from the current state; `Scan::glob`,
+/// `Scan::git_files` and `Scan::year` are the only places a scan reads that
+/// state, and they record the query alongside.
+const GLOB_PROBE: &str = "glob:";
+const GIT_FILES_PROBE: &str = "git_ls_files:";
+const YEAR_PROBE: &str = "year";
+
+/// The year `copyright_years()` renders up to.
+fn current_year() -> String {
+    use chrono::Datelike;
+    chrono::Local::now().year().to_string()
 }
 
-/// Add `path` to the dependency list once.
-fn add_dep(paths: &mut Vec<PathBuf>, seen: &mut HashSet<PathBuf>, path: PathBuf) {
-    if seen.insert(path.clone()) {
-        paths.push(path);
+/// The current answer to a probe query a scan recorded.
+fn answer_probe(ctx: &crate::build_context::BuildContext, query: &str) -> Result<String> {
+    if let Some(pattern) = query.strip_prefix(GLOB_PROBE) {
+        Ok(expand_glob(pattern)?.join("\n"))
+    } else if let Some(pattern) = query.strip_prefix(GIT_FILES_PROBE) {
+        Ok(git_ls_files(ctx, pattern).join("\n"))
+    } else if query == YEAR_PROBE {
+        Ok(current_year())
+    } else {
+        bail!("[tera] unknown probe query {query:?}")
     }
 }
 
-/// The files a template reads through the loader functions and `version_str`.
-fn add_loader_deps(
-    content: &str,
-    file_index: &FileIndex,
-    paths: &mut Vec<PathBuf>,
-    seen: &mut HashSet<PathBuf>,
-) {
-    for body in calls(content, LOADER_FUNCTIONS) {
-        if let Some(path_str) = string_arg(body, "path")
-            && let Some(candidate) = resolve_project_path(path_str, file_index)
-        {
-            add_dep(paths, seen, candidate);
+/// The state of one template scan: what it resolves against, and what it
+/// has found so far in the template and everything it includes.
+struct Scan<'a> {
+    ctx: &'a crate::build_context::BuildContext,
+    file_index: &'a FileIndex,
+    /// The dependencies, in order of discovery, and the set of them.
+    paths: Vec<PathBuf>,
+    seen: HashSet<PathBuf>,
+    /// Pieces accumulated into the `config_hash`: sorted paths from each glob,
+    /// plus literal command strings. Order matters and is determined by the
+    /// order in which they appear in the template, which is stable.
+    hash_pieces: Vec<String>,
+    /// Paths a template names that resolved to nothing. One appearing
+    /// later is a new dependency, so the deps cache watches them.
+    absent: Vec<PathBuf>,
+    /// The state read besides file contents (see `answer_probe`).
+    probes: Vec<Probe>,
+    /// Templates whose contents were already scanned, to avoid infinite
+    /// recursion on cyclic includes.
+    scanned: HashSet<PathBuf>,
+}
+
+impl Scan<'_> {
+    /// Resolve a path a template names, as the tera processor does: against
+    /// the project root only. A file that another product generates is in
+    /// `file_index` before it exists.
+    fn resolve(&mut self, path_str: &str) -> Option<PathBuf> {
+        if path_str.is_empty() {
+            return None;
+        }
+        let candidate = PathBuf::from(path_str);
+        if candidate.is_file() || self.file_index.contains(&candidate) {
+            Some(candidate)
+        } else {
+            self.absent.push(candidate);
+            None
         }
     }
-    // version_str() / version_str(path="...") — reads a `tup` from the file
-    // at `path`, defaulting to config/version.py when called without one. A
-    // `path` that is not a literal cannot be tracked.
-    for body in calls(content, &["version_str"]) {
-        let path_str = match arg(body, "path") {
-            None => VERSION_STR_DEFAULT_PATH,
-            Some(raw) => match string_literal(raw) {
-                Some(literal) => literal,
-                None => continue,
-            },
-        };
-        if let Some(candidate) = resolve_project_path(path_str, file_index) {
-            add_dep(paths, seen, candidate);
+
+    /// Add `path` to the dependency list once.
+    fn add_dep(&mut self, path: PathBuf) {
+        if self.seen.insert(path.clone()) {
+            self.paths.push(path);
         }
     }
-}
 
-/// The `glob` and `git_count_files` calls of a template: the set of paths
-/// each one resolves to goes into the cache hash.
-fn hash_path_sets(
-    ctx: &crate::build_context::BuildContext,
-    content: &str,
-    hash_pieces: &mut Vec<String>,
-) -> Result<()> {
-    // 2) glob(pattern="...") — contribute only the resolved path set to the
-    // cache hash. The matched files are NOT added as inputs: the template
-    // consumes the list of *names*, not their content, so editing one of
-    // those files must not invalidate this product. Adding/removing/renaming
-    // a matching file changes the path-set fingerprint and rebuilds.
-    for body in calls(content, &["glob"]) {
-        let Some(pattern) = string_arg(body, "pattern") else {
-            continue;
-        };
+    /// Record that the scan read `query` and got `answer`.
+    fn record_probe(&mut self, query: String, answer: String) {
+        if !self.probes.iter().any(|probe| probe.query == query) {
+            self.probes.push(Probe { query, answer });
+        }
+    }
+
+    /// The files matching `pattern`, recorded as a probe.
+    fn glob(&mut self, pattern: &str) -> Result<Vec<String>> {
         let matched = expand_glob(pattern)?;
-        hash_pieces.push(format!("glob:{pattern}"));
-        hash_pieces.push(format!("glob_resolved:{}", matched.join("\n")));
+        self.record_probe(format!("{GLOB_PROBE}{pattern}"), matched.join("\n"));
+        Ok(matched)
     }
 
-    // 3) git_count_files(pattern="...") — same path-set-only semantics as
-    // glob. Only the count/identity of tracked files matters, not content.
-    for body in calls(content, &["git_count_files"]) {
-        let Some(pattern) = string_arg(body, "pattern") else {
-            continue;
-        };
-        let matched = git_ls_files(ctx, pattern);
-        hash_pieces.push(format!("git_count:{pattern}"));
-        hash_pieces.push(format!("git_count_resolved:{}", matched.join("\n")));
-    }
-    Ok(())
-}
-
-/// Scan `source` for dependencies and recurse into any `{% include %}`,
-/// `{% import %}`, or `{% extends %}` referenced templates so that
-/// `glob/git_count_files/shell_output` calls in *any* transitively-included
-/// template participate in the parent product's dependency set and cache key.
-///
-/// `paths` and `seen` accumulate the input file set; `hash_pieces` accumulates
-/// the config-hash contribution; `scanned` prevents revisiting the same
-/// template (cycle guard).
-fn scan_template_recursive(
-    ctx: &crate::build_context::BuildContext,
-    source: &Path,
-    file_index: &FileIndex,
-    paths: &mut Vec<PathBuf>,
-    seen: &mut HashSet<PathBuf>,
-    hash_pieces: &mut Vec<String>,
-    scanned: &mut HashSet<PathBuf>,
-) -> Result<()> {
-    static INCLUDE_RE: OnceLock<Regex> = OnceLock::new();
-
-    let canonical = source
-        .canonicalize()
-        .unwrap_or_else(|_| source.to_path_buf());
-    if !scanned.insert(canonical) {
-        return Ok(());
+    /// The files git tracks under `pattern`, recorded as a probe.
+    fn git_files(&mut self, pattern: &str) -> Vec<String> {
+        let matched = git_ls_files(self.ctx, pattern);
+        self.record_probe(format!("{GIT_FILES_PROBE}{pattern}"), matched.join("\n"));
+        matched
     }
 
-    // A template that is itself a build output (e.g. a generated driver
-    // template, or an included one that resolved through `file_index`)
-    // does not exist before its producer runs, which is exactly the
-    // situation on a cold build. Skip reading it: it is already a
-    // dependency, which orders the consuming product behind the producer,
-    // and once it is written the mid-build re-analysis reads it and picks
-    // up its transitive dependencies. A genuinely missing hand-written
-    // template still fails loudly when the tera processor tries to render
-    // it.
-    if !source.exists() {
-        return Ok(());
+    /// The current year, recorded as a probe.
+    fn year(&mut self) -> String {
+        let year = current_year();
+        self.record_probe(YEAR_PROBE.to_string(), year.clone());
+        year
     }
 
-    let content = crate::errors::ctx(
-        fs::read_to_string(source),
-        &format!("Failed to read template: {}", source.display()),
-    )?;
-
-    // {% include "path" %}, {% import "path" %}, {% extends "path" %}
-    let include_re = INCLUDE_RE.get_or_init(|| {
-        Regex::new(r#"\{%[-~]?\s*(?:include|import|extends)\s+["']([^"']+)["']"#)
-            .expect(errors::INVALID_REGEX)
-    });
-
-    // 1) include/import/extends and the loader functions. For
-    // include/import/extends, also recurse into the included template so
-    // its glob/shell_output/git_count calls participate in this product's
-    // dependency set. The tera processor registers a template under its
-    // project-relative path, so that is the only name an include resolves.
-    for caps in include_re.captures_iter(&content) {
-        let Some(candidate) = resolve_project_path(&caps[1], file_index) else {
-            continue;
-        };
-        add_dep(paths, seen, candidate.clone());
-        scan_template_recursive(
-            ctx,
-            &candidate,
-            file_index,
-            paths,
-            seen,
-            hash_pieces,
-            scanned,
-        )?;
-    }
-    add_loader_deps(&content, file_index, paths, seen);
-
-    hash_path_sets(ctx, &content, hash_pieces)?;
-
-    // 3b) grep_count(pattern="<regex>", glob="<file_glob>") — content-tracked.
-    // Both the regex and the resolved file set go into the hash, AND the
-    // matched files are added as inputs so mtime/checksum-tracked content
-    // changes invalidate the product.
-    for body in calls(&content, &["grep_count"]) {
-        let Some(regex_pat) = string_arg(body, "pattern") else {
-            bail!(
-                "[tera] {}: grep_count(...) is missing pattern=\"<regex>\". Found: grep_count({})",
-                source.display(),
-                body.trim(),
-            );
-        };
-        let Some(file_glob) = string_arg(body, "glob") else {
-            bail!(
-                "[tera] {}: grep_count(pattern=\"{}\") is missing glob=\"<file_glob>\".",
-                source.display(),
-                regex_pat,
-            );
-        };
-        let matched = expand_glob(file_glob)?;
-        hash_pieces.push(format!("grep_count_re:{regex_pat}"));
-        hash_pieces.push(format!("grep_count_glob:{file_glob}"));
-        hash_pieces.push(format!("grep_count_resolved:{}", matched.join("\n")));
-        for p in matched {
-            add_dep(paths, seen, PathBuf::from(p));
+    /// The files a template reads through the loader functions and
+    /// `version_str`.
+    fn add_loader_deps(&mut self, content: &str) {
+        for body in calls(content, LOADER_FUNCTIONS) {
+            if let Some(path_str) = string_arg(body, "path")
+                && let Some(candidate) = self.resolve(path_str)
+            {
+                self.add_dep(candidate);
+            }
         }
-    }
-
-    // 3c) workflow_names() — content-tracked like grep_count: the renderer
-    // reads each workflow file's `name:` field, so the matched files are
-    // inputs (renaming a workflow's name must invalidate the product) and
-    // the resolved path set is a hash piece (adding/removing a workflow file
-    // must too). The pattern mirrors WorkflowNamesFunction in
-    // processor/generator/tera.rs; this used to be untracked — a renamed
-    // workflow left stale rendered output cached indefinitely.
-    // 3d) copyright_years() — renders the years up to the current one, so
-    // the year is part of what the product is made from. Untracked, a file
-    // rendered in one year stayed cached with that year as its last until
-    // the template was next edited.
-    if !calls(&content, &["copyright_years"]).is_empty() {
-        use chrono::Datelike;
-        hash_pieces.push(format!(
-            "copyright_years_until:{}",
-            chrono::Local::now().year()
-        ));
-    }
-
-    if !calls(&content, &["workflow_names"]).is_empty() {
-        let matched = expand_glob(".github/workflows/*.yml")?;
-        hash_pieces.push(format!("workflow_names_resolved:{}", matched.join("\n")));
-        for p in matched {
-            add_dep(paths, seen, PathBuf::from(p));
-        }
-    }
-
-    // 4) shell_output(...): require depends_on, harvest patterns and command
-    for body in calls(&content, &["shell_output"]) {
-        let Some(command) = string_arg(body, "command") else {
-            bail!(
-                "[tera] {}: shell_output(...) call has no command= argument. \
-                 Found: shell_output({})",
-                source.display(),
-                body.trim(),
-            );
-        };
-        let Some(deps_raw) = arg(body, "depends_on") else {
-            bail!(
-                "[tera] {}: shell_output(command=\"{}\") is missing depends_on=[...].\n\
-                 rsconstruct cannot otherwise tell when its output should be invalidated.\n\
-                 Migrate to glob(pattern=\"...\") for directory queries, or pass an explicit \
-                 list (e.g. depends_on=[\"marp/**/*.md\"]).\n\
-                 If your command genuinely has no file dependencies, pass depends_on=[] \
-                 to acknowledge that.",
-                source.display(),
-                command,
-            );
-        };
-        let Some(patterns) = string_list(deps_raw) else {
-            bail!(
-                "[tera] {}: shell_output(command=\"{}\"): depends_on must be a literal list \
-                 of glob patterns, found depends_on={}",
-                source.display(),
-                command,
-                deps_raw,
-            );
-        };
-
-        hash_pieces.push(format!("shell_cmd:{command}"));
-
-        if patterns.is_empty() {
-            hash_pieces.push("shell_deps:[]".to_string());
-            continue;
-        }
-        for pattern in &patterns {
-            let matched = expand_glob(pattern)?;
-            hash_pieces.push(format!("shell_dep:{pattern}"));
-            hash_pieces.push(format!("shell_dep_resolved:{}", matched.join("\n")));
-            for p in matched {
-                add_dep(paths, seen, PathBuf::from(p));
+        // version_str() / version_str(path="...") — reads a `tup` from the file
+        // at `path`, defaulting to config/version.py when called without one. A
+        // `path` that is not a literal cannot be tracked.
+        for body in calls(content, &["version_str"]) {
+            let path_str = match arg(body, "path") {
+                None => VERSION_STR_DEFAULT_PATH,
+                Some(raw) => match string_literal(raw) {
+                    Some(literal) => literal,
+                    None => continue,
+                },
+            };
+            if let Some(candidate) = self.resolve(path_str) {
+                self.add_dep(candidate);
             }
         }
     }
 
-    Ok(())
+    /// The `glob` and `git_count_files` calls of a template: the set of
+    /// paths each one resolves to goes into the cache hash.
+    fn hash_path_sets(&mut self, content: &str) -> Result<()> {
+        // 2) glob(pattern="...") — contribute only the resolved path set to the
+        // cache hash. The matched files are NOT added as inputs: the template
+        // consumes the list of *names*, not their content, so editing one of
+        // those files must not invalidate this product. Adding/removing/renaming
+        // a matching file changes the path-set fingerprint and rebuilds.
+        for body in calls(content, &["glob"]) {
+            let Some(pattern) = string_arg(body, "pattern") else {
+                continue;
+            };
+            let matched = self.glob(pattern)?;
+            self.hash_pieces.push(format!("glob:{pattern}"));
+            self.hash_pieces
+                .push(format!("glob_resolved:{}", matched.join("\n")));
+        }
+
+        // 3) git_count_files(pattern="...") — same path-set-only semantics as
+        // glob. Only the count/identity of tracked files matters, not content.
+        for body in calls(content, &["git_count_files"]) {
+            let Some(pattern) = string_arg(body, "pattern") else {
+                continue;
+            };
+            let matched = self.git_files(pattern);
+            self.hash_pieces.push(format!("git_count:{pattern}"));
+            self.hash_pieces
+                .push(format!("git_count_resolved:{}", matched.join("\n")));
+        }
+        Ok(())
+    }
+
+    /// The `grep_count`, `copyright_years` and `workflow_names` calls of a
+    /// template.
+    fn content_tracked_calls(&mut self, source: &Path, content: &str) -> Result<()> {
+        // 3b) grep_count(pattern="<regex>", glob="<file_glob>") — content-tracked.
+        // Both the regex and the resolved file set go into the hash, AND the
+        // matched files are added as inputs so mtime/checksum-tracked content
+        // changes invalidate the product.
+        for body in calls(content, &["grep_count"]) {
+            let Some(regex_pat) = string_arg(body, "pattern") else {
+                bail!(
+                    "[tera] {}: grep_count(...) is missing pattern=\"<regex>\". Found: grep_count({})",
+                    source.display(),
+                    body.trim(),
+                );
+            };
+            let Some(file_glob) = string_arg(body, "glob") else {
+                bail!(
+                    "[tera] {}: grep_count(pattern=\"{}\") is missing glob=\"<file_glob>\".",
+                    source.display(),
+                    regex_pat,
+                );
+            };
+            let matched = self.glob(file_glob)?;
+            self.hash_pieces.push(format!("grep_count_re:{regex_pat}"));
+            self.hash_pieces
+                .push(format!("grep_count_glob:{file_glob}"));
+            self.hash_pieces
+                .push(format!("grep_count_resolved:{}", matched.join("\n")));
+            for p in matched {
+                self.add_dep(PathBuf::from(p));
+            }
+        }
+
+        // 3c) copyright_years() — renders the years up to the current one, so
+        // the year is part of what the product is made from. Untracked, a file
+        // rendered in one year stayed cached with that year as its last until
+        // the template was next edited.
+        if !calls(content, &["copyright_years"]).is_empty() {
+            let year = self.year();
+            self.hash_pieces
+                .push(format!("copyright_years_until:{year}"));
+        }
+
+        // 3d) workflow_names() — content-tracked like grep_count: the renderer
+        // reads each workflow file's `name:` field, so the matched files are
+        // inputs (renaming a workflow's name must invalidate the product) and
+        // the resolved path set is a hash piece (adding/removing a workflow file
+        // must too). The pattern mirrors WorkflowNamesFunction in
+        // processor/generator/tera.rs; this used to be untracked — a renamed
+        // workflow left stale rendered output cached indefinitely.
+        if !calls(content, &["workflow_names"]).is_empty() {
+            let matched = self.glob(".github/workflows/*.yml")?;
+            self.hash_pieces
+                .push(format!("workflow_names_resolved:{}", matched.join("\n")));
+            for p in matched {
+                self.add_dep(PathBuf::from(p));
+            }
+        }
+        Ok(())
+    }
+
+    /// The `shell_output` calls of a template: require `depends_on`,
+    /// harvest its patterns and the command.
+    fn shell_output_calls(&mut self, source: &Path, content: &str) -> Result<()> {
+        for body in calls(content, &["shell_output"]) {
+            let Some(command) = string_arg(body, "command") else {
+                bail!(
+                    "[tera] {}: shell_output(...) call has no command= argument. \
+                     Found: shell_output({})",
+                    source.display(),
+                    body.trim(),
+                );
+            };
+            let Some(deps_raw) = arg(body, "depends_on") else {
+                bail!(
+                    "[tera] {}: shell_output(command=\"{}\") is missing depends_on=[...].\n\
+                     rsconstruct cannot otherwise tell when its output should be invalidated.\n\
+                     Migrate to glob(pattern=\"...\") for directory queries, or pass an explicit \
+                     list (e.g. depends_on=[\"marp/**/*.md\"]).\n\
+                     If your command genuinely has no file dependencies, pass depends_on=[] \
+                     to acknowledge that.",
+                    source.display(),
+                    command,
+                );
+            };
+            let Some(patterns) = string_list(deps_raw) else {
+                bail!(
+                    "[tera] {}: shell_output(command=\"{}\"): depends_on must be a literal list \
+                     of glob patterns, found depends_on={}",
+                    source.display(),
+                    command,
+                    deps_raw,
+                );
+            };
+
+            self.hash_pieces.push(format!("shell_cmd:{command}"));
+
+            if patterns.is_empty() {
+                self.hash_pieces.push("shell_deps:[]".to_string());
+                continue;
+            }
+            for pattern in &patterns {
+                let matched = self.glob(pattern)?;
+                self.hash_pieces.push(format!("shell_dep:{pattern}"));
+                self.hash_pieces
+                    .push(format!("shell_dep_resolved:{}", matched.join("\n")));
+                for p in matched {
+                    self.add_dep(PathBuf::from(p));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Scan `source` for dependencies and recurse into any `{% include %}`,
+    /// `{% import %}`, or `{% extends %}` referenced templates so that
+    /// `glob/git_count_files/shell_output` calls in *any* transitively-included
+    /// template participate in the parent product's dependency set and cache
+    /// key.
+    fn template(&mut self, source: &Path) -> Result<()> {
+        static INCLUDE_RE: OnceLock<Regex> = OnceLock::new();
+
+        let canonical = source
+            .canonicalize()
+            .unwrap_or_else(|_| source.to_path_buf());
+        if !self.scanned.insert(canonical) {
+            return Ok(());
+        }
+
+        // A template that is itself a build output (e.g. a generated driver
+        // template, or an included one that resolved through `file_index`)
+        // does not exist before its producer runs, which is exactly the
+        // situation on a cold build. Skip reading it: it is already a
+        // dependency, which orders the consuming product behind the producer,
+        // and once it is written the mid-build re-analysis reads it and picks
+        // up its transitive dependencies. A genuinely missing hand-written
+        // template still fails loudly when the tera processor tries to render
+        // it.
+        if !source.exists() {
+            return Ok(());
+        }
+
+        let content = crate::errors::ctx(
+            fs::read_to_string(source),
+            &format!("Failed to read template: {}", source.display()),
+        )?;
+
+        // {% include "path" %}, {% import "path" %}, {% extends "path" %}
+        let include_re = INCLUDE_RE.get_or_init(|| {
+            Regex::new(r#"\{%[-~]?\s*(?:include|import|extends)\s+["']([^"']+)["']"#)
+                .expect(errors::INVALID_REGEX)
+        });
+
+        // 1) include/import/extends and the loader functions. For
+        // include/import/extends, also recurse into the included template so
+        // its glob/shell_output/git_count calls participate in this product's
+        // dependency set. The tera processor registers a template under its
+        // project-relative path, so that is the only name an include resolves.
+        for caps in include_re.captures_iter(&content) {
+            let Some(candidate) = self.resolve(&caps[1]) else {
+                continue;
+            };
+            self.add_dep(candidate.clone());
+            self.template(&candidate)?;
+        }
+        self.add_loader_deps(&content);
+        self.hash_path_sets(&content)?;
+        self.content_tracked_calls(source, &content)?;
+        self.shell_output_calls(source, &content)
+    }
 }
 
 /// Run `git ls-files -- <pattern>` and return the sorted list of tracked
@@ -584,10 +651,8 @@ impl DepAnalyzer for TeraDepAnalyzer {
         Self::scan_template(ctx, source, file_index)
     }
 
-    /// The hash pieces (glob results, command text) depend on filesystem
-    /// state the deps cache cannot represent.
-    fn always_rescan(&self) -> bool {
-        true
+    fn probe(&self, ctx: &crate::build_context::BuildContext, query: &str) -> Result<String> {
+        answer_probe(ctx, query)
     }
 
     fn fingerprint_parts(&self, _ctx: &crate::build_context::BuildContext) -> Result<Vec<String>> {
@@ -614,7 +679,9 @@ inventory::submit! {
         name: "tera",
         description: "Scan Tera templates for include/import/extends dependencies",
         is_builtin: true,
-        version: 1,
+        // 2: entries carry hash pieces and probes. A version 1 entry has
+        // neither, and read as a hit would drop the pieces from the key.
+        version: 2,
         create: |toml_value, _| {
             let cfg: TeraAnalyzerConfig = crate::registries::deserialize_config(toml_value)?;
             Ok(Box::new(TeraDepAnalyzer::new(cfg)))
@@ -786,6 +853,39 @@ mod tests {
                 "cfg/version.lua",
             ]
         );
+    }
+
+    /// Whatever a scan reads besides file contents is reported as a probe
+    /// that `answer_probe` answers the same way, and a path that resolves
+    /// to nothing is reported absent.
+    #[test]
+    fn scan_reports_probes_and_absent_paths() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let dir = temp.path();
+        fs::write(dir.join("a.md"), "").unwrap();
+        let pattern = format!("{}/*.md", dir.display());
+        let result = scan(
+            dir,
+            &format!(
+                "{{{{ glob(pattern=\"{pattern}\") }}}}\n\
+                 {{{{ glob(pattern=\"{pattern}\") }}}}\n\
+                 {{{{ copyright_years() }}}}\n\
+                 {{% include \"no/such/part.tera\" %}}\n"
+            ),
+            &[],
+        );
+        let ctx = crate::build_context::BuildContext::new();
+        let queries: Vec<&str> = result.probes.iter().map(|p| p.query.as_str()).collect();
+        assert_eq!(queries, vec![format!("glob:{pattern}").as_str(), "year"]);
+        for probe in &result.probes {
+            assert_eq!(answer_probe(&ctx, &probe.query).unwrap(), probe.answer);
+        }
+        assert_eq!(
+            result.probes[0].answer,
+            dir.join("a.md").display().to_string()
+        );
+        assert_eq!(result.absent, vec![PathBuf::from("no/such/part.tera")]);
+        assert!(answer_probe(&ctx, "nonsense").is_err());
     }
 
     /// A `shell_output` whose command contains `)` is complete: its

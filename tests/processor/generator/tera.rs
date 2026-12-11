@@ -1529,3 +1529,141 @@ fn tera_dep_auto_file_edit_rebuilds() {
         "editing a dep_auto file must rebuild the template: {stdout}"
     );
 }
+
+// ----- deps cache -------------------------------------------------------------------------
+//
+// The tera analyzer's results are cached like any analyzer's. What a scan
+// read besides file contents (glob results, the year) is stored in the entry
+// as probes and asked again on every lookup.
+
+/// stdout and stderr of a successful `rsconstruct <args>`.
+fn run_ok(project: &std::path::Path, args: &[&str]) -> String {
+    let output = run_rsconstruct_with_env(project, args, &[("NO_COLOR", "1")]);
+    let combined = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{args:?} failed: {combined}");
+    combined
+}
+
+/// A template with hash pieces — a glob, a shell command, the year — is
+/// read from the deps cache on the next build, and that build has nothing
+/// to do: the cached pieces are the ones the product was built under.
+#[test]
+fn tera_scan_is_cached_when_nothing_changed() {
+    let project = setup_glob_project(
+        "Total: {{ glob(pattern=\"data/**/*.md\") | length }}\n\
+         {{ shell_output(command=\"echo hi\", depends_on=[]) }}\n\
+         {{ copyright_years() }}\n",
+    );
+    let p = project.path();
+    fs::create_dir_all(p.join("data")).unwrap();
+    fs::write(p.join("data/a.md"), "a").unwrap();
+
+    run_ok(p, &["build"]);
+    let second = run_ok(p, &["build"]);
+    assert!(
+        second.contains("[deps] summary: 0 rescanned (1 cache hits:"),
+        "an unchanged template should hit the deps cache: {second}"
+    );
+    assert!(
+        second.contains("0 to build, 0 to restore"),
+        "the cached scan must yield the same cache key: {second}"
+    );
+}
+
+/// A file joining a glob's result changes a probe answer: the cached scan
+/// is dropped, the template rescanned and its product rebuilt.
+#[test]
+fn tera_cached_scan_is_dropped_when_a_glob_set_changes() {
+    let project = setup_glob_project("Total: {{ glob(pattern=\"data/**/*.md\") | length }}\n");
+    let p = project.path();
+    fs::create_dir_all(p.join("data")).unwrap();
+    fs::write(p.join("data/a.md"), "a").unwrap();
+
+    run_ok(p, &["build"]);
+    fs::write(p.join("data/b.md"), "b").unwrap();
+    let second = run_ok(p, &["build"]);
+    assert!(
+        second.contains("[deps] summary: 1 rescanned (0 cache hits:"),
+        "a changed glob set should force a rescan: {second}"
+    );
+    assert_eq!(
+        fs::read_to_string(p.join("report.txt")).unwrap().trim(),
+        "Total: 2"
+    );
+}
+
+/// A path a template names that does not resolve is not a dependency, but
+/// the cached scan relies on its absence: once the file appears the
+/// template is rescanned and the file becomes an input.
+#[test]
+fn tera_cached_scan_is_dropped_when_a_missing_path_appears() {
+    let project = setup_glob_project(
+        "{% if false %}{% set d = load_toml(path=\"data/extra.toml\") %}{% endif %}ok\n",
+    );
+    let p = project.path();
+
+    run_ok(p, &["build"]);
+    let hit = run_ok(p, &["build"]);
+    assert!(
+        hit.contains("[deps] summary: 0 rescanned (1 cache hits:"),
+        "{hit}"
+    );
+
+    fs::create_dir_all(p.join("data")).unwrap();
+    fs::write(p.join("data/extra.toml"), "a = 1\n").unwrap();
+    let after = run_ok(p, &["build"]);
+    assert!(
+        after.contains("[deps] summary: 1 rescanned (0 cache hits:"),
+        "a path that was absent and now exists should force a rescan: {after}"
+    );
+    let shown = run_ok(
+        p,
+        &[
+            "analyzer",
+            "show",
+            "files",
+            "tera.templates/report.txt.tera",
+        ],
+    );
+    assert!(
+        shown.contains("data/extra.toml"),
+        "the new file should be a dependency: {shown}"
+    );
+}
+
+/// An included template is a dependency of the including one; editing it
+/// rescans the includer, so a glob added inside the include is picked up.
+#[test]
+fn tera_cached_scan_is_dropped_when_an_include_changes() {
+    let project = setup_glob_project("{% include \"parts/inc.tera\" %}\n");
+    let p = project.path();
+    fs::create_dir_all(p.join("parts")).unwrap();
+    fs::create_dir_all(p.join("data")).unwrap();
+    fs::write(p.join("data/a.md"), "a").unwrap();
+    fs::write(p.join("parts/inc.tera"), "plain").unwrap();
+
+    run_ok(p, &["build"]);
+    fs::write(
+        p.join("parts/inc.tera"),
+        "Total: {{ glob(pattern=\"data/**/*.md\") | length }}",
+    )
+    .unwrap();
+    run_ok(p, &["build"]);
+    assert_eq!(
+        fs::read_to_string(p.join("report.txt")).unwrap().trim(),
+        "Total: 1"
+    );
+
+    // The glob now lives in the cached entry of the includer: growing its
+    // result must still rebuild.
+    fs::write(p.join("data/b.md"), "b").unwrap();
+    run_ok(p, &["build"]);
+    assert_eq!(
+        fs::read_to_string(p.join("report.txt")).unwrap().trim(),
+        "Total: 2"
+    );
+}

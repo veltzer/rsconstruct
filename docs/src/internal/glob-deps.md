@@ -220,7 +220,10 @@ analyzers whose scanner returns a [`ScanResult`] (deps + config-hash piece)
 rather than just deps. The existing C/C++/Python/markdown analyzers
 continued to use the simpler `analyze_with_scanner`. (Both helpers have
 since been folded into `analyzers::Analysis`: every analyzer returns a
-`ScanResult`, and one that contributes hash pieces sets `always_rescan`.)
+`ScanResult`. An analyzer that contributed hash pieces had to set
+`always_rescan`, until the deps cache learned to store the pieces together
+with the probes they were computed from; see
+[dependency caching](dependency-caching.md).)
 
 **Runtime evaluation (the rendered-output path)** — `src/processor/generator/tera.rs`
 registers two functions on the Tera engine:

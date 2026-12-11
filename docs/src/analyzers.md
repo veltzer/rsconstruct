@@ -51,7 +51,8 @@ Analyzer results are cached in the dependency cache (`.rsconstruct/deps.redb`). 
 - If the source or any dependency has changed, or a dependency is gone, the source is re-scanned. Checking the dependencies is what catches a header that gains a new `#include`: the sources that include it are rescanned and pick up the new header.
 - If a file appears where resolution previously found nothing — a `src/x.h` that now shadows the `include/x.h` an `#include "x.h"` used to resolve to, or a local `foo.py` for an `import foo` that used to be external — the source is re-scanned. Analyzers record the paths they probed and found missing.
 - If the analyzer's configuration changes (`include_paths`, `load_paths`, pkg-config output, ...), every source it scanned is re-scanned: an entry is only trusted under the configuration it was scanned with. Only the fields that change what a scan finds count; `enabled` and `src_exclude_dirs` decide which sources are scanned, not what they depend on, so changing them keeps every entry.
-- The `sass` and `tera` analyzers do not use the cached list at all: they rescan every source on every build.
+- If state the scan read besides file contents has changed, the source is re-scanned. The `tera` analyzer reads three such things: the set of files a glob matches (`glob`, `grep_count`, `workflow_names`, the `depends_on` patterns of `shell_output`), the files git tracks (`git_count_files`) and the current year (`copyright_years`). Each is stored in the entry as a *probe*, a query with the answer it got, and asked again on every build; a different answer drops the entry. A template that calls none of these functions costs a few `stat` calls.
+- The `sass` analyzer does not use the cached list at all: it rescans every source on every build.
 - The cache is shared across all analyzers.
 
 ## Generated files
@@ -129,6 +130,7 @@ pub trait DepAnalyzer: Sync + Send {
         -> Result<ScanResult>;
     fn fingerprint_parts(&self, ctx: &BuildContext) -> Result<Vec<String>>;
     fn always_rescan(&self) -> bool { false }
+    fn probe(&self, ctx: &BuildContext, query: &str) -> Result<String>;
 }
 ```
 
@@ -155,7 +157,19 @@ source rebuilds the library or program.
 - `absent` — every path resolution probed and found missing before its
   answer. If one of them appears later, the cached result is dropped.
 - `hash_pieces` — non-file state to mix into the cache key (glob results,
-  command text). Only allowed with `always_rescan`, since it is never cached.
+  command text). Cached with the dependency list and returned as they are
+  on a hit.
+- `probes` — every read of state that is no file's content (a glob's
+  matches, `git ls-files`, the year), as a query and the answer it got.
+  Whatever `deps` or `hash_pieces` owe to such state must be covered by a
+  probe. On every lookup the framework passes each stored query to the
+  analyzer's `probe`, which answers it from the current state exactly as
+  `scan` read it; a different answer drops the entry. An analyzer that
+  reports no probes need not implement `probe`.
+
+`always_rescan` opts an analyzer out of the cache altogether. It is the
+fallback for a result that depends on something none of the above records,
+and it costs a full scan of every source on every build.
 
 `fingerprint_parts` returns everything besides file contents that decides
 what `scan` resolves — normally the serialized config

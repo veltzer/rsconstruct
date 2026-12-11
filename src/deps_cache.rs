@@ -9,7 +9,7 @@
 //! separator is safe: neither analyzer inames nor paths can contain NUL.
 //!
 //! Cache value: (`source_checksum`, dependencies, `dependency_checksums`,
-//! `absent`, `config_fingerprint`)
+//! `absent`, `hash_pieces`, `probes`, `config_fingerprint`)
 //!
 //! The cache is invalidated when the source file or any listed dependency
 //! changes. Checking the dependencies matters for analyzers whose list is
@@ -25,6 +25,15 @@
 //! - the analyzer's configuration (include paths, load paths, pkg-config
 //!   output, ...). Every entry records the fingerprint it was scanned
 //!   under; an entry from another configuration is a miss.
+//!
+//! Some analyzers also read state that is no file's content: the set of
+//! paths a glob matches, the files git tracks, the current year. The scan
+//! reports each such read as a [`Probe`](crate::analyzers::Probe) — a query
+//! and the answer it got — and the entry stores them. A lookup asks the
+//! analyzer every stored query again; one different answer is a miss. That
+//! is what lets the tera analyzer's results be cached at all: its hash
+//! pieces (stored in the entry too) are a function of the template text and
+//! of exactly those answers.
 
 use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
@@ -33,8 +42,10 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::analyzers::ScanResult;
 use crate::build_context::BuildContext;
 use crate::checksum::{ChecksumPath, checksum_fast};
+use crate::file_index::FileIndex;
 
 const RSBUILD_DIR: &str = ".rsconstruct";
 const DEPS_DB_FILE: &str = "deps.redb";
@@ -57,12 +68,55 @@ struct DepsEntry {
     /// doc). The entry is invalid once any of them exists.
     #[serde(default)]
     absent: Vec<String>,
+    /// The scan's hash pieces (see `ScanResult::hash_pieces`), returned as
+    /// they are on a hit.
+    #[serde(default)]
+    hash_pieces: Vec<String>,
+    /// The state the scan read besides file contents: each query with the
+    /// hash of the answer it got. The entry holds only while the analyzer
+    /// still answers every query the same way.
+    #[serde(default)]
+    probes: Vec<StoredProbe>,
     /// `AnalyzerId::fingerprint` the entry was scanned under.
     #[serde(default)]
     config_fingerprint: String,
     /// Name of the analyzer that created this entry (e.g., "cpp", "python")
     #[serde(default)]
     analyzer: String,
+}
+
+/// One probe of an entry: the query, and the hash of its answer (an answer
+/// can be a list of thousands of paths; only equality matters).
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredProbe {
+    query: String,
+    answer_hash: String,
+}
+
+/// Hash of a probe answer, as stored in an entry.
+fn answer_hash(answer: &str) -> String {
+    crate::checksum::hash_parts(&[answer])
+}
+
+/// What a lookup checks an entry against besides file contents.
+#[derive(Clone, Copy)]
+pub struct Validation<'a> {
+    /// The project's files plus every declared output. A path the scan
+    /// found absent counts as present once a product declares it, even
+    /// before it is generated.
+    pub file_index: &'a FileIndex,
+    /// Ask the analyzer a stored probe query again (see
+    /// `DepAnalyzer::probe`). None — the analyzer cannot answer — is a miss.
+    pub probe: &'a dyn Fn(&str) -> Option<String>,
+}
+
+/// A valid cache entry: what the scan it stands for returned.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CachedScan {
+    /// The dependency list.
+    pub deps: Vec<PathBuf>,
+    /// The hash pieces.
+    pub hash_pieces: Vec<String>,
 }
 
 /// The analyzer instance a cache entry belongs to, and the configuration it
@@ -136,8 +190,9 @@ impl DepsCache {
         ctx: &BuildContext,
         analyzer: AnalyzerId<'_>,
         source: &Path,
-    ) -> Option<Vec<PathBuf>> {
-        let Some((deps, checksum_path)) = self.lookup(ctx, analyzer, source) else {
+        validation: Validation<'_>,
+    ) -> Option<CachedScan> {
+        let Some((deps, checksum_path)) = self.lookup(ctx, analyzer, source, validation) else {
             self.stats.misses += 1;
             return None;
         };
@@ -161,16 +216,17 @@ impl DepsCache {
         ctx: &BuildContext,
         analyzer: AnalyzerId<'_>,
         source: &Path,
-    ) -> Option<(Vec<PathBuf>, ChecksumPath)> {
+        validation: Validation<'_>,
+    ) -> Option<(CachedScan, ChecksumPath)> {
         let key = key_for(analyzer.iname, source);
         if let Some(entry) = self.pending.get(&key) {
-            return Self::validate(ctx, analyzer, source, entry);
+            return Self::validate(ctx, analyzer, source, entry, validation);
         }
         let read_txn = self.db.begin_read().ok()?;
         let table = read_txn.open_table(DEPS_TABLE).ok()?;
         let data = table.get(key.as_str()).ok()??;
         let entry = serde_json::from_slice::<DepsEntry>(data.value()).ok()?;
-        Self::validate(ctx, analyzer, source, &entry)
+        Self::validate(ctx, analyzer, source, &entry, validation)
     }
 
     /// The checks an entry — stored or pending — must pass to be trusted.
@@ -179,7 +235,8 @@ impl DepsCache {
         analyzer: AnalyzerId<'_>,
         source: &Path,
         entry: &DepsEntry,
-    ) -> Option<(Vec<PathBuf>, ChecksumPath)> {
+        validation: Validation<'_>,
+    ) -> Option<(CachedScan, ChecksumPath)> {
         // Scanned under another configuration: its resolution may differ.
         if entry.config_fingerprint != analyzer.fingerprint {
             return None;
@@ -193,11 +250,21 @@ impl DepsCache {
         // Verify every dependency still exists with the content it was
         // scanned with, and that nothing has appeared where resolution
         // relied on finding nothing (see the module doc for both).
-        if !dependencies_unchanged(ctx, entry) || !absent_still_absent(entry) {
+        if !dependencies_unchanged(ctx, entry) || !absent_still_absent(entry, validation.file_index)
+        {
             return None;
         }
-        let deps = entry.dependencies.iter().map(PathBuf::from).collect();
-        Some((deps, checksum_path))
+        // Verify the state the scan read besides file contents (see the
+        // module doc). Last: a probe can cost a directory walk or a git
+        // run, and the checks above are a stat each.
+        if !probes_unchanged(entry, validation.probe) {
+            return None;
+        }
+        let scan = CachedScan {
+            deps: entry.dependencies.iter().map(PathBuf::from).collect(),
+            hash_pieces: entry.hash_pieces.clone(),
+        };
+        Some((scan, checksum_path))
     }
 
     /// Compute the source checksum for use with [`Self::set`]. Call this
@@ -220,8 +287,9 @@ impl DepsCache {
     /// until the file changes again — the same window a build always has
     /// for an input edited while it runs.
     ///
-    /// `absent` lists the paths the scan probed and found missing on the
-    /// way to its result (see the module doc).
+    /// `scan.absent` lists the paths the scan probed and found missing on
+    /// the way to its result, and `scan.probes` the other state it read
+    /// (see the module doc for both).
     ///
     /// The entry is staged, not written: lookups see it at once, and
     /// [`flush`](Self::flush) writes every staged entry in one transaction.
@@ -233,12 +301,12 @@ impl DepsCache {
         analyzer: AnalyzerId<'_>,
         source: &Path,
         source_checksum: String,
-        dependencies: &[PathBuf],
-        absent: &[PathBuf],
+        scan: &ScanResult,
     ) -> Result<()> {
         let key = key_for(analyzer.iname, source);
 
-        let dependency_checksums = dependencies
+        let dependency_checksums = scan
+            .deps
             .iter()
             .map(|dep| {
                 checksum_fast(ctx, dep)
@@ -248,12 +316,22 @@ impl DepsCache {
             .collect::<Result<Vec<String>>>()?;
         let entry = DepsEntry {
             source_checksum,
-            dependencies: dependencies
+            dependencies: scan.deps.iter().map(|p| p.display().to_string()).collect(),
+            dependency_checksums,
+            absent: scan
+                .absent
                 .iter()
                 .map(|p| p.display().to_string())
                 .collect(),
-            dependency_checksums,
-            absent: absent.iter().map(|p| p.display().to_string()).collect(),
+            hash_pieces: scan.hash_pieces.clone(),
+            probes: scan
+                .probes
+                .iter()
+                .map(|probe| StoredProbe {
+                    query: probe.query.clone(),
+                    answer_hash: answer_hash(&probe.answer),
+                })
+                .collect(),
             config_fingerprint: analyzer.fingerprint.to_string(),
             analyzer: analyzer.iname.to_string(),
         };
@@ -448,12 +526,22 @@ fn dependencies_unchanged(ctx: &BuildContext, entry: &DepsEntry) -> bool {
 
 /// Whether every path the scan relied on being missing is still missing.
 /// Anything at all appearing there — file, directory, symlink — may change
-/// how the analyzer resolves, so any existence counts.
-fn absent_still_absent(entry: &DepsEntry) -> bool {
+/// how the analyzer resolves, so any existence counts. So does a product
+/// that now declares the path as an output: analyzers resolve against the
+/// file index, and the dependency must be there before the file is.
+fn absent_still_absent(entry: &DepsEntry, file_index: &FileIndex) -> bool {
     entry
         .absent
         .iter()
-        .all(|path| fs::symlink_metadata(path).is_err())
+        .all(|path| fs::symlink_metadata(path).is_err() && !file_index.contains(Path::new(path)))
+}
+
+/// Whether the analyzer still answers every probe of `entry` as it did
+/// when the entry was scanned.
+fn probes_unchanged(entry: &DepsEntry, probe: &dyn Fn(&str) -> Option<String>) -> bool {
+    entry.probes.iter().all(|stored| {
+        probe(&stored.query).is_some_and(|answer| answer_hash(&answer) == stored.answer_hash)
+    })
 }
 
 /// Build the composite cache key for an (analyzer, source) pair. NUL is used
@@ -478,6 +566,25 @@ fn parse_key(key: &str) -> Option<(String, PathBuf)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::analyzers::Probe;
+
+    /// Look `source` up with an empty file index and no probe answers, and
+    /// keep only the dependency list.
+    fn deps_of(
+        cache: &mut DepsCache,
+        ctx: &BuildContext,
+        analyzer: AnalyzerId<'_>,
+        source: &Path,
+    ) -> Option<Vec<PathBuf>> {
+        let file_index = FileIndex::from_paths(Vec::new());
+        let validation = Validation {
+            file_index: &file_index,
+            probe: &|_| None,
+        };
+        cache
+            .get(ctx, analyzer, source, validation)
+            .map(|scan| scan.deps)
+    }
 
     #[test]
     fn key_and_parse_roundtrip() {
@@ -551,17 +658,19 @@ mod tests {
                 ICPP,
                 &source,
                 checksum,
-                std::slice::from_ref(&header),
-                &[],
+                &ScanResult::deps(vec![header.clone()], Vec::new()),
             )
             .unwrap();
-        assert_eq!(cache.get(&ctx, ICPP, &source), Some(vec![header.clone()]));
+        assert_eq!(
+            deps_of(&mut cache, &ctx, ICPP, &source),
+            Some(vec![header.clone()])
+        );
 
         // A fresh context drops the in-session checksum cache, as a new
         // build would.
         fs::write(&header, "#include \"b.h\"\n").unwrap();
         let ctx = fresh_ctx();
-        assert_eq!(cache.get(&ctx, ICPP, &source), None);
+        assert_eq!(deps_of(&mut cache, &ctx, ICPP, &source), None);
     }
 
     const ICPP: AnalyzerId<'static> = AnalyzerId {
@@ -591,17 +700,33 @@ mod tests {
         {
             let mut cache = DepsCache::open_in(tmp.path()).expect("open fresh cache");
             let checksum = DepsCache::source_checksum(&ctx, &a).unwrap();
-            cache.set(&ctx, ICPP, &a, checksum, &[], &[]).unwrap();
-            assert_eq!(cache.get(&ctx, ICPP, &a), Some(Vec::new()), "staged entry");
+            cache
+                .set(&ctx, ICPP, &a, checksum, &ScanResult::default())
+                .unwrap();
+            assert_eq!(
+                deps_of(&mut cache, &ctx, ICPP, &a),
+                Some(Vec::new()),
+                "staged entry"
+            );
             cache.flush().unwrap();
             // Staged after the flush and never flushed: lost with the handle.
             let checksum = DepsCache::source_checksum(&ctx, &b).unwrap();
-            cache.set(&ctx, ICPP, &b, checksum, &[], &[]).unwrap();
+            cache
+                .set(&ctx, ICPP, &b, checksum, &ScanResult::default())
+                .unwrap();
         }
 
         let mut reopened = DepsCache::open_in(tmp.path()).expect("reopen cache");
-        assert_eq!(reopened.get(&ctx, ICPP, &a), Some(Vec::new()), "flushed");
-        assert_eq!(reopened.get(&ctx, ICPP, &b), None, "never flushed");
+        assert_eq!(
+            deps_of(&mut reopened, &ctx, ICPP, &a),
+            Some(Vec::new()),
+            "flushed"
+        );
+        assert_eq!(
+            deps_of(&mut reopened, &ctx, ICPP, &b),
+            None,
+            "never flushed"
+        );
     }
 
     /// An entry scanned under one analyzer configuration says nothing about
@@ -616,14 +741,16 @@ mod tests {
         fs::write(&source, "int main;\n").unwrap();
 
         let checksum = DepsCache::source_checksum(&ctx, &source).unwrap();
-        cache.set(&ctx, ICPP, &source, checksum, &[], &[]).unwrap();
-        assert_eq!(cache.get(&ctx, ICPP, &source), Some(Vec::new()));
+        cache
+            .set(&ctx, ICPP, &source, checksum, &ScanResult::default())
+            .unwrap();
+        assert_eq!(deps_of(&mut cache, &ctx, ICPP, &source), Some(Vec::new()));
 
         let other = AnalyzerId {
             iname: "icpp",
             fingerprint: "config-b",
         };
-        assert_eq!(cache.get(&ctx, other, &source), None);
+        assert_eq!(deps_of(&mut cache, &ctx, other, &source), None);
     }
 
     /// A probe path that was missing when the source was scanned must still
@@ -647,14 +774,93 @@ mod tests {
                 ICPP,
                 &source,
                 checksum,
-                std::slice::from_ref(&found),
-                std::slice::from_ref(&shadow),
+                &ScanResult::deps(vec![found.clone()], vec![shadow.clone()]),
             )
             .unwrap();
-        assert_eq!(cache.get(&ctx, ICPP, &source), Some(vec![found]));
+        assert_eq!(deps_of(&mut cache, &ctx, ICPP, &source), Some(vec![found]));
 
         fs::write(&shadow, "\n").unwrap();
-        assert_eq!(cache.get(&ctx, ICPP, &source), None);
+        assert_eq!(deps_of(&mut cache, &ctx, ICPP, &source), None);
+    }
+
+    /// A path the scan found absent is as good as present once a product
+    /// declares it as an output: the dependency has to be in the graph
+    /// before the file is generated.
+    #[test]
+    fn get_misses_when_an_absent_path_is_declared() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ctx = content_only_ctx();
+        let mut cache = DepsCache::open_in(tmp.path()).expect("open fresh cache");
+        let source = tmp.path().join("main.tera");
+        let missing = tmp.path().join("gen.tera");
+        fs::write(&source, "{% include \"gen.tera\" %}\n").unwrap();
+
+        let checksum = DepsCache::source_checksum(&ctx, &source).unwrap();
+        cache
+            .set(
+                &ctx,
+                ICPP,
+                &source,
+                checksum,
+                &ScanResult::deps(Vec::new(), vec![missing.clone()]),
+            )
+            .unwrap();
+        assert_eq!(deps_of(&mut cache, &ctx, ICPP, &source), Some(Vec::new()));
+
+        let declared = FileIndex::from_paths(vec![missing]);
+        let validation = Validation {
+            file_index: &declared,
+            probe: &|_| None,
+        };
+        assert_eq!(cache.get(&ctx, ICPP, &source, validation), None);
+    }
+
+    /// An entry holds its hash pieces and returns them on a hit, for as
+    /// long as the analyzer answers every probe as it did at scan time.
+    #[test]
+    fn get_returns_hash_pieces_until_a_probe_answer_changes() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let ctx = content_only_ctx();
+        let mut cache = DepsCache::open_in(tmp.path()).expect("open fresh cache");
+        let source = tmp.path().join("main.tera");
+        fs::write(&source, "{{ glob(pattern=\"*.md\") }}\n").unwrap();
+        let file_index = FileIndex::from_paths(Vec::new());
+
+        let checksum = DepsCache::source_checksum(&ctx, &source).unwrap();
+        let scan = ScanResult {
+            deps: Vec::new(),
+            hash_pieces: vec!["glob:*.md".into(), "glob_resolved:a.md".into()],
+            absent: Vec::new(),
+            probes: vec![Probe {
+                query: "glob:*.md".into(),
+                answer: "a.md".into(),
+            }],
+        };
+        cache.set(&ctx, ICPP, &source, checksum, &scan).unwrap();
+
+        let same = Validation {
+            file_index: &file_index,
+            probe: &|query| (query == "glob:*.md").then(|| "a.md".to_string()),
+        };
+        assert_eq!(
+            cache.get(&ctx, ICPP, &source, same),
+            Some(CachedScan {
+                deps: Vec::new(),
+                hash_pieces: scan.hash_pieces.clone(),
+            })
+        );
+
+        let grown = Validation {
+            file_index: &file_index,
+            probe: &|_| Some("a.md\nb.md".to_string()),
+        };
+        assert_eq!(cache.get(&ctx, ICPP, &source, grown), None);
+
+        let unanswered = Validation {
+            file_index: &file_index,
+            probe: &|_| None,
+        };
+        assert_eq!(cache.get(&ctx, ICPP, &source, unanswered), None);
     }
 
     /// Regression guard: every `get` call must increment exactly one counter.
@@ -676,7 +882,7 @@ mod tests {
             iname: "python",
             fingerprint: "",
         };
-        let result = cache.get(&ctx, python, &nonexistent);
+        let result = deps_of(&mut cache, &ctx, python, &nonexistent);
 
         assert!(result.is_none(), "missing entry must return None");
         let stats = cache.stats();

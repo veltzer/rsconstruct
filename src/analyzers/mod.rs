@@ -10,7 +10,7 @@ pub mod python;
 mod sass;
 mod tera;
 
-use crate::deps_cache::{AnalyzerId, DepsCache, DepsCacheStats};
+use crate::deps_cache::{AnalyzerId, DepsCache, DepsCacheStats, Validation};
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
 use crate::processor::{format_command, run_command_capture};
@@ -97,11 +97,22 @@ pub trait DepAnalyzer: Sync + Send {
     ) -> Result<ScanResult>;
 
     /// Rescan every source on every run instead of trusting the deps cache.
-    /// Required for an analyzer whose `ScanResult` carries `hash_pieces`:
-    /// those depend on filesystem state (glob results) the per-source cache
-    /// cannot represent, so they are never cached.
+    /// For an analyzer whose result depends on something an entry does not
+    /// record: not a dependency's content, not an `absent` path, not a
+    /// [`Probe`]. Prefer reporting that state as a probe; this costs a full
+    /// scan of every source on every build.
     fn always_rescan(&self) -> bool {
         false
+    }
+
+    /// Answer `query` — one this analyzer's `scan` reported in
+    /// `ScanResult::probes` — from the state as it is now. The deps cache
+    /// asks on every lookup and drops the entry when the answer differs
+    /// from the one the scan got, so this must read the state exactly as
+    /// the scan does. Only called with queries the analyzer itself issued;
+    /// the default is for the analyzers that issue none.
+    fn probe(&self, _ctx: &crate::build_context::BuildContext, query: &str) -> Result<String> {
+        anyhow::bail!("this analyzer answers no probes (asked {query:?})")
     }
 
     /// Everything besides file contents that decides what `scan` resolves:
@@ -301,11 +312,29 @@ pub fn cached_include_paths(
 /// to `deps` (an earlier include directory, the `.py` candidate before the
 /// package `__init__.py`). If one of them appears later it may shadow what
 /// was found, so the deps cache treats the entry as stale.
+///
+/// `probes` lists everything else the scan read that is no file's content
+/// (see [`Probe`]). Whatever `deps` or `hash_pieces` owe to such state must
+/// be covered by a probe, or the cached result outlives the state it was
+/// computed from.
 #[derive(Debug, Default)]
 pub struct ScanResult {
     pub deps: Vec<PathBuf>,
     pub hash_pieces: Vec<String>,
     pub absent: Vec<PathBuf>,
+    pub probes: Vec<Probe>,
+}
+
+/// One read of state that is not a file's content, made while scanning: the
+/// set of paths matching a glob, the files git tracks under a pathspec, the
+/// current year. `query` names what was read, in whatever form the
+/// analyzer's own `DepAnalyzer::probe` understands; `answer` is what came
+/// back. The deps cache stores both and trusts the entry only while the
+/// analyzer still gives the same answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Probe {
+    pub query: String,
+    pub answer: String,
 }
 
 impl ScanResult {
@@ -316,6 +345,7 @@ impl ScanResult {
             deps,
             hash_pieces: Vec::new(),
             absent,
+            probes: Vec::new(),
         }
     }
 }
@@ -580,8 +610,19 @@ impl Analysis {
         let a = &analyzers[index];
         let cached = !a.analyzer.always_rescan();
         if cached {
-            if let Some(deps) = deps_cache.get(ctx, a.id(), source) {
-                return Ok(ScanResult::deps(deps, Vec::new()));
+            // A probe the analyzer fails to answer is a miss: the rescan
+            // below reads the same state and reports the failure.
+            let validation = Validation {
+                file_index,
+                probe: &|query| a.analyzer.probe(ctx, query).ok(),
+            };
+            if let Some(scan) = deps_cache.get(ctx, a.id(), source, validation) {
+                return Ok(ScanResult {
+                    deps: scan.deps,
+                    hash_pieces: scan.hash_pieces,
+                    absent: Vec::new(),
+                    probes: Vec::new(),
+                });
             }
         } else {
             // Counted as a rescan so the summary's miss count is every
@@ -589,23 +630,13 @@ impl Analysis {
             deps_cache.count_uncached_scan();
         }
         let source_checksum = DepsCache::source_checksum(ctx, source)?;
-        let result = a.analyzer.scan(ctx, source, file_index)?;
-        if cached && !result.hash_pieces.is_empty() {
-            anyhow::bail!(
-                "analyzer '{}' returned hash pieces for {} but caches its results; \
-                 hash pieces are not cached, so it must set always_rescan",
-                a.iname,
-                source.display()
-            );
-        }
-        // A probe that exists was not what resolution settled on, so it was
-        // never really a miss; storing it would void the entry at once.
-        let absent: Vec<PathBuf> = result
+        let mut result = a.analyzer.scan(ctx, source, file_index)?;
+        // A path that exists, or that a product declares, was not what
+        // resolution settled on, so it was never really a miss; storing it
+        // would void the entry at once.
+        result
             .absent
-            .iter()
-            .filter(|path| std::fs::symlink_metadata(path).is_err())
-            .cloned()
-            .collect();
+            .retain(|path| std::fs::symlink_metadata(path).is_err() && !file_index.contains(path));
         // A dependency that does not exist yet is a file another product
         // will generate. An entry naming it cannot be validated (it has no
         // checksum to compare), so none is stored; the source is scanned
@@ -614,9 +645,8 @@ impl Analysis {
             return Ok(result);
         }
         // Stored even when always rescanning, so `analyzer show` can report
-        // what was discovered. Hash pieces are never stored.
-        if let Err(e) = deps_cache.set(ctx, a.id(), source, source_checksum, &result.deps, &absent)
-        {
+        // what was discovered.
+        if let Err(e) = deps_cache.set(ctx, a.id(), source, source_checksum, &result) {
             crate::output::warn(&format!(
                 "failed to cache dependencies for {}: {}",
                 source.display(),

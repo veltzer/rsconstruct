@@ -18,6 +18,11 @@ Each cache entry consists of:
     - `dependencies` — list of dependency paths (header files)
     - `dependency_checksums` — SHA-256 hash of each dependency when it was scanned
     - `absent` — paths the scan probed and found missing on the way to its answer
+    - `hash_pieces` — the scan's cache-key pieces (the tera analyzer's glob
+  results and command texts), returned as they are on a hit
+    - `probes` — what the scan read that is no file's content: each query
+  (`glob:docs/*.md`, `git_ls_files:src`, `year`) with the hash of the answer
+  it got
     - `config_fingerprint` — hash of the analyzer's configuration (and run-time
   resolved search paths) the scan ran under. Only the config fields in the
   analyzer's `checksum_fields()` are hashed (`analyzers::config_fingerprint`):
@@ -37,8 +42,18 @@ When looking up dependencies for a source file:
    - If different → cache miss (file changed), re-scan
    - If same → check every cached dependency against its stored checksum
 6. If any dependency is missing or its content changed → cache miss, re-scan
-7. If any `absent` path now exists → cache miss, re-scan
-8. Otherwise → cache hit, return cached dependencies
+7. If any `absent` path now exists, or is now a declared output → cache
+   miss, re-scan
+8. Ask the analyzer each stored probe query again (`DepAnalyzer::probe`);
+   if an answer's hash differs from the stored one, or the analyzer cannot
+   answer → cache miss, re-scan
+9. Otherwise → cache hit, return the cached dependencies and hash pieces
+
+Probes come last because they are the expensive check: a glob walks
+directories and `git_ls_files` runs git, where the earlier steps cost a
+`stat` each. They are what let a scan that depends on more than file
+contents be cached: until 0.9.220 the tera analyzer, whose hash pieces
+embed glob results, rescanned every template on every build.
 
 Step 5 is what keeps transitive lists correct. When `a.h` gains
 `#include "b.h"`, `main.c` (which includes `a.h`) has not changed, but its
@@ -132,7 +147,8 @@ The cache automatically invalidates entries when:
 
 - The source file content changes (checksum mismatch)
 - Any cached dependency file no longer exists, or its content changes
-- A path the scan found missing now exists
+- A path the scan found missing now exists, or a product now declares it
+- A probe (a glob's matches, git's tracked files, the year) answers differently
 - The analyzer's configuration changes
 
 You can manually clear the entire dependency cache by removing the `.rsconstruct/deps.redb` file, or by running `rsconstruct clean all` which removes the entire `.rsconstruct/` directory.
@@ -156,9 +172,10 @@ pub struct DepsCache {
 
 impl DepsCache {
     pub fn open() -> Result<Self>;
-    pub fn get(&mut self, ctx, analyzer: AnalyzerId, source: &Path) -> Option<Vec<PathBuf>>;
+    pub fn get(&mut self, ctx, analyzer: AnalyzerId, source: &Path,
+               validation: Validation) -> Option<CachedScan>;
     pub fn set(&mut self, ctx, analyzer: AnalyzerId, source: &Path, source_checksum: String,
-               dependencies: &[PathBuf], absent: &[PathBuf]) -> Result<()>;
+               scan: &ScanResult) -> Result<()>;
     pub fn flush(&mut self) -> Result<()>;
     pub fn stats(&self) -> &DepsCacheStats;
 }
