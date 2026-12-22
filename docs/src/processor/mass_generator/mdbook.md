@@ -8,6 +8,9 @@ Builds [mdbook](https://rust-lang.github.io/mdBook/) documentation projects, pla
 
 Discovers `book.toml` files indicating mdbook projects, parses `book.toml` and `SUMMARY.md` along with static assets to compute the output plan under `output_dir`, and runs `mdbook build` with `MDBOOK_OUTPUT__HTML__HASH_FILES=false` into a staging directory when any planned product is dirty. Staged outputs are verified against the plan via `install_staged`.
 
+`[output.html] cname` adds the `CNAME` file to the plan and each key of
+`[output.html.redirect]` the page mdbook writes for it.
+
 Every planned file depends on `book.toml`, every file under the source
 directory, the `additional-css`/`additional-js` files, and every file of a
 custom theme — `theme/` next to `book.toml`, or the directory `[output.html]

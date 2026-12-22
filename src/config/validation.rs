@@ -617,8 +617,21 @@ fn validate_type_table(
 /// Returns a list of error strings (empty if valid). `Config::load` combines this with the
 /// analyzer validator output under a single "Invalid config:" header.
 pub(super) fn validate_processor_fields_raw(raw: &toml::Value) -> Vec<ConfigIssue> {
-    let Some(processor_table) = raw.get("processor").and_then(|v| v.as_table()) else {
-        return Vec::new();
+    let processor_table = match raw.get("processor") {
+        None => return Vec::new(),
+        Some(toml::Value::Table(table)) => table,
+        // `processor = "ruff"` or `[[processor]]` declares nothing the
+        // parser can read; loading it as "no processors" would build
+        // nothing and say so quietly.
+        Some(other) => {
+            return vec![ConfigIssue::at(
+                &["processor"],
+                format!(
+                    "'processor' must be a table of [processor.<type>.<name>] sections, got {}",
+                    other.type_str()
+                ),
+            )];
+        }
     };
 
     let mut errors = Vec::new();
@@ -676,8 +689,18 @@ pub(super) fn validate_processor_fields_raw(raw: &toml::Value) -> Vec<ConfigIssu
 /// combines this with the processor validator output under a single
 /// "Invalid config:" header.
 pub(super) fn validate_analyzer_fields_raw(raw: &toml::Value) -> Vec<ConfigIssue> {
-    let Some(analyzer_table) = raw.get("analyzer").and_then(|v| v.as_table()) else {
-        return Vec::new();
+    let analyzer_table = match raw.get("analyzer") {
+        None => return Vec::new(),
+        Some(toml::Value::Table(table)) => table,
+        Some(other) => {
+            return vec![ConfigIssue::at(
+                &["analyzer"],
+                format!(
+                    "'analyzer' must be a table of [analyzer.<name>] sections, got {}",
+                    other.type_str()
+                ),
+            )];
+        }
     };
 
     let mut errors = Vec::new();

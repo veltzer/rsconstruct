@@ -20,6 +20,11 @@ use crate::color;
 struct IgnoredDirs {
     prefixes: Vec<PathBuf>,
     root: PathBuf,
+    /// The files the last build wrote, as absolute paths. An output is not
+    /// always under the output directory (a template rendered into the
+    /// project root, a generated source next to the hand-written ones),
+    /// and the build writing it is not an edit to rebuild for.
+    outputs: std::collections::HashSet<PathBuf>,
 }
 
 impl IgnoredDirs {
@@ -35,7 +40,20 @@ impl IgnoredDirs {
         Self {
             prefixes,
             root: root.to_path_buf(),
+            outputs: std::collections::HashSet::new(),
         }
+    }
+
+    /// `self`, with the outputs the build just run recorded. A record that
+    /// cannot be read leaves none, which costs one more rebuild that finds
+    /// nothing to do.
+    fn with_build_outputs(mut self) -> Self {
+        self.outputs = crate::orphans::recorded_outputs(&self.root)
+            .unwrap_or_default()
+            .iter()
+            .map(|path| lexical_join(&self.root, path))
+            .collect();
+        self
     }
 
     /// Whether `path` (absolute, or relative to the project root — the
@@ -43,7 +61,7 @@ impl IgnoredDirs {
     /// of the ignored directories.
     fn contains(&self, path: &Path) -> bool {
         let absolute = lexical_join(&self.root, path);
-        self.prefixes.iter().any(|p| absolute.starts_with(p))
+        self.prefixes.iter().any(|p| absolute.starts_with(p)) || self.outputs.contains(&absolute)
     }
 }
 
@@ -117,15 +135,11 @@ fn is_change(event: &Event, ignored: &IgnoredDirs) -> bool {
 
 /// Register watch paths with the watcher, returning the list of paths being watched.
 fn register_watches(watcher: &mut impl Watcher, paths: &[PathBuf]) {
+    // Each path on its own: `Builder::watch_paths` lists every directory
+    // that matters, so nothing below a directory (`target/`, `.venv/`,
+    // `node_modules/`) is watched just for being there.
     for path in paths {
-        let mode = if path.is_dir() {
-            RecursiveMode::Recursive
-        } else {
-            RecursiveMode::NonRecursive
-        };
-        // Always warn: an unwatched path silently produces no rebuilds, which
-        // is much harder to diagnose than this message.
-        if let Err(e) = watcher.watch(path, mode) {
+        if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
             eprintln!("Warning: could not watch {}: {}", path.display(), e);
         }
     }
@@ -148,6 +162,7 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
     if let Err(e) = builder.build(ctx, opts, Vec::new()) {
         println!("{}", color::red(&format!("Initial build error: {e}")));
     }
+    ignored = ignored.with_build_outputs();
     drop(builder);
 
     println!(
@@ -221,6 +236,7 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
                 if let Err(e) = builder.build(ctx, opts, Vec::new()) {
                     println!("{}", color::red(&format!("Build error: {e}")));
                 }
+                ignored = ignored.with_build_outputs();
 
                 // Update watches if paths changed (e.g., new scan dirs in
                 // config). A watch on a single file is registered again

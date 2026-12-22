@@ -15,15 +15,15 @@ touches only it re-runs the install. Bundler may rewrite the lockfile; a
 rewrite with the same content leaves the checksum alone, one with new
 content re-runs the install once more and then settles. After a successful
 install it writes an install stamp,
-`out/processor.mass_generator.gem/root.stamp` for a root `Gemfile` (the directory
-path with `/` turned into `_` otherwise). The stamp is what another
+`out/processor.mass_generator.gem/root.stamp` for a root `Gemfile` (`in/<dir>/install.stamp`
+otherwise). The stamp is what another
 processor lists as an input to run after the install — the
 [mdl](../checker/mdl.md) processor's `gem_stamp` does exactly that.
 
 ## Source Files
 
 - Input: `**/Gemfile` (plus the sibling `Gemfile.lock` and `.gemspec` files)
-- Output: the install stamp `out/processor.mass_generator.gem/<dir>.stamp`
+- Output: the install stamp `out/processor.mass_generator.gem/in/<dir>/install.stamp`
 
 ## Configuration
 

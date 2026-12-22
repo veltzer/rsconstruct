@@ -11,12 +11,15 @@ pub enum FieldProvenance {
     ProcessorDefault,
     ScanDefault,
     OutputDirDefault,
-    SerdeDefault,
     CliOverride,
     /// `enabled` was turned off at load because the directory named by
     /// `enabled_if_dir_exists` does not exist on this machine.
+    /// `was` is where `enabled` came from before that, so the condition
+    /// can be evaluated again (after a CLI override) from the original
+    /// state.
     DirMissing {
         dir: String,
+        was: Option<Box<Self>>,
     },
 }
 
@@ -27,9 +30,8 @@ impl fmt::Display for FieldProvenance {
             Self::ProcessorDefault => write!(f, "processor default"),
             Self::ScanDefault => write!(f, "scan default"),
             Self::OutputDirDefault => write!(f, "output dir default"),
-            Self::SerdeDefault => write!(f, "serde default"),
             Self::CliOverride => write!(f, "CLI override"),
-            Self::DirMissing { dir } => write!(f, "off: {dir} does not exist"),
+            Self::DirMissing { dir, .. } => write!(f, "off: {dir} does not exist"),
         }
     }
 }
@@ -57,25 +59,15 @@ pub enum Section {
 /// single-instance, "pylint.core" for multi-instance.
 pub type SpanMap = HashMap<(Section, String, String), usize>;
 
-/// Per-section field line numbers for top-level sections like `[build]`,
-/// `[cache]`. Outer key = section name; inner key = field name; value = 1-based
-/// line number.
-pub type GlobalSpanMap = HashMap<String, HashMap<String, usize>>;
-
 /// Parse the user TOML source and build a map of field-level line numbers for
 /// every key under `[processor.*]` and `[analyzer.*]`. Returns an empty map if
 /// parsing fails (the caller already ran the `toml` crate's parser and
 /// validated the config, so we treat span capture as best-effort enrichment).
-/// Both span maps from a single parse. They are always wanted together — the
-/// two used to be separate entry points that each re-parsed the same source.
 ///
 /// `Document` preserves byte spans on every `Key` and `Item`. `DocumentMut`
 /// strips them on construction (`despan`), so we can't use it here.
-pub fn build_span_maps(source: &str) -> (SpanMap, GlobalSpanMap) {
-    Document::parse(source).map_or_else(
-        |_| (SpanMap::new(), GlobalSpanMap::new()),
-        |doc| (span_map_of(&doc, source), global_span_map_of(&doc, source)),
-    )
+pub fn build_span_map(source: &str) -> SpanMap {
+    Document::parse(source).map_or_else(|_| SpanMap::new(), |doc| span_map_of(&doc, source))
 }
 
 fn span_map_of(doc: &Document<&str>, source: &str) -> SpanMap {
@@ -158,31 +150,6 @@ fn key_span(table: &Table, key: &str) -> Option<std::ops::Range<usize>> {
 
 fn item_span(item: &Item) -> Option<std::ops::Range<usize>> {
     item.span()
-}
-
-/// Collect line numbers for every field in top-level `[section]` tables
-/// other than `processor` and `analyzer` (handled by [`span_map_of`]).
-fn global_span_map_of(doc: &Document<&str>, source: &str) -> GlobalSpanMap {
-    let mut map = GlobalSpanMap::new();
-    for (section_name, item) in doc.as_table() {
-        if section_name == "processor" || section_name == "analyzer" {
-            continue;
-        }
-        let Some(table) = item.as_table() else {
-            continue;
-        };
-        let mut fields = HashMap::new();
-        for (key, field_item) in table {
-            let span = key_span(table, key).or_else(|| item_span(field_item));
-            if let Some(range) = span {
-                fields.insert(key.to_string(), byte_offset_to_line(source, range.start));
-            }
-        }
-        if !fields.is_empty() {
-            map.insert(section_name.to_string(), fields);
-        }
-    }
-    map
 }
 
 /// One config file as it was loaded.
@@ -310,7 +277,7 @@ src_dirs = ["src/core"]
 [analyzer.tera]
 strict = true
 "#;
-        let (spans, _) = build_span_maps(src);
+        let spans = build_span_map(src);
         let key = (
             Section::Processor,
             "processor.checker.ruff".to_string(),
@@ -395,23 +362,6 @@ strict = true
                 .locate(&path(&["processor", "checker", "ruff", "args"]))
                 .as_deref(),
             Some("rsconstruct.toml:2")
-        );
-    }
-
-    #[test]
-    fn global_spans_capture_build_fields() {
-        let src = r#"[build]
-output_dir = "build"
-parallel = 4
-"#;
-        let (_, spans) = build_span_maps(src);
-        let build = spans
-            .get("build")
-            .expect("expected [build] section in span map");
-        assert_eq!(
-            build.get("parallel"),
-            Some(&3),
-            "expected parallel on line 3"
         );
     }
 }

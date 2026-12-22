@@ -26,6 +26,13 @@ the release binaries of the `binary` method. The layout is:
 ~/.cache/rsconstruct/tools/<method>/<name>@<version>/
 ```
 
+A gem or an npm package can carry a native extension compiled for one
+interpreter, so its entry also names the runtime it was built under
+(`gem/mdl@0.13.0~ruby3.3.0`, `npm/sass@1.77.0~node127`). After a Ruby or Node
+upgrade the package is installed again beside the old entry instead of the
+old build being linked into projects where it cannot load. `tool cache prune
+--unreferenced` treats every such entry as the package it holds.
+
 A release binary's version is the SHA-256 of its executable
 (`binary/uv@sha256-2380...`), so two releases of a tool sit side by side. Each
 entry is installed into a private temporary directory and renamed into place
@@ -34,7 +41,12 @@ once complete, so an interrupted install never leaves a half-written entry.
 **How projects use it.** `tool install project` gives each project exactly the
 versions its lock names, in `.rsconstruct/tools/pkgs/`, as hard links to the
 store's files (copies when the project is on another filesystem). A version is
-therefore installed once per machine, however many projects lock it. Store
+therefore installed once per machine, however many projects lock it. One
+`tool install project` runs at a time in a project (a lock on
+`.rsconstruct/tools/.sync.lock`); a second one waits for the first.
+`tool check` and the build's lock check look at `bin/` as well as `pkgs/`: a
+tool whose right version is installed but not linked into `bin/` is reported,
+since the machine's copy would run in its place. Store
 files are made read-only, because a hard link shares the file: a tool writing
 to its own install would change every project's copy.
 

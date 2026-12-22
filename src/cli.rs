@@ -971,13 +971,16 @@ pub struct SharedBuildArgs {
     pub show_all_config_changes: bool,
 
     /// Override a per-instance config field (repeatable). Format: `<iname>.<field>=<value>`.
-    /// Value is parsed as TOML (e.g. `marp.max_jobs=2`, `marp.batch=true`, `marp.args=["--html"]`);
-    /// strings without quoting are accepted (e.g. `marp.command=marp`).
+    /// The iname is the instance's full name, with or without the `processor.` prefix.
+    /// Value is parsed as TOML (e.g. `generator.marp.max_jobs=2`, `generator.marp.batch=true`,
+    /// `generator.marp.args=["--html"]`); strings without quoting are accepted
+    /// (e.g. `generator.marp.command=marp`).
     #[arg(long, value_name = "INAME.FIELD=VALUE")]
     pub iset: Vec<String>,
 
     /// Override a config field on every instance of a processor type (repeatable).
-    /// Format: `<pname>.<field>=<value>`. Same value parsing as `--iset`.
+    /// Format: `<pname>.<field>=<value>`, e.g. `checker.ruff.max_jobs=2`. Same value
+    /// parsing as `--iset`.
     /// Errors if no instances of that pname exist.
     #[arg(long, value_name = "PNAME.FIELD=VALUE")]
     pub pset: Vec<String>,

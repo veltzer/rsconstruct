@@ -325,6 +325,16 @@ Each rebuild is a fresh incremental build:
 - `rsconstruct.toml` is re-read before every rebuild, including
   `[cache] mtime_check`. The CLI `--no-mtime-cache` flag stays authoritative:
   it keeps the mtime pre-check off whatever the config says.
+- What is watched is every directory that holds an input of the build:
+  the files the processors scan (`src_dirs`, `src_files`), the explicit
+  `inputs` and `dep_inputs`, and what the analyzers found (headers,
+  includes), together with the project root and `rsconstruct.toml`. The set
+  is worked out again after every rebuild, so a new directory is picked up
+  with the change that creates it. Directories that hold no input
+  (`target/`, `.venv/`, `node_modules/`) are not watched.
+- A file the build itself writes is not a change, wherever it is written:
+  an output outside `output_dir` (a template rendered into the project
+  root) does not start another rebuild.
 - Events under `.rsconstruct/` and under `[build] output_dir` are ignored,
   matched as path prefixes relative to the project root. A multi-segment
   `output_dir = "build/out"` is honored, and a source directory that merely
@@ -501,7 +511,7 @@ Processor names are always the full name, `processor.<type>.<name>`; a short nam
 rsconstruct smart auto                   # Auto-detect relevant processors (files present, tool installed) and add their sections; existing sections are kept
 rsconstruct smart enable processor.checker.pylint    # Add [processor.checker.pylint] section
 rsconstruct smart disable processor.checker.pylint   # Remove [processor.checker.pylint] section
-rsconstruct smart enable-all             # Add sections for all builtin processors
+rsconstruct smart enable-all             # Add sections for all builtin processors (those with required fields are skipped and listed)
 rsconstruct smart disable-all            # Remove all processor sections
 rsconstruct smart enable-detected        # Add sections for auto-detected processors
 rsconstruct smart enable-if-available    # Add sections for detected processors with tools installed
@@ -514,7 +524,8 @@ rsconstruct smart remove-no-file-processors  # Remove processors that don't matc
 With `--json` each of these prints one JSON object saying what it did
 instead of a sentence: `{"processor": "<name>", "added": true}` for `enable`
 (`false` when the section was already there) and the same with `removed` for
-`disable`; a count for `enable-all`, `enable-detected` and
+`disable`; a count for `enable-all` (with the names it left out because they
+have required fields, `{"added": 3, "skipped": [...]}`), `enable-detected` and
 `enable-if-available` (`{"added": 3}`) and for `disable-all` and `reset`
 (`{"removed": 3}`); the names for `auto` (`{"added": [...]}`),
 `remove-no-file-processors` (`{"removed": [...]}`), and `only` and `minimal`

@@ -115,10 +115,13 @@ impl LinuxModuleProcessor {
     /// Compute the output directory for a linux-module.yaml file.
     fn output_dir_for(yaml_path: &Path) -> PathBuf {
         let anchor_dir = crate::processor::parent_dir_or_empty(yaml_path);
+        let root = PathBuf::from(crate::config::under_build_output_dir(
+            "processor.mass_generator.linux_module",
+        ));
         if anchor_dir.as_os_str().is_empty() {
-            PathBuf::from("out/processor.mass_generator.linux_module")
+            root
         } else {
-            Path::new("out/processor.mass_generator.linux_module").join(anchor_dir)
+            root.join(anchor_dir)
         }
     }
 

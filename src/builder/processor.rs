@@ -30,7 +30,10 @@ pub fn search_processors(query: &str) -> Result<()> {
     matches.sort_by(|(a, _), (b, _)| a.cmp(b));
 
     if matches.is_empty() {
-        println!("No processors matching '{query}'.");
+        crate::output::report(
+            &format!("No processors matching '{query}'."),
+            &serde_json::json!([]),
+        );
         return Ok(());
     }
 

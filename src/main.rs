@@ -438,7 +438,7 @@ fn cmd_tag(action: cli::TagAction) -> Result<()> {
     let db_path = config
         .processor
         .instance_field_str(processor::names::TAGS, "output")
-        .unwrap_or_else(|| "out/processor.generator.tags/tags.db".into());
+        .unwrap_or_else(|| config::under_build_output_dir("processor.generator.tags/tags.db"));
     let tags_dir = config
         .processor
         .instance_field_str(processor::names::TAGS, "tags_dir")

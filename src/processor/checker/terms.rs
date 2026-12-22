@@ -509,23 +509,52 @@ fn backtick_span_ranges(text: &str, fenced: &[(usize, usize)]) -> Vec<(usize, us
             continue;
         }
         if bytes[i] == b'`' {
-            // Find matching closing backtick
+            // A span opens with a run of backticks and closes with the next
+            // run of the same length (CommonMark), so ``a `b` c`` is one
+            // span. Read as single backticks it was an empty span, the text
+            // `b` and another empty span, and its contents were checked as
+            // prose.
             let open = i;
-            i += 1;
-            while i < bytes.len() && bytes[i] != b'`' && bytes[i] != b'\n' {
+            while i < bytes.len() && bytes[i] == b'`' {
                 i += 1;
             }
-            if i < bytes.len() && bytes[i] == b'`' && i > open {
-                spans.push((open, i + 1)); // include both backticks
+            let fence = i - open;
+            let mut close = None;
+            let mut j = i;
+            while j < bytes.len() && bytes[j] != b'\n' {
+                if bytes[j] != b'`' {
+                    j += 1;
+                    continue;
+                }
+                let run = j;
+                while j < bytes.len() && bytes[j] == b'`' {
+                    j += 1;
+                }
+                if j - run == fence {
+                    close = Some(j);
+                    break;
+                }
             }
-            if i < bytes.len() {
-                i += 1;
+            // An opening run nothing closes is literal text: carry on right
+            // after it.
+            if let Some(end) = close {
+                spans.push((open, end)); // include both runs of backticks
+                i = end;
             }
         } else {
             i += 1;
         }
     }
     spans
+}
+
+/// The text between the backticks of the span `start..end`, when it is
+/// delimited by one backtick each side. A span written with more (to hold a
+/// backtick) is code, not a term reference, and the passes that rewrite
+/// term references leave it alone.
+fn single_backtick_inner(content: &str, start: usize, end: usize) -> Option<&str> {
+    let inner = content.get(start + 1..end.checked_sub(1)?)?;
+    (!inner.starts_with('`')).then_some(inner)
 }
 
 /// Check if a byte position is inside any of the given ranges.
@@ -671,7 +700,9 @@ fn find_non_tech_backticked_positions(
     let spans = backtick_span_ranges(content, &fenced);
     let mut results = Vec::new();
     for &(start, end) in &spans {
-        let inner = &content[start + 1..end - 1];
+        let Some(inner) = single_backtick_inner(content, start, end) else {
+            continue;
+        };
         if !looks_like_term_reference(inner) {
             continue;
         }
@@ -697,7 +728,9 @@ fn find_backticked_ambiguous_positions(
     let spans = backtick_span_ranges(content, &fenced);
     let mut results = Vec::new();
     for &(start, end) in &spans {
-        let inner = &content[start + 1..end - 1];
+        let Some(inner) = single_backtick_inner(content, start, end) else {
+            continue;
+        };
         if !looks_like_term_reference(inner) {
             continue;
         }
@@ -1134,6 +1167,20 @@ inventory::submit! {
 mod tests {
     use super::term_list_files;
     use std::fs;
+
+    #[test]
+    fn a_double_backtick_span_is_one_span() {
+        use super::{backtick_span_ranges, single_backtick_inner};
+        let text = "x ``a `b` c`` y `z` and `open";
+        let spans = backtick_span_ranges(text, &[]);
+        let found: Vec<&str> = spans.iter().map(|&(s, e)| &text[s..e]).collect();
+        assert_eq!(found, vec!["``a `b` c``", "`z`"]);
+        assert_eq!(single_backtick_inner(text, spans[0].0, spans[0].1), None);
+        assert_eq!(
+            single_backtick_inner(text, spans[1].0, spans[1].1),
+            Some("z")
+        );
+    }
 
     /// The term files are listed sorted whatever order they were created
     /// in, and only the `.txt` ones.

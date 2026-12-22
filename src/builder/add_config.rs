@@ -253,7 +253,10 @@ fn apply_snippet(header: &str, snippet: &str, dry_run: bool) -> Result<()> {
 
     fs::write(path, &new_content).with_context(|| format!("Failed to write {CONFIG_FILE}"))?;
 
-    println!("Added [{header}] to {CONFIG_FILE}.");
+    crate::output::report(
+        &format!("Added [{header}] to {CONFIG_FILE}."),
+        &serde_json::json!({ "added": header }),
+    );
     Ok(())
 }
 

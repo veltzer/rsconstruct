@@ -48,6 +48,20 @@ pub fn info(msg: &str) {
     let _ = writeln!(out, "{msg}");
 }
 
+/// Report a command's result: `text` for a person, or under `--json` the
+/// `json` document, alone on stdout. For a command whose whole output is
+/// one statement of what it did ("Added 3 sections"): printed with
+/// `println!` that sentence went to stdout under `--json` too, where a
+/// script parsing the stream as JSON failed on it.
+pub fn report(text: &str, json: &serde_json::Value) {
+    let mut out = std::io::stdout().lock();
+    if crate::json_output::is_json_mode() {
+        let _ = writeln!(out, "{json}");
+    } else if !crate::runtime_flags::quiet() {
+        let _ = writeln!(out, "{text}");
+    }
+}
+
 /// Print a line of secondary detail — only shown when the caller is already
 /// in a verbose mode. The verbosity decision belongs to the caller; this
 /// exists so that intent is visible at the call site.

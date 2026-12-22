@@ -29,7 +29,7 @@ use crate::tool_lock;
 use anyhow::{Context as _, Result};
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// Phase timing data collected during graph building.
@@ -315,6 +315,17 @@ pub struct Builder {
     file_index: FileIndex,
 }
 
+/// What building the graph prints about its own progress.
+#[derive(Clone, Copy)]
+pub enum GraphNarration {
+    /// Nothing on stdout: the graph is a step towards a command's own
+    /// output.
+    Silent,
+    /// The `[deps]` lines and progress bar of a build, with per-file detail
+    /// when `verbose`.
+    Progress { verbose: bool },
+}
+
 impl Builder {
     /// Apply config-derived settings to the `BuildContext`. Called by the
     /// constructors so every path gets it — watch mode used to miss this
@@ -506,6 +517,7 @@ impl Builder {
         graph: &mut BuildGraph,
         file_index: FileIndex,
         verbose: bool,
+        announce: bool,
     ) -> Result<crate::analyzers::Analysis> {
         let analyzers = self.create_analyzers(verbose)?;
 
@@ -533,7 +545,12 @@ impl Builder {
         let unique_pairs = analysis.unique_sources(graph);
         let unique_count = unique_pairs.len();
 
-        let suppress = crate::json_output::is_json_mode() || crate::runtime_flags::quiet();
+        // `announce` is false for a graph built on the way to something
+        // else (`graph show`, `clean`, `cache`): what those print on stdout
+        // is their result, often piped to a file, and a `[deps]` line in
+        // front of it made the DOT or JSON invalid.
+        let suppress =
+            !announce || crate::json_output::is_json_mode() || crate::runtime_flags::quiet();
 
         // Stage 1: announce the work in unique-source units, with the fan-out
         // shown in parentheses when products outnumber unique sources.
@@ -556,7 +573,7 @@ impl Builder {
         // Progress bar still ticks per-product since
         // `analyze_graph` ticks once per consuming product (so the bar
         // matches what users expect from the build graph).
-        let hidden = verbose || crate::json_output::is_json_mode() || crate::runtime_flags::quiet();
+        let hidden = verbose || suppress;
         let pb = crate::progress::create_bar(product_refs as u64, hidden);
         analysis.analyze_graph(ctx, graph, &pb)?;
         pb.finish_and_clear();
@@ -572,15 +589,21 @@ impl Builder {
         Ok(analysis)
     }
 
-    /// The complete graph built in `mode`, quietly.
+    /// The complete graph built in `mode`.
     fn complete_graph(
         &self,
         ctx: &crate::build_context::BuildContext,
         processors: &ProcessorMap,
         mode: GraphBuildMode,
+        narration: GraphNarration,
     ) -> Result<BuildGraph> {
-        let built =
-            self.build_graph_with_processors_impl(ctx, processors, mode, BuildPhase::Build, false)?;
+        let built = self.build_graph_with_processors_impl(
+            ctx,
+            processors,
+            mode,
+            BuildPhase::Build,
+            narration,
+        )?;
         Ok(built.graph)
     }
 
@@ -590,7 +613,12 @@ impl Builder {
         ctx: &crate::build_context::BuildContext,
         processors: &ProcessorMap,
     ) -> Result<BuildGraph> {
-        self.complete_graph(ctx, processors, GraphBuildMode::Normal)
+        self.complete_graph(
+            ctx,
+            processors,
+            GraphBuildMode::Normal,
+            GraphNarration::Progress { verbose: false },
+        )
     }
 
     /// Like `build_graph_with_processors`, but tolerant of `src_dirs`
@@ -600,7 +628,12 @@ impl Builder {
         ctx: &crate::build_context::BuildContext,
         processors: &ProcessorMap,
     ) -> Result<BuildGraph> {
-        self.complete_graph(ctx, processors, GraphBuildMode::ForRepair)
+        self.complete_graph(
+            ctx,
+            processors,
+            GraphBuildMode::ForRepair,
+            GraphNarration::Progress { verbose: false },
+        )
     }
 
     /// Build the dependency graph for clean (skip expensive dependency scanning)
@@ -609,7 +642,12 @@ impl Builder {
         ctx: &crate::build_context::BuildContext,
         processors: &ProcessorMap,
     ) -> Result<BuildGraph> {
-        self.complete_graph(ctx, processors, GraphBuildMode::ForClean)
+        self.complete_graph(
+            ctx,
+            processors,
+            GraphBuildMode::ForClean,
+            GraphNarration::Progress { verbose: false },
+        )
     }
 
     /// Return the set of processor type names whose files are detected in the project.
@@ -1054,8 +1092,12 @@ impl Builder {
         processors: &ProcessorMap,
         mode: GraphBuildMode,
         stop_after: BuildPhase,
-        verbose: bool,
+        narration: GraphNarration,
     ) -> Result<GraphBuild> {
+        let (verbose, announce) = match narration {
+            GraphNarration::Silent => (false, false),
+            GraphNarration::Progress { verbose } => (verbose, true),
+        };
         if phases_debug() {
             eprintln!("{}", color::bold("Phase: Building dependency graph..."));
         }
@@ -1096,7 +1138,7 @@ impl Builder {
                 crate::output::diagnostic(&color::dim("  Phase: add_dependencies"));
             }
             let t = Instant::now();
-            analysis = Some(self.run_analyzers(ctx, &mut graph, file_index, verbose)?);
+            analysis = Some(self.run_analyzers(ctx, &mut graph, file_index, verbose, announce)?);
             phase_timings.push(("add_dependencies".to_string(), t.elapsed()));
             print_graph_stats(GraphSnapshot::AfterAddDependencies, &graph);
         }
@@ -1158,10 +1200,18 @@ impl Builder {
         })
     }
 
-    /// Build the dependency graph (creates processors internally)
+    /// Build the dependency graph (creates processors internally), with
+    /// nothing printed on the way: this is the graph behind the commands
+    /// that query it (`graph show`, `product`, `cache`), and what they
+    /// print is their result.
     fn build_graph(&self, ctx: &crate::build_context::BuildContext) -> Result<BuildGraph> {
         let processors = self.create_processors()?;
-        self.build_graph_with_processors(ctx, &processors)
+        self.complete_graph(
+            ctx,
+            &processors,
+            GraphBuildMode::Normal,
+            GraphNarration::Silent,
+        )
     }
 
     /// Build the dependency graph for cache operations (public).
@@ -1225,33 +1275,48 @@ impl Builder {
         &self.config.build.output_dir
     }
 
-    /// Return directories that should be watched for file changes.
-    /// Derived from processor scan configs plus standard project files.
+    /// The paths to watch for changes, each on its own (not recursively):
+    /// `rsconstruct.toml`, the project root, and every directory that holds
+    /// a file of the index or is a configured scan directory.
+    ///
+    /// The index is every file a product can take as an input (`src_dirs`
+    /// and `src_files` scans, explicit `inputs` and globs, `dep_inputs`,
+    /// the headers and includes analyzers find), so its directories are
+    /// where an edit matters. Watching only `src_dirs` missed all the
+    /// others, and a project that scans its root (`src_dirs = [""]`) had no
+    /// source watched at all. A directory created later is seen as a change
+    /// in its parent, and the rebuild that follows adds it here.
+    ///
+    /// The root is watched so that `rsconstruct.toml` is noticed however it
+    /// is saved: a watch on the file follows its inode, and is lost when an
+    /// editor replaces the file by renaming a new one over it.
     pub fn watch_paths(&self) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut paths: Vec<PathBuf> = vec![PathBuf::from(".")];
 
-        // Always watch rsconstruct.toml
         let config_path = PathBuf::from(crate::config::CONFIG_FILE);
         if config_path.exists() {
             paths.push(config_path);
         }
 
-        // Add scan directories from all processor configs
+        let dir_of = |dir: &Path| {
+            if dir.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                dir.to_path_buf()
+            }
+        };
+        for file in self.file_index.files() {
+            // Up to the root: a directory that only holds directories has
+            // no indexed file of its own, and a file moved into it later
+            // must still be seen.
+            for dir in file.ancestors().skip(1) {
+                paths.push(dir_of(dir));
+            }
+        }
         for dir in self.config.processor.src_dirs() {
-            let full = PathBuf::from(&dir);
-            if full.exists() {
-                paths.push(full);
-            }
+            paths.push(dir_of(Path::new(&dir)));
         }
-
-        // Processors with empty default_src_dirs scan the project root — watch common
-        // top-level files/dirs that wouldn't be covered by src_dirs above.
-        for name in &["pyproject.toml", "config"] {
-            let p = PathBuf::from(name);
-            if p.exists() {
-                paths.push(p);
-            }
-        }
+        paths.retain(|path| path.exists());
 
         paths.sort();
         paths.dedup();

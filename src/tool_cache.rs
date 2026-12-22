@@ -138,8 +138,22 @@ pub fn download_entry(dir: &Path, url: &str) -> PathBuf {
 pub fn mark_used(path: &Path) -> Result<()> {
     let file = fs::File::open(path)
         .with_context(|| format!("Failed to open {} to mark it used", path.display()))?;
-    file.set_modified(SystemTime::now())
-        .with_context(|| format!("Failed to mark {} used", path.display()))
+    match file.set_modified(SystemTime::now()) {
+        Ok(()) => Ok(()),
+        // An entry this user may read but not change (a store another user
+        // or an image build filled, a read-only mount) is still good to
+        // use. Its age is then whatever its owner's use makes it, and
+        // pruning it is the owner's to do.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem
+            ) =>
+        {
+            Ok(())
+        }
+        Err(e) => Err(e).with_context(|| format!("Failed to mark {} used", path.display())),
+    }
 }
 
 /// Every entry of both caches, store first, each sorted by name. A cache
@@ -221,17 +235,42 @@ fn disk_bytes(path: &Path) -> Result<u64> {
 
 /// Remove `entry` from its cache.
 fn remove(entry: &Entry) -> Result<()> {
-    let result = if entry.path.is_dir() {
-        fs::remove_dir_all(&entry.path)
-    } else {
-        fs::remove_file(&entry.path)
-    };
-    match result {
-        Ok(()) => Ok(()),
-        // Removed by someone else meanwhile: just as gone.
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e).with_context(|| format!("Failed to remove {}", entry.path.display())),
+    if !entry.path.is_dir() {
+        return match fs::remove_file(&entry.path) {
+            Ok(()) => Ok(()),
+            // Removed by someone else meanwhile: just as gone.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e).with_context(|| format!("Failed to remove {}", entry.path.display())),
+        };
     }
+    // A directory is taken out of the cache whole, by one rename, and
+    // deleted from where nobody looks. Deleted in place it was, for as
+    // long as that took, a store entry with some of its files gone, and an
+    // install running meanwhile linked that half into a project as the
+    // finished tool.
+    let (Some(parent), Some(name)) = (entry.path.parent(), entry.path.file_name()) else {
+        anyhow::bail!("{} is not a cache entry", entry.path.display());
+    };
+    let doomed = parent.join(format!(
+        "{}{}-{}",
+        crate::tool_store::TMP_PREFIX,
+        name.to_string_lossy(),
+        std::process::id()
+    ));
+    match fs::rename(&entry.path, &doomed) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => {
+            return Err(e).with_context(|| {
+                format!(
+                    "Failed to move {} out of the cache as {}",
+                    entry.path.display(),
+                    doomed.display()
+                )
+            });
+        }
+    }
+    fs::remove_dir_all(&doomed).with_context(|| format!("Failed to remove {}", doomed.display()))
 }
 
 /// What the projects under some directories use: the store entries their
@@ -354,7 +393,15 @@ pub fn chosen(
         }
         if let Some(refs) = &criteria.unreferenced {
             let used = match entry.kind {
-                Kind::Store => refs.store.contains(&entry.name),
+                // A gem or npm entry carries the runtime it was built for
+                // after its package key; projects name the package alone.
+                Kind::Store => refs.store.contains(
+                    entry
+                        .name
+                        .split(crate::tool_store::ABI_SEPARATOR)
+                        .next()
+                        .unwrap_or(&entry.name),
+                ),
                 Kind::Downloads => referenced_downloads.contains(&entry.name),
             };
             if used {

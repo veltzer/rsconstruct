@@ -93,7 +93,7 @@ The order matters, but it's encoded across `apply_processor_defaults`,
 
 **Update:** config provenance tracking (`src/config/provenance.rs`) now
 records where each field came from (`UserToml { line }`, `ProcessorDefault`,
-`ScanDefault`, `OutputDirDefault`, `SerdeDefault`). `rsconstruct config show`
+`ScanDefault`, `OutputDirDefault`). `rsconstruct config show`
 annotates every field with its source. The defaults pipeline still applies
 layers across multiple functions, but the provenance map makes it possible
 to answer "where did this value come from?" without tracing the code.
@@ -541,7 +541,7 @@ All four highest-leverage refactors are now complete:
    `operations.rs`, `config_diff.rs` unchanged.
 3. ~~**Consolidate config resolution with provenance tracking**~~ — **done**.
    Config fields now carry `FieldProvenance` (user TOML with line number,
-   processor default, scan default, serde default). `config show` annotates
+   processor default, scan default, output dir default). `config show` annotates
    every field with its source. See `src/config/provenance.rs`.
 4. ~~**Introduce a `BuildContext` struct replacing process globals**~~ —
    **done**. The three process globals (`INTERRUPTED`, `RUNTIME`,

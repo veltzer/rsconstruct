@@ -4,7 +4,7 @@
 //! stamp, so the environment is synced again only when one of them changes.
 
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -16,17 +16,6 @@ use crate::graph::{BuildGraph, Product};
 use crate::processor::{
     Processor, anchor_display_dir, check_command_output, ensure_output_dir, run_in_anchor_dir,
 };
-
-const STAMP_DIR: &str = "out/processor.mass_generator.uv";
-const ROOT_STAMP: &str = "out/processor.mass_generator.uv/root.stamp";
-
-fn stamp_path(anchor_dir: &Path) -> PathBuf {
-    if anchor_dir.as_os_str().is_empty() {
-        return PathBuf::from(ROOT_STAMP);
-    }
-    let flat = anchor_dir.to_string_lossy().replace('/', "_");
-    Path::new(STAMP_DIR).join(format!("{flat}.stamp"))
-}
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 /// Uv config. Custom: none (uses standard.command as the uv executable).
@@ -114,7 +103,7 @@ impl Processor for UvProcessor {
             // `uv sync` reads both.
             let pyproject = anchor_dir.join("pyproject.toml");
             planned.push(PlannedOutput {
-                path: stamp_path(&anchor_dir),
+                path: super::install_stamp_path(instance_name, &anchor_dir),
                 sources: vec![lock, pyproject],
             });
         }

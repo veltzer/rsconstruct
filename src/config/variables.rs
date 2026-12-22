@@ -50,7 +50,15 @@ pub(super) fn value_to_toml_inline(value: &toml::Value) -> String {
         toml::Value::Table(table) => {
             let items: Vec<String> = table
                 .iter()
-                .map(|(k, v)| format!("{} = {}", k, value_to_toml_inline(v)))
+                // The key is written quoted: bare, `a.b` would nest a table
+                // and a key with a space would not parse at all.
+                .map(|(k, v)| {
+                    format!(
+                        "{} = {}",
+                        value_to_toml_inline(&toml::Value::String(k.clone())),
+                        value_to_toml_inline(v)
+                    )
+                })
                 .collect();
             format!("{{ {} }}", items.join(", "))
         }
@@ -119,6 +127,11 @@ pub(super) fn remove_vars_section(content: &str) -> Result<String> {
         .filter(|&other| other > start)
         .min()
         .unwrap_or(content.len());
+    // A header's span starts at its `[`, which an indented header does not
+    // have at the start of its line. The section ends where that line
+    // begins: otherwise the line began before `end`, counted as part of
+    // the section, and the next table's header was blanked with it.
+    let end = content[..end].rfind('\n').map_or(0, |newline| newline + 1);
 
     let mut result = String::with_capacity(content.len());
     let mut offset = 0;

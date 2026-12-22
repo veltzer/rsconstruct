@@ -190,8 +190,20 @@ fn set_stdio(cmd: &mut tokio::process::Command, inherit_stdio: bool, pipe_stdin:
     }
     if pipe_stdin {
         cmd.stdin(std::process::Stdio::piped());
+    } else {
+        // No terminal to read: the child is in a process group of its own
+        // (below), and a background group that reads the terminal is
+        // stopped by the kernel, which would hang the build. A build step
+        // has nobody to ask anyway; it gets end-of-file.
+        cmd.stdin(std::process::Stdio::null());
     }
     cmd.kill_on_drop(true);
+    // A group of its own, so that a timeout or an interrupt can kill what
+    // the tool started along with the tool. Killing the child alone left
+    // the compiler under `make`, or the node under `npm`, running on: still
+    // writing outputs after the build had given up on them, and holding
+    // the pipes open.
+    crate::platform::own_process_group(cmd);
 }
 
 /// The error text for a command that could not be spawned. An argument list
@@ -276,8 +288,15 @@ fn run_command_inner(
             .with_context(|| spawn_failure(&program, &args))?;
 
         let mut interrupt_rx = ctx.interrupt_receiver();
+        let group = child.id();
+        let kill_group = || {
+            if let Some(leader) = group {
+                crate::platform::kill_process_group(leader);
+            }
+        };
 
         if ctx.is_interrupted() {
+            kill_group();
             return Err(crate::exit_code::interrupted());
         }
 
@@ -317,9 +336,11 @@ fn run_command_inner(
             biased;
 
             _ = interrupt_rx.changed() => {
+                kill_group();
                 Err(crate::exit_code::interrupted())
             }
             () = tokio::time::sleep(dur) => {
+                kill_group();
                 let prog = program.to_string_lossy();
                 let args_str = args.iter().map(|a| a.to_string_lossy()).collect::<Vec<_>>().join(" ");
                 anyhow::bail!(
@@ -332,6 +353,7 @@ fn run_command_inner(
             biased;
 
             _ = interrupt_rx.changed() => {
+                kill_group();
                 Err(crate::exit_code::interrupted())
             }
             result = wait => result,
@@ -893,10 +915,22 @@ fn run_checker_once(
         cmd.arg(arg);
     }
     for file in files {
-        cmd.arg(file);
+        cmd.arg(file_operand(file).as_os_str());
     }
     let output = run_command(ctx, &cmd)?;
     check_command_output(&output, tool)
+}
+
+/// `file` as a command-line operand no tool can take for an option. A file
+/// at the project root whose name starts with `-` (`-rf.md`, `--fix.py`)
+/// is passed as `./-rf.md`: given bare, the tool read it as flags, which
+/// at best failed the check and at worst changed what the tool did.
+pub fn file_operand(file: &Path) -> std::borrow::Cow<'_, Path> {
+    if file.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
+        std::borrow::Cow::Owned(Path::new(".").join(file))
+    } else {
+        std::borrow::Cow::Borrowed(file)
+    }
 }
 
 /// Per-file batch execution for in-process checkers: each product gets its
@@ -1533,6 +1567,16 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_operand_shields_names_that_look_like_options() {
+        assert_eq!(file_operand(Path::new("-rf.md")), Path::new("./-rf.md"));
+        assert_eq!(
+            file_operand(Path::new("docs/-x.md")),
+            Path::new("docs/-x.md")
+        );
+        assert_eq!(file_operand(Path::new("a.md")), Path::new("a.md"));
+    }
     use crate::builder::create_all_default_processors;
 
     /// One product, reduced to what discovery decided about it.

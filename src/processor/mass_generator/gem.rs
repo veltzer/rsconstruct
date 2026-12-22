@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 use serde::{Deserialize, Serialize};
@@ -17,24 +17,15 @@ fn default_gem_home() -> String {
     "gems".into()
 }
 
-/// Where the install stamps live: one file per `Gemfile`, written after a
-/// successful `bundle install`. The stamp is the product's declared output,
-/// so a processor that needs the gems installed first (mdl with
-/// `local_repo`) lists it as an input and the graph orders the two.
-const STAMP_DIR: &str = "out/processor.mass_generator.gem";
-
-/// The stamp of a `Gemfile` at the project root — the default `gem_stamp`
-/// of the mdl processor.
-pub const ROOT_STAMP: &str = "out/processor.mass_generator.gem/root.stamp";
-
-/// The install stamp for the `Gemfile` in `anchor_dir`: `root.stamp` for the
-/// project root, the directory path with `/` turned into `_` otherwise.
-fn stamp_path(anchor_dir: &Path) -> PathBuf {
-    if anchor_dir.as_os_str().is_empty() {
-        return PathBuf::from(ROOT_STAMP);
-    }
-    let flat = anchor_dir.to_string_lossy().replace('/', "_");
-    Path::new(STAMP_DIR).join(format!("{flat}.stamp"))
+/// The stamp of a `Gemfile` at the project root, written after a
+/// successful `bundle install`: the default `gem_stamp` of the mdl
+/// processor. The stamp is the product's declared output, so a processor
+/// that needs the gems installed first (mdl with `local_repo`) lists it as
+/// an input and the graph orders the two.
+pub fn root_stamp() -> String {
+    super::install_stamp_path("processor.mass_generator.gem", Path::new(""))
+        .display()
+        .to_string()
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -159,7 +150,7 @@ impl Processor for GemProcessor {
 
             let inputs = crate::processor::build_anchor_inputs(&anchor, &sibling_files, &[]);
             planned.push(PlannedOutput {
-                path: stamp_path(&anchor_dir),
+                path: super::install_stamp_path(instance_name, &anchor_dir),
                 sources: inputs,
             });
         }
@@ -218,13 +209,22 @@ inventory::submit! { crate::tools::ToolInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     #[test]
     fn stamp_paths_are_one_per_gemfile_directory() {
-        assert_eq!(stamp_path(Path::new("")), PathBuf::from(ROOT_STAMP));
+        let gem = "processor.mass_generator.gem";
         assert_eq!(
-            stamp_path(Path::new("tools/lint")),
-            PathBuf::from("out/processor.mass_generator.gem/tools_lint.stamp")
+            crate::processor::mass_generator::install_stamp_path(gem, Path::new("")),
+            PathBuf::from(root_stamp())
+        );
+        assert_eq!(
+            crate::processor::mass_generator::install_stamp_path(gem, Path::new("tools/lint")),
+            PathBuf::from("out/processor.mass_generator.gem/in/tools/lint/install.stamp")
+        );
+        assert_ne!(
+            crate::processor::mass_generator::install_stamp_path(gem, Path::new("a/b")),
+            crate::processor::mass_generator::install_stamp_path(gem, Path::new("a_b")),
         );
     }
 
@@ -261,7 +261,7 @@ mod tests {
             .unwrap();
         assert_eq!(graph.products().len(), 1);
         let product = &graph.products()[0];
-        assert_eq!(product.outputs, vec![PathBuf::from(ROOT_STAMP)]);
+        assert_eq!(product.outputs, vec![PathBuf::from(root_stamp())]);
         assert_eq!(
             product.inputs,
             ["Gemfile", "Gemfile.lock", "mylib.gemspec"]

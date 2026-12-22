@@ -21,6 +21,19 @@ directory tree as inputs. This includes:
 - Test files, examples, benches
 - Workspace member Cargo.toml files
 
+Files outside that tree that the build reads are inputs too:
+
+- the sources and manifests of `path = "..."` dependencies, followed from
+  one crate to the next
+- files pulled in with `include_str!`, `include_bytes!` and `include!`
+- `.cargo/config.toml` and `rust-toolchain(.toml)` in the directories above
+  the crate, up to the project root
+
+The features a build enables (`--features`, `--all-features`,
+`--no-default-features` in `args`) decide which optional path dependencies
+are followed, and `--target <triple>` which directory under `target/` the
+planned outputs are in.
+
 When any tracked file changes, rsconstruct will re-run cargo.
 
 ### Build-Script Inputs

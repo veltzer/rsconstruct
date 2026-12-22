@@ -294,7 +294,60 @@ fn read_path(call: &str) -> Option<PathBuf> {
     }
     // `3</abs/path>`: the descriptor, then the path it refers to.
     let path = result.split_once('<')?.1.strip_suffix('>')?;
-    path.starts_with('/').then(|| PathBuf::from(path))
+    path.starts_with('/').then(|| unescaped(path))
+}
+
+/// The byte that up to `max` leading digits of `rest` spell in `radix`, and
+/// how many digits there were.
+fn escaped_digits(rest: &[u8], radix: u32, max: usize) -> (Option<u8>, usize) {
+    let len = rest
+        .iter()
+        .take(max)
+        .take_while(|b| char::from(**b).is_digit(radix))
+        .count();
+    let value = std::str::from_utf8(&rest[..len])
+        .ok()
+        .and_then(|d| u8::from_str_radix(d, radix).ok());
+    (value, len)
+}
+
+/// The path strace printed as `text`. strace writes every byte outside
+/// printable ASCII as a C escape (`caf\303\251.md` for `café.md`), so the
+/// text taken as it stands named a file that does not exist, and a read of
+/// any file with a non-ASCII name was reported as undeclared however it
+/// was declared.
+fn unescaped(text: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = text.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'\\' || i + 1 == bytes.len() {
+            out.push(bytes[i]);
+            i += 1;
+            continue;
+        }
+        i += 1;
+        let (byte, len) = match bytes[i] {
+            b'0'..=b'7' => escaped_digits(&bytes[i..], 8, 3),
+            b'x' => {
+                i += 1;
+                escaped_digits(&bytes[i..], 16, 2)
+            }
+            b'n' => (Some(b'\n'), 1),
+            b't' => (Some(b'\t'), 1),
+            b'r' => (Some(b'\r'), 1),
+            b'v' => (Some(0x0b), 1),
+            b'f' => (Some(0x0c), 1),
+            // `\\`, `\"`, `\>`: the character itself.
+            other => (Some(other), 1),
+        };
+        if let Some(byte) = byte {
+            out.push(byte);
+        }
+        i += len.max(1);
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
 }
 
 #[cfg(test)]
@@ -308,6 +361,16 @@ mod tests {
             declared_dirs: dirs.iter().map(PathBuf::from).collect(),
             writable: writable.iter().map(|w| (*w).to_string()).collect(),
         }
+    }
+
+    #[test]
+    fn read_path_decodes_the_escapes_strace_writes() {
+        assert_eq!(
+            read_path(r#"openat(AT_FDCWD</p>, "caf\303\251.md", O_RDONLY) = 3</p/caf\303\251.md>"#),
+            Some(PathBuf::from("/p/café.md"))
+        );
+        assert_eq!(unescaped(r"/p/a\tb\\c\x41"), PathBuf::from("/p/a\tb\\cA"));
+        assert_eq!(unescaped("/p/plain"), PathBuf::from("/p/plain"));
     }
 
     #[test]

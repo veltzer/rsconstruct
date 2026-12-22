@@ -260,6 +260,24 @@ pub(super) fn remove_dir_if_present(dir: &Path) -> Result<()> {
     }
 }
 
+/// The install stamp of the manifest in `anchor_dir` for the instance
+/// `instance_name`: `<output_dir>/<instance>/root.stamp` for a manifest at
+/// the project root, `<output_dir>/<instance>/in/<anchor_dir>/install.stamp`
+/// otherwise.
+///
+/// The directory is kept as a path, not flattened into a file name: with
+/// `/` turned into `_`, the manifests in `a/b` and in `a_b` shared one
+/// stamp. And the stamps are per instance, so two instances of an
+/// installer do not write each other's.
+pub fn install_stamp_path(instance_name: &str, anchor_dir: &Path) -> PathBuf {
+    let dir = PathBuf::from(crate::config::under_build_output_dir(instance_name));
+    if anchor_dir.as_os_str().is_empty() {
+        dir.join("root.stamp")
+    } else {
+        dir.join("in").join(anchor_dir).join("install.stamp")
+    }
+}
+
 /// Every regular file under `dir`, following symlinks. A missing directory
 /// is empty.
 pub(super) fn files_under(dir: &Path) -> Result<Vec<PathBuf>> {

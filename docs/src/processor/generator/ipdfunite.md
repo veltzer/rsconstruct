@@ -45,6 +45,11 @@ source_output_dir = "out/processor.generator.marp"  # Where the upstream process
 | `output_dir` | string | `"out/processor.generator.ipdfunite"` | Output directory for merged PDFs |
 | `dep_inputs` | string[] | `[]` | Extra files whose changes trigger rebuilds |
 
+Each source file's PDF is taken from what the upstream processor declares:
+the file under `source_output_dir` whose path is the longest tail of the
+source's path, so an upstream `src_dirs` of any depth (`marp`, or
+`slides/marp`) is followed without being repeated here.
+
 ## Batch support
 
 Each directory is merged individually, producing its own output file. Merges run one at a time (`max_jobs` is capped at 1).

@@ -19,7 +19,7 @@ fn default_pdfunite_source_ext() -> String {
 }
 
 fn default_pdfunite_source_output_dir() -> String {
-    "out/processor.generator.marp".into()
+    crate::config::under_build_output_dir("processor.generator.marp")
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -39,7 +39,7 @@ impl Default for PdfuniteConfig {
         Self {
             source_dir: "marp/courses".into(),
             source_ext: ".md".into(),
-            source_output_dir: "out/processor.generator.marp".into(),
+            source_output_dir: crate::config::under_build_output_dir("processor.generator.marp"),
             standard: StandardConfig::default(),
         }
     }
@@ -86,6 +86,35 @@ impl PdfuniteProcessor {
         }
         by_dir.into_iter().collect()
     }
+}
+
+/// The PDF the upstream processor declares for `src`, looked up among the
+/// files of the index (which hold every declared output once discovery has
+/// reached the upstream processor): the file under `source_output_dir`
+/// whose path is the longest tail of `src`, with a `.pdf` extension.
+///
+/// The path used to be worked out here alone, by assuming the upstream
+/// processor scans the first component of `source_dir`. With an upstream
+/// `src_dirs = ["slides/marp"]` it strips two components where this
+/// processor stripped one, and the build then waited for PDFs nobody makes.
+/// None while the index has no such file yet (the first discovery pass);
+/// the caller's guess stands until a later pass corrects it.
+pub fn upstream_pdf(
+    file_index: &FileIndex,
+    src: &Path,
+    source_output_dir: &str,
+) -> Option<PathBuf> {
+    let as_pdf = src.with_extension("pdf");
+    let parts: Vec<_> = as_pdf.components().collect();
+    (0..parts.len())
+        .map(|skip| {
+            parts[skip..]
+                .iter()
+                .fold(PathBuf::from(source_output_dir), |path, part| {
+                    path.join(part)
+                })
+        })
+        .find(|candidate| file_index.contains(candidate))
 }
 
 impl Processor for PdfuniteProcessor {
@@ -139,11 +168,15 @@ impl Processor for PdfuniteProcessor {
             let inputs: Vec<PathBuf> = source_files
                 .iter()
                 .map(|src| {
-                    super::output_path(
-                        src,
-                        &upstream_scan_dirs,
-                        &self.config.source_output_dir,
-                        "pdf",
+                    upstream_pdf(file_index, src, &self.config.source_output_dir).unwrap_or_else(
+                        || {
+                            super::output_path(
+                                src,
+                                &upstream_scan_dirs,
+                                &self.config.source_output_dir,
+                                "pdf",
+                            )
+                        },
                     )
                 })
                 .chain(extra.iter().cloned())
@@ -244,3 +277,24 @@ inventory::submit! { crate::tools::ToolInfo {
     machine: Some(crate::tools::InstallMethod::new("apt", "poppler-utils")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upstream_pdf_is_the_declared_output_with_the_longest_matching_tail() {
+        let index = FileIndex::from_paths(vec![
+            PathBuf::from("out/marp/deck/a.pdf"),
+            PathBuf::from("slides/marp/deck/a.md"),
+        ]);
+        assert_eq!(
+            upstream_pdf(&index, Path::new("slides/marp/deck/a.md"), "out/marp"),
+            Some(PathBuf::from("out/marp/deck/a.pdf"))
+        );
+        assert_eq!(
+            upstream_pdf(&index, Path::new("slides/marp/deck/b.md"), "out/marp"),
+            None
+        );
+    }
+}

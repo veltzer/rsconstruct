@@ -364,11 +364,20 @@ impl Builder {
             &processors,
             super::GraphBuildMode::Normal,
             opts.stop_after,
-            opts.verbose,
+            super::GraphNarration::Progress {
+                verbose: opts.verbose,
+            },
         )?;
 
         if let Some(filter) = &expanded_filter {
             select_processors(&mut graph, filter, &excluded_processors, opts.stop_after);
+        }
+
+        // Filter by target patterns if specified. Before the tool checks,
+        // like the -p/-x selection above: a processor none of whose products
+        // is a target does not run, and its tool must not be demanded.
+        if let Some(ref targets) = opts.targets {
+            graph.filter_by_targets(targets)?;
         }
 
         // Verify required tools — after graph construction, so only processors
@@ -398,11 +407,6 @@ impl Builder {
                 with_products.contains(name) && processors[name].scan_config().enabled
             })?;
             phase_timings.push(("verify_tools".to_string(), t.elapsed()));
-        }
-
-        // Filter by target patterns if specified
-        if let Some(ref targets) = opts.targets {
-            graph.filter_by_targets(targets)?;
         }
 
         phase_timings.insert(0, ("create_processors".to_string(), create_processors_dur));

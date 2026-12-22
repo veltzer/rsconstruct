@@ -252,7 +252,11 @@ inventory::submit! {
         ],
         omit_standard_fields: &["formats", "dep_inputs", "dep_auto", "output_dir", "batch", "max_jobs"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[], src_exclude_dirs: &[] }),
-        defaults: Some(crate::config::ProcessorDefaults::EMPTY),
+        // The command is the user's own and is handed its inputs by path,
+        // so what it writes may depend on what they are called (a header
+        // naming its source, an archive of the paths). Keyed by content
+        // alone, a renamed input restored the output made for the old name.
+        defaults: Some(crate::config::ProcessorDefaults { output_depends_on_input_name: true, ..crate::config::ProcessorDefaults::EMPTY }),
         defconfig_json: crate::registries::default_config_json::<ExplicitConfig>,
         keywords: &["explicit", "command", "custom", "script"],
         description: "Run a command with explicitly declared inputs and outputs",

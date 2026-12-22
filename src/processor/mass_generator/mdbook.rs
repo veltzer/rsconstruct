@@ -128,6 +128,25 @@ fn static_outputs(html: Option<&toml::Value>, book_toml: &Path) -> Result<BTreeS
             relative.insert((*f).to_string());
         }
     }
+    // `cname` writes a `CNAME` file for GitHub Pages, and every key of
+    // `[output.html.redirect]` a page that forwards to its value. Left out
+    // of the plan, a book using either failed its build on files it wrote
+    // "undeclared".
+    if html
+        .and_then(|h| h.get("cname"))
+        .and_then(toml::Value::as_str)
+        .is_some()
+    {
+        relative.insert("CNAME".to_string());
+    }
+    if let Some(redirects) = html
+        .and_then(|h| h.get("redirect"))
+        .and_then(toml::Value::as_table)
+    {
+        for from in redirects.keys() {
+            relative.insert(from.trim_start_matches('/').to_string());
+        }
+    }
     Ok(relative)
 }
 
@@ -454,6 +473,21 @@ inventory::submit! { crate::tools::ToolInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cname_and_redirects_are_planned_outputs() {
+        let doc: toml::Value = toml::from_str(
+            "[output.html]\ncname = \"book.example.com\"\n\n\
+             [output.html.redirect]\n\"/old/page.html\" = \"../new.html\"\n",
+        )
+        .unwrap();
+        let html = doc.get("output").and_then(|o| o.get("html"));
+        let planned = static_outputs(html, Path::new("book.toml")).unwrap();
+        assert!(planned.contains("CNAME"));
+        assert!(planned.contains("old/page.html"));
+        let plain = static_outputs(None, Path::new("book.toml")).unwrap();
+        assert!(!plain.contains("CNAME"));
+    }
 
     #[test]
     fn summary_links_map_chapters_and_readmes_to_html() {

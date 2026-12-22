@@ -178,7 +178,7 @@ impl Processor for TagsProcessor {
         // Ensure output directory exists
         crate::processor::ensure_output_dir(output_path)?;
 
-        let md_files = markdown_files(&product.inputs);
+        let md_files = scanned_files(&self.config, &product.inputs);
         let scan = validate_frontmatter(&self.config, &md_files)?;
         scan.fail_on_issues()?;
         write_tags_db(output_path, &scan)
@@ -229,12 +229,27 @@ impl TagScan {
     }
 }
 
-/// The `.md` files among a product's inputs (the rest are the tag lists
-/// and the `dep_inputs`).
-fn markdown_files(inputs: &[PathBuf]) -> Vec<&Path> {
+/// The scanned files among a product's inputs: those with one of the
+/// configured `src_extensions`, the tag lists of `tags_dir` apart. It used
+/// to be "the `.md` files", so with `src_extensions = [".markdown"]` the
+/// build validated nothing and wrote an empty database, while `tag check`
+/// (which scans) reported the issues.
+fn scanned_files<'a>(config: &TagsConfig, inputs: &'a [PathBuf]) -> Vec<&'a Path> {
+    let tags_dir = Path::new(&config.tags_dir);
     inputs
         .iter()
-        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("md"))
+        .filter(|path| {
+            let name = path.to_string_lossy();
+            config
+                .standard
+                .src_extensions()
+                .iter()
+                .any(|ext| name.ends_with(ext.as_str()))
+        })
+        .filter(|path| {
+            !(path.parent() == Some(tags_dir)
+                && path.extension().and_then(|e| e.to_str()) == Some("txt"))
+        })
         .map(PathBuf::as_path)
         .collect()
 }
@@ -629,12 +644,21 @@ fn validate_frontmatter(config: &TagsConfig, md_files: &[&Path]) -> Result<TagSc
         issues.push(msg.trim_end().to_string());
     }
 
-    // The allowed set from tags_dir, when there is one.
+    // The allowed set from tags_dir, when there is one: a project with no
+    // `tags/` has no allowlist. A `tags_dir` the config names is another
+    // matter: when that is not there the name is wrong, and treating it as
+    // "no allowlist" switched the unknown-tag check off without a word.
     let dir = Path::new(&config.tags_dir);
     let allowed: Option<HashSet<String>> = if dir.is_dir() {
         Some(load_tags_dir(dir)?)
-    } else {
+    } else if config.tags_dir == default_tags_dir() {
         None
+    } else {
+        return Err(crate::exit_code::config_error(format!(
+            "tags_dir '{}' is not a directory: it holds the lists of allowed tags \
+             (create it, or set tags_dir to where they are)",
+            config.tags_dir
+        )));
     };
 
     // Validate tags against the allowed set

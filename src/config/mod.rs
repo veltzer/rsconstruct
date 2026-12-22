@@ -329,6 +329,41 @@ pub const SCAN_CONFIG_FIELDS: &[&str] = &[
     "src_files",
 ];
 
+/// `[build] output_dir` of the config last loaded; `out` until one is.
+static BUILD_OUTPUT_DIR: std::sync::LazyLock<std::sync::RwLock<String>> =
+    std::sync::LazyLock::new(|| std::sync::RwLock::new("out".to_string()));
+
+/// Record `[build] output_dir`. Called on every config load, like
+/// `python_env::set_interpreter`, so a config edit under `rsconstruct watch`
+/// takes effect on the next rebuild.
+fn set_build_output_dir(dir: &str) {
+    *BUILD_OUTPUT_DIR
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = dir.to_string();
+}
+
+/// `rest` under the build's output directory: `out/<rest>` by default,
+/// `<output_dir>/<rest>` with `[build] output_dir` set, and `<rest>` alone
+/// when that is empty or `.` (in-place output at the project root).
+///
+/// For a path a processor builds itself rather than reads from its
+/// `output_dir` field (an install stamp, another processor's default output
+/// that it consumes). A literal `out/...` there stayed in `out/` when the
+/// build's output directory moved: the consumer looked where nothing was
+/// written, and the files landed outside the excluded output root.
+pub fn under_build_output_dir(rest: &str) -> String {
+    let dir = BUILD_OUTPUT_DIR
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() || dir == "." {
+        rest.to_string()
+    } else {
+        format!("{dir}/{rest}")
+    }
+}
+
 /// Universal `StandardConfig` fields that apply to every processor.
 /// Automatically appended to every processor's `known_fields` list during validation
 /// and to the defconfig display table — individual processors don't need to repeat them.
@@ -680,13 +715,6 @@ pub struct Config {
     /// with defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pages: Option<PagesConfig>,
-    /// Field-level provenance for every top-level `[section]` (build, cache,
-    /// graph, plugins, dependencies, command, completions). Each key is the
-    /// section name; the inner map's keys are field names within that section.
-    /// Populated by `Config::load` from a `toml_edit` walk — never present in
-    /// user TOML, so skipped during (de)serialization.
-    #[serde(skip)]
-    pub global_provenance: HashMap<String, ProvenanceMap>,
     /// The files this config was merged from, kept so that a mistake found
     /// after loading (a stanza whose processor cannot be built) can still
     /// be reported at its file and line.
@@ -736,7 +764,7 @@ pub struct AnalyzerInstance {
     pub type_name: String,
     /// The raw TOML config for this instance
     pub config_toml: toml::Value,
-    /// Source of every field in `config_toml` (user TOML, serde default, …).
+    /// Source of every field in `config_toml` (user TOML, processor default, …).
     pub provenance: ProvenanceMap,
 }
 
@@ -1022,7 +1050,7 @@ impl Config {
     pub(crate) fn load() -> Result<Self> {
         let config_path = Path::new(CONFIG_FILE);
 
-        let (mut config, span_map, global_span_map) = if config_path.exists() {
+        let (mut config, span_map) = if config_path.exists() {
             let substituted = read_and_substitute(config_path)?;
             let repo_raw: toml::Value = toml::from_str(&substituted).map_err(|e| {
                 crate::exit_code::config_error(format!(
@@ -1090,8 +1118,8 @@ impl Config {
             // Capture byte-level spans from the substituted source so we can
             // report user-set fields as `rsconstruct.toml:<line>` instead
             // of the sentinel `line: 0` we seeded during deserialization.
-            let (spans, global_spans) = provenance::build_span_maps(&substituted);
-            (config, spans, global_spans)
+            let spans = provenance::build_span_map(&substituted);
+            (config, spans)
         } else {
             let config: Self = match read_user_build_config()? {
                 Some((raw, user_file)) => {
@@ -1112,9 +1140,11 @@ impl Config {
             // against the interpreter yet; recording it now suffices.
             crate::python_env::set_interpreter(&config.build.python);
             validate_build_config(&config.build).map_err(|i| i.into_error(&config.sources))?;
-            (config, SpanMap::new(), provenance::GlobalSpanMap::new())
+            (config, SpanMap::new())
         };
         config.processor.resolve_scan_defaults();
+        config.normalize_paths();
+        set_build_output_dir(&config.build.output_dir);
         config
             .processor
             .apply_output_dir_defaults(&config.build.output_dir);
@@ -1122,7 +1152,6 @@ impl Config {
         config.apply_dir_conditions();
         validate_dep_auto_exist(&config.processor.instances, &config.build)?;
         validate_no_dot_src_dirs(&config.processor.instances, &config.build)?;
-        config.populate_global_provenance(&global_span_map)?;
         crate::phases::run_post_config_hooks(&mut config);
         Ok(config)
     }
@@ -1142,28 +1171,11 @@ impl Config {
     /// instances for a pname, unknown field for the processor type, and
     /// type mismatch.
     pub(crate) fn apply_overrides(&mut self, iset: &[String], pset: &[String]) -> Result<()> {
-        for raw in iset {
-            let (iname, field, value) = parse_override_entry(raw, "--iset")?;
-            apply_override_to_instances(
-                &mut self.processor.instances,
-                field,
-                &value,
-                |inst| inst.instance_name == iname,
-                "iname",
-                iname,
-            )?;
-        }
-        for raw in pset {
-            let (pname, field, value) = parse_override_entry(raw, "--pset")?;
-            apply_override_to_instances(
-                &mut self.processor.instances,
-                field,
-                &value,
-                |inst| inst.pname == pname,
-                "pname",
-                pname,
-            )?;
-        }
+        // A bad override is a bad configuration, on the command line
+        // instead of in the file: exit code 2, like every other one.
+        self.apply_override_entries(iset, pset)
+            .map_err(|e| crate::exit_code::config_error(format!("{e:#}")))?;
+        self.normalize_paths();
 
         // Overrides bypass load-time validation (it runs on the raw TOML,
         // before overrides exist), so the semantic rules — the max_jobs > 0
@@ -1203,6 +1215,110 @@ impl Config {
         Ok(())
     }
 
+    /// Bring every path the config names to the form paths have everywhere
+    /// else: project-relative, with no leading `./`.
+    ///
+    /// The file index, the graph and the output roots compare paths
+    /// literally. `src_dirs = ["./src"]` passed the existence check and then
+    /// matched no indexed `src/...` file, so the processor checked nothing
+    /// and the build was green; `[build] output_dir = "./build"` never
+    /// equalled the walked `build`, so generated files were indexed as
+    /// sources; an explicit output `./x` was not the `x` git tracks.
+    fn normalize_paths(&mut self) {
+        const PATH_FIELDS: [&str; 11] = [
+            "src_dirs",
+            "src_files",
+            "src_exclude_paths",
+            "dep_inputs",
+            "inputs",
+            "input_globs",
+            "output",
+            "output_dir",
+            "output_dirs",
+            "output_files",
+            "source_output_dir",
+        ];
+        fn normalized(path: &str) -> Option<String> {
+            let mut rest = path;
+            while let Some(stripped) = rest.strip_prefix("./") {
+                rest = stripped.trim_start_matches('/');
+            }
+            if rest.len() == path.len() {
+                return None;
+            }
+            // `./` alone is the project root, which is written `.`.
+            Some(if rest.is_empty() { "." } else { rest }.to_string())
+        }
+        fn normalize_value(value: &mut toml::Value) {
+            match value {
+                toml::Value::String(path) => {
+                    if let Some(clean) = normalized(path) {
+                        *path = clean;
+                    }
+                }
+                toml::Value::Array(items) => items.iter_mut().for_each(normalize_value),
+                _ => {}
+            }
+        }
+        if let Some(clean) = normalized(&self.build.output_dir) {
+            self.build.output_dir = clean;
+        }
+        for inst in &mut self.processor.instances {
+            let Some(table) = inst.config_toml.as_table_mut() else {
+                continue;
+            };
+            for field in PATH_FIELDS {
+                if let Some(value) = table.get_mut(field) {
+                    normalize_value(value);
+                }
+            }
+        }
+    }
+
+    /// Write each `--iset` / `--pset` entry into the instances it names.
+    ///
+    /// A name may be written without its `processor.` prefix
+    /// (`checker.ruff.max_jobs=2`), as `-p` accepts it and as the tables
+    /// print it; the full name wins when both exist.
+    fn apply_override_entries(&mut self, iset: &[String], pset: &[String]) -> Result<()> {
+        let instances = &mut self.processor.instances;
+        for raw in iset {
+            let (iname, field, value) = parse_override_entry(raw, "--iset")?;
+            let prefixed = format!("processor.{iname}");
+            let iname = if instances.iter().any(|inst| inst.instance_name == iname) {
+                iname
+            } else {
+                prefixed.as_str()
+            };
+            apply_override_to_instances(
+                instances,
+                field,
+                &value,
+                |inst| inst.instance_name == iname,
+                "iname",
+                iname,
+            )?;
+        }
+        for raw in pset {
+            let (pname, field, value) = parse_override_entry(raw, "--pset")?;
+            let prefixed = format!("processor.{pname}");
+            let pname = if instances.iter().any(|inst| inst.pname == pname) {
+                pname
+            } else {
+                prefixed.as_str()
+            };
+            apply_override_to_instances(
+                instances,
+                field,
+                &value,
+                |inst| inst.pname == pname,
+                "pname",
+                pname,
+            )?;
+        }
+        Ok(())
+    }
+
     /// Turn off every enabled instance whose `enabled_if_dir_exists` names a
     /// directory that does not exist on this machine. The instance then
     /// behaves exactly as with `enabled = false` everywhere `enabled` is
@@ -1221,6 +1337,18 @@ impl Config {
             else {
                 continue;
             };
+            // An earlier pass turned this instance off. Put `enabled` back
+            // as it was first: the directory is judged again from there, so
+            // an override that names a directory that exists turns the
+            // instance on instead of finding it already off.
+            if let Some(FieldProvenance::DirMissing { was, .. }) = inst.provenance.get("enabled") {
+                let was = was.clone();
+                table.insert("enabled".to_string(), toml::Value::Boolean(true));
+                match was {
+                    Some(was) => inst.provenance.insert("enabled".to_string(), *was),
+                    None => inst.provenance.remove("enabled"),
+                };
+            }
             if table.get("enabled").and_then(toml::Value::as_bool) == Some(false) {
                 continue;
             }
@@ -1228,8 +1356,11 @@ impl Config {
                 continue;
             }
             table.insert("enabled".to_string(), toml::Value::Boolean(false));
-            inst.provenance
-                .insert("enabled".to_string(), FieldProvenance::DirMissing { dir });
+            let was = inst.provenance.remove("enabled").map(Box::new);
+            inst.provenance.insert(
+                "enabled".to_string(),
+                FieldProvenance::DirMissing { dir, was },
+            );
         }
     }
 
@@ -1241,7 +1372,7 @@ impl Config {
             .instances
             .iter()
             .filter_map(|inst| match inst.provenance.get("enabled") {
-                Some(FieldProvenance::DirMissing { dir }) => {
+                Some(FieldProvenance::DirMissing { dir, .. }) => {
                     Some((inst.instance_name.clone(), dir.clone()))
                 }
                 _ => None,
@@ -1249,45 +1380,6 @@ impl Config {
             .collect();
         skips.sort();
         skips
-    }
-
-    /// Seed `global_provenance` for every top-level section. Every field
-    /// listed in the span map is `UserToml { line }`; every other field of
-    /// the section — discovered by serializing the section struct and reading
-    /// its keys — is `SerdeDefault`.
-    fn populate_global_provenance(
-        &mut self,
-        global_spans: &provenance::GlobalSpanMap,
-    ) -> Result<()> {
-        // Serialize the whole config once so we can walk each section's
-        // effective keys without reaching into every section struct.
-        let serialized = toml::Value::try_from(&*self)
-            .context("Failed to serialize config for global provenance walk")?;
-        let Some(root) = serialized.as_table() else {
-            return Ok(());
-        };
-        for (section_name, section_value) in root {
-            // Skip processor/analyzer — those are tracked per-instance in the
-            // instances' own provenance maps.
-            if section_name == "processor" || section_name == "analyzer" {
-                continue;
-            }
-            let Some(section_table) = section_value.as_table() else {
-                continue;
-            };
-            let user_fields = global_spans.get(section_name);
-            let mut map = ProvenanceMap::new();
-            for field in section_table.keys() {
-                let source = if let Some(&line) = user_fields.and_then(|f| f.get(field)) {
-                    FieldProvenance::UserToml { line }
-                } else {
-                    FieldProvenance::SerdeDefault
-                };
-                map.insert(field.clone(), source);
-            }
-            self.global_provenance.insert(section_name.clone(), map);
-        }
-        Ok(())
     }
 
     /// Replace sentinel `UserToml { line: 0 }` entries with real line numbers

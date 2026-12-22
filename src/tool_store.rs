@@ -52,7 +52,11 @@ pub const STORE_ENV: &str = "RSCONSTRUCT_TOOL_STORE";
 const GENERATION_PREFIX: &str = "bin.gen-";
 
 /// The prefix of a directory something is still being installed into.
-const TMP_PREFIX: &str = ".tmp-";
+pub const TMP_PREFIX: &str = ".tmp-";
+
+/// The file in the project's tool directory a [`sync`] holds an exclusive
+/// lock on for as long as it runs.
+const SYNC_LOCK: &str = ".sync.lock";
 
 /// One package as the project's tool directory holds it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,6 +248,12 @@ pub fn plan(root: &Path, packages: &BTreeSet<Package>) -> Plan {
             };
             for entry in entries.flatten() {
                 let key = entry.file_name().to_string_lossy().into_owned();
+                // A package another sync is still linking in, not a
+                // leftover: it carries that process's id and is renamed
+                // into place when complete.
+                if key.starts_with(TMP_PREFIX) {
+                    continue;
+                }
                 if !wanted.contains(&(method_name.clone(), key.clone())) {
                     out.stale.push(format!("{method_name} {key}"));
                 }
@@ -297,6 +307,30 @@ pub fn only_selected(
 /// that directory's `bin/`.
 pub type Installer<'a> = dyn Fn(&Package, &Path) -> Result<()> + 'a;
 
+/// The runtime a method's packages are built against, as a short tag
+/// (`ruby3.3.0`, `node127`), or None for a method whose packages stand on
+/// their own (cargo, binary).
+///
+/// A gem or npm package with a native extension is compiled for one
+/// interpreter ABI. The store is shared by every project on the machine
+/// and outlives interpreter upgrades, so its entries are kept apart by
+/// this tag ([`store_entry_name`]): an entry built under the old Ruby was
+/// otherwise linked into projects running the new one, where its
+/// extension fails to load.
+pub type RuntimeAbi<'a> = dyn Fn(&str) -> Result<Option<String>> + 'a;
+
+/// What separates a store entry's package key from its runtime tag. No
+/// package name or version contains it.
+pub const ABI_SEPARATOR: char = '~';
+
+/// The directory name of `pkg` in the store, under its method's directory.
+fn store_entry_name(pkg: &Package, runtime: &RuntimeAbi<'_>) -> Result<String> {
+    Ok(runtime(&pkg.method)?.map_or_else(
+        || pkg.key(),
+        |abi| format!("{}{ABI_SEPARATOR}{abi}", pkg.key()),
+    ))
+}
+
 /// Make the project's tool directory hold exactly `packages`: link in what
 /// is missing (installing it into `store` first when the store lacks it),
 /// remove what nothing wants, and rebuild `bin/`. Calls `on_linked` after
@@ -306,11 +340,24 @@ pub fn sync(
     store: &Path,
     packages: &BTreeSet<Package>,
     install: &Installer<'_>,
+    runtime: &RuntimeAbi<'_>,
     on_linked: &mut dyn FnMut(&Package, bool),
 ) -> Result<()> {
+    // One sync at a time in a project. Two at once took each other's work
+    // apart: one listed the package the other was still linking as stale
+    // and removed it, or swept the other's new `bin` generation away before
+    // it was linked, leaving `bin` dangling and every tool gone.
+    let tools = tools_dir(root);
+    fs::create_dir_all(&tools).with_context(|| format!("Failed to create {}", tools.display()))?;
+    let lock_path = tools.join(SYNC_LOCK);
+    let lock = fs::File::create(&lock_path)
+        .with_context(|| format!("Failed to create {}", lock_path.display()))?;
+    lock.lock()
+        .with_context(|| format!("Failed to lock {}", lock_path.display()))?;
+
     let todo = plan(root, packages);
     for pkg in &todo.missing {
-        let (stored, fresh) = ensure_in_store(store, pkg, install)?;
+        let (stored, fresh) = ensure_in_store(store, pkg, install, runtime)?;
         let dest = package_dir(root, pkg);
         let parent = dest
             .parent()
@@ -329,13 +376,18 @@ pub fn sync(
         })?;
         on_linked(pkg, fresh);
     }
-    let pkgs = tools_dir(root).join(PKGS_DIR);
+    // `bin` first, the stale packages after: `bin` still points into them
+    // until it is rebuilt, so removed first, a sync that stopped in between
+    // (an interrupt, or two packages providing one executable) left every
+    // link dangling and the system's copy of each tool answering instead.
+    rebuild_bin(root, packages)?;
+    let pkgs = tools.join(PKGS_DIR);
     for stale in &todo.stale {
         if let Some((method, key)) = stale.split_once(' ') {
             remove_if_present(&pkgs.join(method).join(key))?;
         }
     }
-    rebuild_bin(root, packages)
+    Ok(())
 }
 
 /// The store's install of `pkg`, installing it first when the store lacks
@@ -347,8 +399,11 @@ fn ensure_in_store(
     store: &Path,
     pkg: &Package,
     install: &Installer<'_>,
+    runtime: &RuntimeAbi<'_>,
 ) -> Result<(PathBuf, bool)> {
-    let dir = store.join(&pkg.method).join(pkg.key());
+    let dir = store
+        .join(&pkg.method)
+        .join(store_entry_name(pkg, runtime)?);
     if dir.is_dir() {
         // `tool cache prune --older-than` goes by this.
         crate::tool_cache::mark_used(&dir)?;
@@ -445,6 +500,36 @@ fn remove_if_present(path: &Path) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e).with_context(|| format!("Failed to remove {}", path.display())),
     }
+}
+
+/// The executables of `pkg` that the project's `bin/` does not hand to this
+/// package: missing there, or an entry that leads somewhere else. Empty for
+/// a package that is not installed, which has no executables to link.
+pub fn unlinked_executables(root: &Path, pkg: &Package) -> Vec<String> {
+    let pkg_bin = package_dir(root, pkg).join(BIN_DIR);
+    let Ok(entries) = fs::read_dir(&pkg_bin) else {
+        return Vec::new();
+    };
+    let bin = tools_dir(root).join(BIN_DIR);
+    let package = Path::new("..")
+        .join(PKGS_DIR)
+        .join(&pkg.method)
+        .join(pkg.key());
+    let mut unlinked: Vec<String> = entries
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|exe| {
+            let entry = bin.join(exe);
+            let linked = if pkg.method == "gem" {
+                fs::read(&entry).is_ok_and(|text| text == gem_launcher(&package, exe).as_bytes())
+            } else {
+                fs::read_link(&entry).is_ok_and(|target| target == package.join(BIN_DIR).join(exe))
+            };
+            !linked
+        })
+        .collect();
+    unlinked.sort();
+    unlinked
 }
 
 /// Rebuild `bin/` from scratch: one entry per executable of every package —
@@ -641,6 +726,9 @@ pub fn augment_env() {
 mod tests {
     use super::*;
 
+    /// No runtime tag: the packages of these tests stand on their own.
+    const NO_RUNTIME: &RuntimeAbi<'static> = &|_| Ok(None);
+
     /// An installer that writes one executable per package into `bin/`,
     /// named after the package (a scoped npm name without its scope, as npm
     /// does), and counts its calls.
@@ -706,7 +794,7 @@ mod tests {
         let mut seen = Vec::new();
         for version in ["0.1.0", "0.2.0", "0.2.0"] {
             let pkgs = set(&[Package::new("cargo", "rssite", version)]);
-            sync(&root, &store, &pkgs, &install, &mut |_, _| {}).unwrap();
+            sync(&root, &store, &pkgs, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
             let target = fs::read_link(tools.join("bin")).expect("bin must be a link");
             let live = generations();
             assert_eq!(live, [target.to_string_lossy().into_owned()]);
@@ -736,7 +824,7 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let install = fake_installer(&calls);
         let old = set(&[Package::new("cargo", "cargo-deny", "0.18.0")]);
-        sync(&root, &store, &old, &install, &mut |_, _| {}).unwrap();
+        sync(&root, &store, &old, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
 
         // The lock moved cargo-deny on and added mdbook; only mdbook is
         // being installed.
@@ -753,7 +841,15 @@ mod tests {
             ])
         );
         assert_eq!(plan(&root, &packages).stale, Vec::<String>::new());
-        sync(&root, &store, &packages, &install, &mut |_, _| {}).unwrap();
+        sync(
+            &root,
+            &store,
+            &packages,
+            &install,
+            NO_RUNTIME,
+            &mut |_, _| {},
+        )
+        .unwrap();
         let bin = root.join(REPO_TOOLS_DIR).join("bin");
         assert_eq!(
             fs::read_to_string(bin.join("cargo-deny")).unwrap(),
@@ -782,11 +878,11 @@ mod tests {
         let v1 = set(&[Package::new("cargo", "rssite", "0.1.14")]);
 
         let mut fresh = Vec::new();
-        sync(&a, &store, &v1, &install, &mut |p, f| {
+        sync(&a, &store, &v1, &install, NO_RUNTIME, &mut |p, f| {
             fresh.push((p.version.clone(), f));
         })
         .unwrap();
-        sync(&b, &store, &v1, &install, &mut |p, f| {
+        sync(&b, &store, &v1, &install, NO_RUNTIME, &mut |p, f| {
             fresh.push((p.version.clone(), f));
         })
         .unwrap();
@@ -812,7 +908,7 @@ mod tests {
 
         let v2 = set(&[Package::new("cargo", "rssite", "0.1.15")]);
         assert_eq!(plan(&a, &v2).stale, vec!["cargo rssite@0.1.14"]);
-        sync(&a, &store, &v2, &install, &mut |_, _| {}).unwrap();
+        sync(&a, &store, &v2, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         assert_eq!(calls.get(), 2);
         assert_eq!(
             fs::read_to_string(exe(&a)).unwrap(),
@@ -843,12 +939,12 @@ mod tests {
             Package::new("cargo", "mdbook", "1.0.0"),
             Package::new("npm", "@scope/tool", "2.0.0"),
         ]);
-        sync(&root, &store, &both, &install, &mut |_, _| {}).unwrap();
+        sync(&root, &store, &both, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         let bin = root.join(REPO_TOOLS_DIR).join("bin");
         assert!(bin.join("mdbook").exists());
 
         let one = set(&[Package::new("cargo", "mdbook", "1.0.0")]);
-        sync(&root, &store, &one, &install, &mut |_, _| {}).unwrap();
+        sync(&root, &store, &one, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         assert!(bin.join("mdbook").exists());
         assert!(
             !root
@@ -872,7 +968,7 @@ mod tests {
             fs::write(prefix.join("partial"), "x")?;
             anyhow::bail!("compile error")
         };
-        let err = sync(&root, &store, &pkgs, &failing, &mut |_, _| {}).unwrap_err();
+        let err = sync(&root, &store, &pkgs, &failing, NO_RUNTIME, &mut |_, _| {}).unwrap_err();
         assert!(format!("{err:#}").contains("compile error"), "{err:#}");
         let leftovers: Vec<_> = fs::read_dir(store.join("cargo")).unwrap().collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
@@ -893,7 +989,7 @@ mod tests {
             Package::new("cargo", "one", "1.0.0"),
             Package::new("npm", "two", "1.0.0"),
         ]);
-        let err = sync(&root, &store, &pkgs, &same_exe, &mut |_, _| {}).unwrap_err();
+        let err = sync(&root, &store, &pkgs, &same_exe, NO_RUNTIME, &mut |_, _| {}).unwrap_err();
         assert!(
             err.to_string().contains("provide the executable tool"),
             "{err}"
@@ -966,7 +1062,7 @@ mod tests {
             Ok(())
         };
         let pkgs = set(&[Package::new("gem", "mdl", "0.12.0")]);
-        sync(&root, &store, &pkgs, &install, &mut |_, _| {}).unwrap();
+        sync(&root, &store, &pkgs, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
 
         let launcher = root.join(REPO_TOOLS_DIR).join("bin/mdl");
         let meta = fs::symlink_metadata(&launcher).unwrap();
@@ -992,7 +1088,7 @@ mod tests {
         // file, so the tool's identity in cache keys (path, size, mtime)
         // does not move.
         let ino = std::os::unix::fs::MetadataExt::ino(&meta);
-        sync(&root, &store, &pkgs, &install, &mut |_, _| {}).unwrap();
+        sync(&root, &store, &pkgs, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         let again = fs::symlink_metadata(&launcher).unwrap();
         assert_eq!(std::os::unix::fs::MetadataExt::ino(&again), ino);
         assert_eq!(again.modified().unwrap(), meta.modified().unwrap());

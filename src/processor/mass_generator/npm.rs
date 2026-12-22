@@ -12,17 +12,6 @@ use crate::processor::{
     Processor, anchor_display_dir, check_command_output, ensure_output_dir, run_in_anchor_dir,
 };
 
-const STAMP_DIR: &str = "out/processor.mass_generator.npm";
-const ROOT_STAMP: &str = "out/processor.mass_generator.npm/root.stamp";
-
-fn stamp_path(anchor_dir: &Path) -> PathBuf {
-    if anchor_dir.as_os_str().is_empty() {
-        return PathBuf::from(ROOT_STAMP);
-    }
-    let flat = anchor_dir.to_string_lossy().replace('/', "_");
-    Path::new(STAMP_DIR).join(format!("{flat}.stamp"))
-}
-
 /// The files `npm install` reads besides `package.json`, all in the package
 /// directory itself: the lockfiles and the per-package npm config.
 const INSTALL_SIBLINGS: &[&str] = &["package-lock.json", "npm-shrinkwrap.json", ".npmrc"];
@@ -117,7 +106,7 @@ impl Processor for NpmProcessor {
             let anchor_dir = crate::processor::parent_dir_or_empty(&anchor);
             let inputs = install_inputs(&anchor, file_index);
             planned.push(PlannedOutput {
-                path: stamp_path(anchor_dir),
+                path: super::install_stamp_path(instance_name, anchor_dir),
                 sources: inputs,
             });
         }

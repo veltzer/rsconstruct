@@ -12,17 +12,6 @@ use crate::processor::{
     Processor, anchor_display_dir, check_command_output, ensure_output_dir, run_in_anchor_dir,
 };
 
-const STAMP_DIR: &str = "out/processor.mass_generator.pip";
-const ROOT_STAMP: &str = "out/processor.mass_generator.pip/root.stamp";
-
-fn stamp_path(anchor_dir: &Path) -> PathBuf {
-    if anchor_dir.as_os_str().is_empty() {
-        return PathBuf::from(ROOT_STAMP);
-    }
-    let flat = anchor_dir.to_string_lossy().replace('/', "_");
-    Path::new(STAMP_DIR).join(format!("{flat}.stamp"))
-}
-
 /// The file a requirements line pulls in, if it is one of pip's include
 /// options: `-r other.txt`, `--requirement other.txt`, `-c constraints.txt`,
 /// `--constraint constraints.txt`, with a space, `=` or (short form) nothing
@@ -168,7 +157,7 @@ impl Processor for PipProcessor {
             let mut sources = vec![anchor.clone()];
             sources.extend(included_requirement_files(&anchor)?);
             planned.push(PlannedOutput {
-                path: stamp_path(&anchor_dir),
+                path: super::install_stamp_path(instance_name, &anchor_dir),
                 sources,
             });
         }

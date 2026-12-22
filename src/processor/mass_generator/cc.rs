@@ -21,8 +21,8 @@ use crate::processor::{Processor, anchor_display_dir, check_command_output, run_
 #[serde(deny_unknown_fields)]
 pub struct CcLibraryDef {
     pub name: String,
-    #[serde(default = "default_cc_lib_type")]
-    pub lib_type: String,
+    #[serde(default)]
+    pub lib_type: CcLibType,
     pub sources: Vec<String>,
     #[serde(default)]
     pub include_dirs: Vec<String>,
@@ -34,8 +34,27 @@ pub struct CcLibraryDef {
     pub ldflags: Vec<String>,
 }
 
-fn default_cc_lib_type() -> String {
-    "shared".into()
+/// What a library target is built as. An enum, so a manifest that says
+/// `lib_type: dynamic` is refused when it is read: as a free string, any
+/// value but the three known ones built neither library, and the programs
+/// linking it failed later on a file nobody had been asked to make.
+#[derive(Debug, Default, Deserialize, Serialize, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum CcLibType {
+    #[default]
+    Shared,
+    Static,
+    Both,
+}
+
+impl CcLibType {
+    const fn builds_shared(self) -> bool {
+        matches!(self, Self::Shared | Self::Both)
+    }
+
+    const fn builds_static(self) -> bool {
+        matches!(self, Self::Static | Self::Both)
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -330,18 +349,22 @@ impl CcProcessor {
 
     /// Object file path for a source, mirroring the manifest-relative source
     /// path under the target's obj dir so equal stems in different directories
-    /// (`src1/util.c`, `src2/util.c`) cannot collide. `..`/`.` components are
-    /// dropped to keep the object inside the obj dir.
+    /// (`src1/util.c`, `src2/util.c`) cannot collide. The source's extension
+    /// stays in the name (`util.c.o`), so `util.c` and `util.cpp` of one
+    /// target do not collide either: named `util.o` both, the second
+    /// compile overwrote the first and the link lost its symbols.
+    /// `..`/`.` components are dropped to keep the object inside the obj dir.
     fn object_path_for(target_obj_dir: &Path, source_rel: &str) -> PathBuf {
-        let mut rel: PathBuf = Path::new(source_rel)
+        let rel: PathBuf = Path::new(source_rel)
             .components()
             .filter_map(|c| match c {
                 std::path::Component::Normal(p) => Some(p),
                 _ => None,
             })
             .collect();
-        rel.set_extension("o");
-        target_obj_dir.join(rel)
+        let mut name = rel.into_os_string();
+        name.push(".o");
+        target_obj_dir.join(name)
     }
 
     /// Build a shared library from object files.
@@ -454,10 +477,13 @@ impl CcProcessor {
     /// Output goes under `out/processor.mass_generator.cc/<relative-path-to-cc.yaml-dir>/`.
     fn output_dir_for(yaml_path: &Path) -> PathBuf {
         let anchor_dir = crate::processor::parent_dir_or_empty(yaml_path);
+        let root = PathBuf::from(crate::config::under_build_output_dir(
+            "processor.mass_generator.cc",
+        ));
         if anchor_dir.as_os_str().is_empty() {
-            PathBuf::from("out/processor.mass_generator.cc")
+            root
         } else {
-            Path::new("out/processor.mass_generator.cc").join(anchor_dir)
+            root.join(anchor_dir)
         }
     }
 
@@ -479,8 +505,8 @@ impl CcProcessor {
         let mut lib_sources_by_name: BTreeMap<String, Vec<PathBuf>> = BTreeMap::new();
 
         for lib in &manifest.libraries {
-            let build_shared = matches!(lib.lib_type.as_str(), "shared" | "both");
-            let build_static = matches!(lib.lib_type.as_str(), "static" | "both");
+            let build_shared = lib.lib_type.builds_shared();
+            let build_static = lib.lib_type.builds_static();
             let target_obj_dir = obj_dir.join(&lib.name);
 
             let mut lib_sources = vec![yaml_path.to_path_buf()];
@@ -570,8 +596,8 @@ impl CcProcessor {
 
         // Build libraries
         for lib in &manifest.libraries {
-            let build_shared = matches!(lib.lib_type.as_str(), "shared" | "both");
-            let build_static = matches!(lib.lib_type.as_str(), "static" | "both");
+            let build_shared = lib.lib_type.builds_shared();
+            let build_static = lib.lib_type.builds_static();
             let target = lib.target_flags(build_shared);
 
             let target_obj_dir = obj_dir.join(&lib.name);

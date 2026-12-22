@@ -20,6 +20,12 @@ Templates use the [Tera](https://keats.github.io/tera/) templating engine and ca
 `load_python` runs the interpreter named by [`[build] python`](../../configuration.md#build)
 (default `python`).
 
+The `path` (and a `glob` pattern) of such a call must be a string literal:
+the files a template reads are found by reading the template, before it is
+rendered, and they become its dependencies. A path built from a variable or
+an expression (`load_python(path=dir ~ "/x.py")`) cannot be found that way
+and is an error, where it used to be a dependency silently left out.
+
 ### Loading Lua config
 
 ```jinja2

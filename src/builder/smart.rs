@@ -1,19 +1,13 @@
 use anyhow::{Context, Result, bail};
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::fs;
 
 use crate::registries::{all_pnames, find_plugin, parse_name};
 
 const CONFIG_FILE: &str = "rsconstruct.toml";
 
-/// Say what a command did: `json` on one line under `--json`, else `text`.
-fn report(text: &str, json: &serde_json::Value) {
-    if crate::json_output::is_json_mode() {
-        println!("{json}");
-    } else {
-        println!("{text}");
-    }
-}
+use crate::output::report;
 
 /// Load rsconstruct.toml as a `toml_edit` document.
 fn load_doc() -> Result<toml_edit::DocumentMut> {
@@ -231,17 +225,38 @@ pub fn enable_all() -> Result<()> {
     let mut doc = load_doc()?;
     let table = processor_table(&mut doc)?;
     let mut count = 0;
+    // A processor with required fields (a command to run, the outputs it
+    // writes) cannot be enabled by an empty section: the config would then
+    // fail to load, for this command and every other one. Those are left
+    // out and named, to be added with `processor add`, which asks for the
+    // fields.
+    let mut skipped: Vec<String> = Vec::new();
 
     for name in all_pnames() {
+        let required = crate::config::ProcessorConfig::must_fields_for(&name).unwrap_or_default();
+        if !required.is_empty() {
+            if !has_section(table, "processor", &name) {
+                skipped.push(format!("{name} (needs {})", required.join(", ")));
+            }
+            continue;
+        }
         if add_section(table, "processor", &name)? {
             count += 1;
         }
     }
 
     save_doc(&doc)?;
+    let mut text = format!("Added {count} processor sections to {CONFIG_FILE}.");
+    if !skipped.is_empty() {
+        let _ = write!(
+            text,
+            "\nNot added, because they have required fields:\n  {}",
+            skipped.join("\n  ")
+        );
+    }
     report(
-        &format!("Added {count} processor sections to {CONFIG_FILE}."),
-        &serde_json::json!({ "added": count }),
+        &text,
+        &serde_json::json!({ "added": count, "skipped": skipped }),
     );
     Ok(())
 }

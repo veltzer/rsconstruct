@@ -195,6 +195,12 @@ pub struct Wanted {
     pub gem: BTreeSet<String>,
     pub npm: BTreeSet<String>,
     pub binary: BTreeSet<String>,
+    /// `[dependencies]` requests that name their own version (`pkg@1.2.0`),
+    /// as `(method, name) -> version`. The lock does not pin them, the
+    /// config does; they are checked against what is installed all the
+    /// same, or a version edited in rsconstruct.toml passed every check
+    /// while the old one kept running.
+    pub versioned: BTreeMap<(String, String), String>,
 }
 
 impl Wanted {
@@ -310,7 +316,11 @@ pub fn collect_wanted(
         ("npm", &deps.npm),
     ] {
         for package in list {
-            wanted.add(method, package);
+            if !wanted.add(method, package)
+                && let Some((name, version)) = split_versioned(method, package)
+            {
+                wanted.versioned.insert((method.to_string(), name), version);
+            }
         }
     }
     // npm installs a Node project's packages and they run on node, so the
@@ -866,14 +876,36 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
             .get(&(method.to_string(), name.to_string()))
             .map(|versions| versions.join(", "))
     };
+    // The right version in `pkgs/` is not yet a tool that runs: the build
+    // finds tools through `bin/`, and with an entry missing there (a sync
+    // that stopped half way, a link removed by hand) the machine's copy of
+    // the tool answers instead, at whatever version it has.
+    let judge = |method: &str, name: &str, locked: &str| -> Option<Option<String>> {
+        let have = project_version(method, name);
+        if have.as_deref() != Some(locked) {
+            return Some(have);
+        }
+        let package = crate::tool_store::Package::new(method, name, locked);
+        let unlinked = crate::tool_store::unlinked_executables(Path::new("."), &package);
+        (!unlinked.is_empty()).then(|| {
+            Some(format!(
+                "{locked}, but not linked into the project's tool bin/: {}",
+                unlinked.join(", ")
+            ))
+        })
+    };
     for method in ["cargo", "gem", "npm"] {
         for name in wanted.names(method) {
-            if let Some(locked) = lock.versions(method).get(name) {
-                let have = project_version(method, name);
-                if have.as_ref() != Some(locked) {
-                    push(method, name, locked, have);
-                }
+            if let Some(locked) = lock.versions(method).get(name)
+                && let Some(have) = judge(method, name, locked)
+            {
+                push(method, name, locked, have);
             }
+        }
+    }
+    for ((method, name), version) in &wanted.versioned {
+        if let Some(have) = judge(method, name, version) {
+            push(method, name, version, have);
         }
     }
     for name in &wanted.binary {
@@ -885,7 +917,10 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
                 (version.clone(), installed_deb_version(ctx, package))
             }
             _ => match binary_version(pin) {
-                Some(version) => (version, project_version("binary", name)),
+                Some(version) => match judge("binary", name, &version) {
+                    Some(have) => (version, have),
+                    None => continue,
+                },
                 None => continue,
             },
         };

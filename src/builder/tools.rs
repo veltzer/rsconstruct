@@ -339,11 +339,24 @@ fn apply_project_tools(
     let install = |pkg: &crate::tool_store::Package, prefix: &std::path::Path| {
         crate::tools::install_into_prefix(pkg, prefix, &ctx)
     };
+    // Asked once per method however many packages it has: each answer is a
+    // subprocess.
+    let abis: std::cell::RefCell<std::collections::BTreeMap<String, Option<String>>> =
+        std::cell::RefCell::default();
+    let runtime = |method: &str| -> Result<Option<String>> {
+        if let Some(known) = abis.borrow().get(method) {
+            return Ok(known.clone());
+        }
+        let abi = crate::tools::runtime_abi(method)?;
+        abis.borrow_mut().insert(method.to_string(), abi.clone());
+        Ok(abi)
+    };
     crate::tool_store::sync(
         std::path::Path::new("."),
         &store,
         &tools.packages,
         &install,
+        &runtime,
         &mut |pkg, fresh| {
             let how = if fresh {
                 "installed into the tool store, then linked"

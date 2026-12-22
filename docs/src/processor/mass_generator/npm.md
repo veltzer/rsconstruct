@@ -13,12 +13,12 @@ sit next to it. The package's own `.js`/`.ts` sources and nested packages
 are not inputs — editing them changes nothing about what gets installed, so
 it must not re-run the install. After a successful install it writes a
 deterministic install stamp, `out/processor.mass_generator.npm/root.stamp` for a
-root `package.json` (or `<dir>.stamp` with `/` turned into `_` otherwise).
+root `package.json` (or `in/<dir>/install.stamp` otherwise).
 
 ## Source Files
 
 - Input: `**/package.json` (plus the sibling `package-lock.json`, `npm-shrinkwrap.json`, `.npmrc`)
-- Output: the install stamp `out/processor.mass_generator.npm/<dir>.stamp`
+- Output: the install stamp `out/processor.mass_generator.npm/in/<dir>/install.stamp`
 
 ## Configuration
 

@@ -28,10 +28,10 @@ src/exercises/foo/cc.yaml defines:
   program "main" from main.c, links mymath
 
 Build produces:
-  out/processor.mass_generator.cc/src/exercises/foo/obj/mymath/math.o
-  out/processor.mass_generator.cc/src/exercises/foo/obj/mymath/utils.o
+  out/processor.mass_generator.cc/src/exercises/foo/obj/mymath/math.c.o
+  out/processor.mass_generator.cc/src/exercises/foo/obj/mymath/utils.c.o
   out/processor.mass_generator.cc/src/exercises/foo/lib/libmymath.a
-  out/processor.mass_generator.cc/src/exercises/foo/obj/main/main.o
+  out/processor.mass_generator.cc/src/exercises/foo/obj/main/main.c.o
   out/processor.mass_generator.cc/src/exercises/foo/bin/main
 ```
 
@@ -53,7 +53,7 @@ include_dirs: [include]  # Global -I paths (relative to cc.yaml location; unset:
 # Library definitions
 libraries:
   - name: mymath
-    lib_type: shared   # shared (.so) | static (.a) | both
+    lib_type: shared   # shared (.so) | static (.a) | both; any other value is an error
     sources: [src/math.c, src/utils.c]
     include_dirs: [include]  # Additional -I for this library
     cflags: []               # Additional C flags
@@ -123,7 +123,7 @@ Output is placed under `out/processor.mass_generator.cc/<cc.yaml-relative-dir>/`
 ```text
 out/processor.mass_generator.cc/<cc.yaml-dir>/
   obj/<target_name>/    # Object files per target
-    file.o
+    file.c.o            # the source's name plus .o
   lib/                  # Libraries
     lib<name>.a
     lib<name>.so
@@ -135,7 +135,9 @@ out/processor.mass_generator.cc/<cc.yaml-dir>/
 
 ### Compile + Link (default)
 
-Each source is compiled to a `.o` file, then targets are linked from objects.
+Each source is compiled to a `.o` file named after it (`util.c` becomes
+`util.c.o`, so `util.c` and `util.cpp` in one target do not collide), then
+targets are linked from objects.
 This provides incremental rebuilds — only changed sources are recompiled.
 
 ### Single Invocation
@@ -226,9 +228,9 @@ programs:
 Running `rsconstruct build` produces:
 
 ```text
-out/processor.mass_generator.cc/exercises/math/obj/math/math.o
+out/processor.mass_generator.cc/exercises/math/obj/math/math.c.o
 out/processor.mass_generator.cc/exercises/math/lib/libmath.a
-out/processor.mass_generator.cc/exercises/math/obj/main/main.o
+out/processor.mass_generator.cc/exercises/math/obj/main/main.c.o
 out/processor.mass_generator.cc/exercises/math/bin/main
 ```
 

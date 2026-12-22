@@ -18,7 +18,7 @@ such as an example project in a subdirectory with its own `uv.lock`.
 Discovers `uv.lock` files and runs `uv sync` in each one's directory, which
 creates or updates the `.venv` beside it. After a successful sync it writes
 an install stamp, `out/processor.mass_generator.uv/root.stamp` for a root
-`uv.lock` (or `<dir>.stamp` with `/` turned into `_` otherwise). The lock and
+`uv.lock` (or `in/<dir>/install.stamp` otherwise). The lock and
 the `pyproject.toml` beside it are the inputs, so the environment is synced
 again only when one of them (or a `dep_inputs` file) changes.
 
@@ -33,7 +33,7 @@ declare: `sandbox_writable = ["<dir>/.venv"]`.
 ## Source Files
 
 - Input: `**/uv.lock` and the `pyproject.toml` beside each
-- Output: the install stamp `out/processor.mass_generator.uv/<dir>.stamp`
+- Output: the install stamp `out/processor.mass_generator.uv/in/<dir>/install.stamp`
 
 ## Configuration
 

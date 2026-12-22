@@ -83,7 +83,7 @@ fn value_to_toml_inline_table() {
     let mut table = toml::map::Map::new();
     table.insert("key".into(), toml::Value::String("value".into()));
     let value = toml::Value::Table(table);
-    assert_eq!(value_to_toml_inline(&value), "{ key = \"value\" }");
+    assert_eq!(value_to_toml_inline(&value), "{ \"key\" = \"value\" }");
 }
 
 // Tests for remove_vars_section
@@ -96,6 +96,25 @@ fn remove_vars_section_basic() {
     assert!(!result.contains("foo = \"bar\""));
     assert!(result.contains("[other]"));
     assert!(result.contains("key = \"value\""));
+}
+
+/// The header of the table after `[vars]` may be indented; it is not part
+/// of the section.
+#[test]
+fn remove_vars_section_keeps_an_indented_next_header() {
+    let content = "[a]\nx = 1\n[vars]\nv = 2\n  [b]\ny = 3\n";
+    let result = remove_vars_section(content).unwrap();
+    assert_eq!(result, "[a]\nx = 1\n\n\n  [b]\ny = 3\n");
+}
+
+/// A table's keys are written quoted, so a key with a dot or a space
+/// survives as one key.
+#[test]
+fn value_to_toml_inline_quotes_table_keys() {
+    let value: toml::Value = toml::from_str("t = { \"a.b\" = 1, \"c d\" = 2 }").unwrap();
+    let inline = value_to_toml_inline(&value["t"]);
+    let back: toml::Value = toml::from_str(&format!("t = {inline}")).unwrap();
+    assert_eq!(back, value);
 }
 
 #[test]
@@ -698,6 +717,7 @@ fn path_sensitive_checkers_default_output_depends_on_input_name() {
         "processor.checker.pylint",
         "processor.checker.mypy",
         "processor.checker.iluacheck",
+        "processor.explicit.generic",
     ] {
         assert_eq!(resolve(pname, ""), Some(true), "{pname} default");
         assert_eq!(
@@ -1656,4 +1676,33 @@ fn vars_must_be_a_table_with_a_header() {
         let err = remove_vars_section(content).unwrap_err().to_string();
         assert!(err.contains("[vars] table"), "{content}: {err}");
     }
+}
+
+/// A path written with a leading `./` is the same path without it.
+#[test]
+fn path_fields_lose_their_leading_dot_slash() {
+    let mut config = crate::config::Config::default();
+    config.build.output_dir = "./build".to_string();
+    config.processor = crate::config::ProcessorConfig::from_toml(
+        &toml::from_str::<toml::Value>(
+            "[checker.ruff]\nsrc_dirs = [\"./src\", \"././lib\", \"./\", \"plain\"]\nsrc_files = [\"./x.py\"]\n",
+        )
+        .unwrap(),
+    );
+    config.normalize_paths();
+    assert_eq!(config.build.output_dir, "build");
+    let table = config.processor.instances[0]
+        .config_toml
+        .as_table()
+        .unwrap();
+    let strings = |field: &str| -> Vec<String> {
+        table[field]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(strings("src_dirs"), ["src", "lib", ".", "plain"]);
+    assert_eq!(strings("src_files"), ["x.py"]);
 }

@@ -29,18 +29,26 @@ pub fn run(config: &SymlinkInstallConfig) -> Result<()> {
 
     for (source, target) in config.sources.iter().zip(&config.targets) {
         let target = crate::platform::expand_tilde(target);
-        println!("{} → {}", color::bold(source), color::bold(&target));
+        crate::output::info(&format!(
+            "{} → {}",
+            color::bold(source),
+            color::bold(&target)
+        ));
         let (c, u, n) = install_dir(Path::new(source), Path::new(&target), Path::new(source))?;
         total_created += c;
         total_updated += u;
         total_unchanged += n;
     }
 
-    println!(
-        "{}",
-        color::green(&format!(
+    crate::output::report(
+        &color::green(&format!(
             "Symlink install: {total_created} created, {total_updated} updated, {total_unchanged} unchanged"
-        ))
+        )),
+        &serde_json::json!({
+            "created": total_created,
+            "updated": total_updated,
+            "unchanged": total_unchanged,
+        }),
     );
     Ok(())
 }
@@ -109,11 +117,19 @@ fn install_dir(
 
             match install_symlink(&abs_source, &target_path)? {
                 LinkResult::Created => {
-                    println!("  {} {}", color::green("created"), relative.display());
+                    crate::output::info(&format!(
+                        "  {} {}",
+                        color::green("created"),
+                        relative.display()
+                    ));
                     created += 1;
                 }
                 LinkResult::Updated => {
-                    println!("  {} {}", color::cyan("updated"), relative.display());
+                    crate::output::info(&format!(
+                        "  {} {}",
+                        color::cyan("updated"),
+                        relative.display()
+                    ));
                     updated += 1;
                 }
                 LinkResult::Unchanged => {

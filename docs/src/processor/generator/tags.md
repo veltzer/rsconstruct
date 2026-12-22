@@ -55,6 +55,13 @@ tags/
 
 The tags processor is only auto-detected when `tags_dir` contains `.txt` files.
 
+A project with no `tags/` directory has no allowlist, and any tag passes.
+A `tags_dir` set in the config must exist: naming a directory that is not
+there is a configuration error, not a way to turn the allowlist off.
+
+The files validated are those with one of the processor's `src_extensions`
+(`.md` by default), in the build and in `rsconstruct tag check` alike.
+
 ## Build-Time Validation
 
 During every build, the tags processor runs the following checks. Any failure

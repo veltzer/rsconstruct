@@ -49,6 +49,11 @@ dep_inputs = []                      # Additional files that trigger rebuilds wh
 | `dep_inputs` | string[] | `[]` | Extra files whose changes trigger rebuilds |
 | `required_tools` | string[] | `[]` | Extra tools the build needs on PATH beyond the built-in ones (e.g. what a wrapper script shells out to); checked before building and covered by `tool install` and version locking |
 
+Each source file's PDF is taken from what the upstream processor declares:
+the file under `source_output_dir` whose path is the longest tail of the
+source's path, so an upstream `src_dirs` of any depth (`marp`, or
+`slides/marp`) is followed without being repeated here.
+
 ## Batch support
 
 Each directory is merged individually, producing its own output file. Merges run one at a time (`max_jobs` is capped at 1).

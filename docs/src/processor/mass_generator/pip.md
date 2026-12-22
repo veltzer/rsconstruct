@@ -11,14 +11,14 @@ A Rust alternative is [uv](uv.md).
 Discovers `requirements.txt` files in the project and runs `pip install -r`
 in each file's directory. After a successful install it writes a deterministic
 install stamp, `out/processor.mass_generator.pip/root.stamp` for a root
-`requirements.txt` (or `<dir>.stamp` with `/` turned into `_` otherwise), so
+`requirements.txt` (or `in/<dir>/install.stamp` otherwise), so
 dependencies are only reinstalled when `requirements.txt` (or a `dep_inputs`
 file) changes.
 
 ## Source Files
 
 - Input: `**/requirements.txt`
-- Output: the install stamp `out/processor.mass_generator.pip/<dir>.stamp`
+- Output: the install stamp `out/processor.mass_generator.pip/in/<dir>/install.stamp`
 
 ## Configuration
 

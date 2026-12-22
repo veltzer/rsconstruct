@@ -213,7 +213,21 @@ pub fn write_record(root: &Path, current: &BTreeSet<PathBuf>) -> Result<()> {
         fs::create_dir_all(dir)
             .with_context(|| format!("Failed to create directory {}", dir.display()))?;
     }
-    fs::write(&record, text).with_context(|| format!("Failed to write {}", record.display()))
+    // Written beside the record and renamed over it: a build killed, or a
+    // disk filled, in the middle of a plain write left half a JSON
+    // document, and every full build after that failed reading it.
+    let tmp = record.with_extension(format!("json.tmp-{}", std::process::id()));
+    fs::write(&tmp, text).with_context(|| format!("Failed to write {}", tmp.display()))?;
+    fs::rename(&tmp, &record)
+        .with_context(|| format!("Failed to move {} to {}", tmp.display(), record.display()))
+}
+
+/// The outputs the last full build under `root` recorded, relative to
+/// `root`; empty when there has been none.
+pub fn recorded_outputs(root: &Path) -> Result<BTreeSet<PathBuf>> {
+    Ok(load(&root.join(RECORD_FILE))?
+        .map(|stamps| stamps.into_keys().collect())
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

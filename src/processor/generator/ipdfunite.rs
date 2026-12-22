@@ -18,7 +18,7 @@ fn default_ipdfunite_source_ext() -> String {
 }
 
 fn default_ipdfunite_source_output_dir() -> String {
-    "out/processor.generator.marp".into()
+    crate::config::under_build_output_dir("processor.generator.marp")
 }
 
 #[derive(Debug, Deserialize, Serialize, Clone)]
@@ -38,7 +38,7 @@ impl Default for IpdfuniteConfig {
         Self {
             source_dir: "marp/courses".into(),
             source_ext: ".md".into(),
-            source_output_dir: "out/processor.generator.marp".into(),
+            source_output_dir: crate::config::under_build_output_dir("processor.generator.marp"),
             standard: StandardConfig::default(),
         }
     }
@@ -281,12 +281,15 @@ impl Processor for IpdfuniteProcessor {
             let inputs: Vec<PathBuf> = source_files
                 .iter()
                 .map(|src| {
-                    super::output_path(
-                        src,
-                        &upstream_scan_dirs,
-                        &self.config.source_output_dir,
-                        "pdf",
-                    )
+                    super::pdfunite::upstream_pdf(file_index, src, &self.config.source_output_dir)
+                        .unwrap_or_else(|| {
+                            super::output_path(
+                                src,
+                                &upstream_scan_dirs,
+                                &self.config.source_output_dir,
+                                "pdf",
+                            )
+                        })
                 })
                 .chain(extra.iter().cloned())
                 .collect();

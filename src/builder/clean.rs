@@ -305,7 +305,10 @@ impl Builder {
             bail!("git clean failed:\n{stderr}");
         }
 
-        println!("{}", color::green("Hardclean completed!"));
+        crate::output::report(
+            &color::green("Hardclean completed!"),
+            &serde_json::json!({ "cleaned": true }),
+        );
         Ok(())
     }
 
@@ -394,6 +397,30 @@ impl Builder {
         Ok(unknown_files)
     }
 
+    /// Remove the directories that removing `files` left empty, deepest
+    /// first, up the whole parent chain of each. Returns how many went.
+    fn remove_emptied_parents(files: &[PathBuf]) -> usize {
+        let mut dirs_to_check: HashSet<PathBuf> = HashSet::new();
+        for path in files {
+            let mut current = path.parent();
+            while let Some(dir) = current {
+                if dir == std::path::Path::new("") {
+                    break;
+                }
+                dirs_to_check.insert(dir.to_path_buf());
+                current = dir.parent();
+            }
+        }
+        let mut sorted_dirs: Vec<PathBuf> = dirs_to_check.into_iter().collect();
+        // Sort by depth descending so we remove leaf dirs first
+        sorted_dirs.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
+        // Removing succeeds only for an empty directory.
+        sorted_dirs
+            .iter()
+            .filter(|dir| fs::remove_dir(dir).is_ok())
+            .count()
+    }
+
     /// Remove files not tracked by git and not known as `RSConstruct` build outputs.
     /// Lists them when `force` is false, deletes them when it is true. The
     /// CLI deletes unless `--dry-run` is given.
@@ -439,13 +466,20 @@ impl Builder {
 
         unknown_files.sort();
 
+        let listed: Vec<String> = unknown_files
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect();
         if unknown_files.is_empty() {
-            println!("{}", color::green("No unknown files found."));
+            crate::output::report(
+                &color::green("No unknown files found."),
+                &serde_json::json!({ "unknown": listed, "removed": 0 }),
+            );
             return Ok(());
         }
 
         if force {
-            println!("{}", color::bold("Removing unknown files..."));
+            crate::output::info(&color::bold("Removing unknown files..."));
             let mut removed = 0usize;
             let mut failed: Vec<String> = Vec::new();
             for path in &unknown_files {
@@ -453,62 +487,48 @@ impl Builder {
                     failed.push(format!("{}: {e}", path.display()));
                 } else {
                     if verbose {
-                        println!("  {}", path.display());
+                        crate::output::info(&format!("  {}", path.display()));
                     }
                     removed += 1;
                 }
             }
 
-            // Clean up empty parent directories (bottom-up).
-            // Walk the full parent chain of each removed file so that
-            // nested empty directories are cleaned up too.
-            let mut dirs_to_check: HashSet<PathBuf> = HashSet::new();
-            for path in &unknown_files {
-                let mut current = path.parent();
-                while let Some(dir) = current {
-                    if dir == std::path::Path::new("") {
-                        break;
-                    }
-                    dirs_to_check.insert(dir.to_path_buf());
-                    current = dir.parent();
-                }
-            }
-            let mut sorted_dirs: Vec<PathBuf> = dirs_to_check.into_iter().collect();
-            // Sort by depth descending so we remove leaf dirs first
-            sorted_dirs.sort_by_key(|b| std::cmp::Reverse(b.components().count()));
-            let mut dirs_removed = 0usize;
-            for dir in &sorted_dirs {
-                // Try to remove — only succeeds if empty
-                if fs::remove_dir(dir).is_ok() {
-                    dirs_removed += 1;
-                }
-            }
+            let dirs_removed = Self::remove_emptied_parents(&unknown_files);
 
             let mut summary = format!("Removed {removed} unknown file(s)");
             if dirs_removed > 0 {
                 let _ = write!(summary, ", {dirs_removed} empty dir(s)");
             }
             if !failed.is_empty() {
-                println!("{summary}");
+                crate::output::info(&summary);
                 bail!(
                     "Failed to remove {} unknown file(s):\n  {}",
                     failed.len(),
                     failed.join("\n  ")
                 );
             }
-            println!("{}", color::green(&summary));
-        } else {
-            println!(
-                "{}",
-                color::bold(&format!("Found {} unknown file(s):", unknown_files.len()))
+            crate::output::report(
+                &color::green(&summary),
+                &serde_json::json!({
+                    "unknown": listed,
+                    "removed": removed,
+                    "dirs_removed": dirs_removed,
+                }),
             );
-            for path in &unknown_files {
-                println!("  {}", path.display());
+        } else {
+            let mut text = color::bold(&format!("Found {} unknown file(s):", unknown_files.len()))
+                .into_owned();
+            for path in &listed {
+                let _ = write!(text, "\n  {path}");
             }
-            println!();
-            println!(
-                "{}",
+            let _ = write!(
+                text,
+                "\n\n{}",
                 color::dim("This is a dry run. Run without --dry-run to delete them.")
+            );
+            crate::output::report(
+                &text,
+                &serde_json::json!({ "unknown": listed, "removed": 0 }),
             );
         }
 
@@ -570,7 +590,7 @@ fn remove_empty_ancestors(candidates: &HashSet<PathBuf>, verbose: bool) -> usize
         if fs::remove_dir(dir).is_ok() {
             removed += 1;
             if verbose {
-                println!("Removed empty directory: {}", dir.display());
+                crate::output::info(&format!("Removed empty directory: {}", dir.display()));
             }
         }
     }

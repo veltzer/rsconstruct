@@ -1088,6 +1088,34 @@ fn exec_inherited_env(argv: &[&str], env: &[(&str, &str)], verbose: bool) -> any
     Ok(())
 }
 
+/// The runtime the packages of `method` are built against, for the tool
+/// store's entry names (see `tool_store::RuntimeAbi`): Ruby's ABI version
+/// for gems, Node's module ABI for npm packages, None for the rest.
+pub fn runtime_abi(method: &str) -> anyhow::Result<Option<String>> {
+    use anyhow::Context as _;
+    let (prefix, argv): (&str, &[&str]) = match method {
+        "gem" => (
+            "ruby",
+            &["ruby", "-e", "print RbConfig::CONFIG['ruby_version']"],
+        ),
+        "npm" => ("node", &["node", "-p", "process.versions.modules"]),
+        _ => return Ok(None),
+    };
+    let out = std::process::Command::new(argv[0])
+        .args(&argv[1..])
+        .output()
+        .with_context(|| format!("failed to spawn: {}", argv.join(" ")))?;
+    let abi = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    if !out.status.success() || abi.is_empty() {
+        anyhow::bail!(
+            "{} did not report the runtime {method} packages are built for: {}",
+            argv.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(Some(format!("{prefix}{abi}")))
+}
+
 /// Remove from `bin` every executable that is not gem `name`'s own.
 ///
 /// `gem install --bindir` writes a binstub for every gem it installs, the
@@ -1254,7 +1282,24 @@ fn fetch_binary(
         add_to_download_cache(download, entry)?;
     }
     for step in &plan.unpack {
-        step.run(verbose)?;
+        if let Err(e) = step.run(verbose) {
+            // With no locked hash to hold the download to (`tool lock`),
+            // unpacking is the first thing that looks at the bytes. What
+            // does not unpack is not the release (a proxy's error page
+            // served with status 200), and left in the cache it would be
+            // handed to every later run instead of asking the server again.
+            if expected_sha256.is_none()
+                && let Some(entry) = cached.as_deref()
+                && let Err(remove) = std::fs::remove_file(entry)
+                && remove.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(e.context(format!(
+                    "and failed to remove the bad download from the cache at {}: {remove}",
+                    entry.display()
+                )));
+            }
+            return Err(e);
+        }
     }
     Ok(FetchedBinary {
         download_sha256,
@@ -1441,8 +1486,16 @@ pub fn lock_binary(
         return Ok(record.pin);
     }
     let base = std::env::temp_dir().join(format!("rsconstruct-lock-{}-{pkg}", std::process::id()));
-    std::fs::create_dir_all(&base)
-        .with_context(|| format!("Failed to create {}", base.display()))?;
+    // Created, never adopted: in a shared `/tmp` a directory of this
+    // predictable name that already exists may be another user's, who can
+    // then swap the download before it is hashed and have their hash
+    // written into the lock.
+    crate::platform::create_private_dir(&base).with_context(|| {
+        format!(
+            "Failed to create the lock work directory {} (remove it if a crashed run left it)",
+            base.display()
+        )
+    })?;
     let result = (|| {
         let fetched = fetch_binary(
             &recipe,

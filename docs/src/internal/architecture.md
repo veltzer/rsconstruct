@@ -101,6 +101,14 @@ with `kill_on_drop(true)` and then awaits a biased `tokio::select!` racing
 the child's exit against a `tokio::sync::watch` interrupt receiver obtained
 from `BuildContext::interrupt_receiver()` (plus an optional timeout arm).
 
+Each child is started in a process group of its own
+(`platform::own_process_group`), and a timeout or an interrupt kills the
+group (`platform::kill_process_group`), not just the child: the compiler
+under `make` or the `node` under `npm` used to run on, still writing
+outputs the build had given up on. A child that is not fed stdin gets
+`/dev/null` for it: a background process group that reads the terminal is
+stopped by the kernel, and a build step has nobody to ask anyway.
+
 Routing through it is also what gives a call site `log_command()`
 (`--show-child-processes`) and, in debug builds, the declared-tools
 assertion that a processor only runs tools its `required_tools()` names.

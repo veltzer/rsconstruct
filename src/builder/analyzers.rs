@@ -344,13 +344,13 @@ impl Builder {
 
         let product_count = graph.products().len();
         if product_count == 0 {
-            println!("No products discovered.");
+            crate::output::info("No products discovered.");
             return Ok(());
         }
 
         // Phase 2: Run dependency analyzers. The analysis is dropped
         // at once: it holds the deps cache, opened again below.
-        self.run_analyzers(ctx, &mut graph, file_index, true)?;
+        self.run_analyzers(ctx, &mut graph, file_index, true, true)?;
 
         // Match the main pipeline: resolve edges and validate, so
         // `analyzer build` and `build` agree on whether the project
@@ -438,11 +438,15 @@ impl Builder {
             let removed = deps_cache
                 .remove_by_analyzer(&analyzer_name)
                 .with_context(|| format!("Failed to remove deps for analyzer '{analyzer_name}'"))?;
-            if removed > 0 {
-                println!("Removed {removed} entries from '{analyzer_name}' analyzer.");
+            let text = if removed > 0 {
+                format!("Removed {removed} entries from '{analyzer_name}' analyzer.")
             } else {
-                println!("No entries found for '{analyzer_name}' analyzer.");
-            }
+                format!("No entries found for '{analyzer_name}' analyzer.")
+            };
+            crate::output::report(
+                &text,
+                &serde_json::json!({ "analyzer": analyzer_name, "removed": removed }),
+            );
         } else {
             // Clear the entire dependency cache
             let deps_file = PathBuf::from(".rsconstruct/deps.redb");
@@ -450,9 +454,15 @@ impl Builder {
                 fs::remove_file(&deps_file).with_context(|| {
                     format!("Failed to remove dependency cache: {}", deps_file.display())
                 })?;
-                println!("Dependency cache cleared.");
+                crate::output::report(
+                    "Dependency cache cleared.",
+                    &serde_json::json!({ "cleared": true }),
+                );
             } else {
-                println!("Dependency cache is already empty.");
+                crate::output::report(
+                    "Dependency cache is already empty.",
+                    &serde_json::json!({ "cleared": false }),
+                );
             }
         }
         Ok(())

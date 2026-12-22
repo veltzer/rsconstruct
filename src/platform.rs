@@ -166,6 +166,27 @@ pub fn interrupt_signal() -> std::io::Result<tokio::signal::unix::Signal> {
     tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
 }
 
+/// Make the child `cmd` starts the leader of a new process group, so that
+/// [`kill_process_group`] can reach everything it goes on to start.
+pub fn own_process_group(cmd: &mut tokio::process::Command) {
+    cmd.process_group(0);
+}
+
+/// Kill every process in the group led by `leader` (a child started after
+/// [`own_process_group`], not yet waited for). A group that is already
+/// gone is not an error: there is nothing left to kill.
+pub fn kill_process_group(leader: u32) {
+    let Ok(pgid) = libc::pid_t::try_from(leader) else {
+        return;
+    };
+    // SAFETY: killpg(2) takes two integers and touches no memory of ours.
+    // The leader has not been waited for, so its id still names its group
+    // and cannot have been given to another process.
+    unsafe {
+        libc::killpg(pgid, libc::SIGKILL);
+    }
+}
+
 /// Whether `metadata` describes an overlayfs whiteout: a character device
 /// with device number 0:0, which overlayfs leaves in its upper directory to
 /// record that a lower file was deleted. Used by the sandbox
