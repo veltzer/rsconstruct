@@ -44,6 +44,7 @@ dep_inputs = []
 | `batch` | bool | `true` | Pass all pairs in one invocation |
 | `args` | string[] | `[]` | Extra arguments prepended before file pairs |
 | `dep_inputs` | string[] | `[]` | Extra files whose changes trigger rebuilds |
+| `output_depends_on_input_name` | bool | `true` | Key cached results by input path as well as content, because the command is handed the paths and may write them into its output. A renamed file is rebuilt instead of restoring the output made for the old name. Set to `false` for a command whose output depends on the input's content alone, so that a rename is a cache hit |
 | `required_tools` | string[] | `[]` | Extra tools the build needs on PATH beyond `command` (what a wrapper script shells out to); checked before building and covered by `tool install` and version locking |
 
 ## Batch support

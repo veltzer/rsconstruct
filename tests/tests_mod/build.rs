@@ -517,11 +517,12 @@ fn build_stops_on_first_error() {
     fs::write(project_path.join("tera.templates/zzz.txt.tera"), "hello").unwrap();
 
     // Build should fail on aaa.txt.tera and stop. Both products are ready
-    // at once, so zzz may already be running when aaa fails — and then it
-    // fails too, since rendering registers every template, the broken one
-    // included. Either way nothing succeeds, and every failure that did
-    // happen is counted and reported with its processor prefix (the
-    // summary used to hard-code a single failure).
+    // at once, so zzz may already be running when aaa fails, and then it
+    // finishes: rendering registers only the templates a template reaches,
+    // so the broken one does not fail its neighbor (it did while every
+    // render registered every template). Every failure that did happen is
+    // counted and reported with its processor prefix (the summary used to
+    // hard-code a single failure).
     let result = run_rsconstruct_json(project_path, &["build"]);
     assert!(!result.exit_success, "Build should fail with bad template");
     assert!(result.failed >= 1, "{result:?}");
@@ -535,8 +536,11 @@ fn build_stops_on_first_error() {
         result.errors
     );
     assert!(
-        result.products.iter().all(|p| p.status == "failed"),
-        "no product may succeed once the first error stops the build: {:?}",
+        result
+            .products
+            .iter()
+            .any(|p| p.product == "tera.templates/aaa.txt.tera" && p.status == "failed"),
+        "the broken template is reported failed: {:?}",
         result.products
     );
 }

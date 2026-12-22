@@ -28,7 +28,7 @@ use crate::remote_cache;
 use crate::tool_lock;
 use anyhow::{Context as _, Result};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -312,7 +312,21 @@ fn create_default_processor(
 pub struct Builder {
     object_store: ObjectStore,
     config: Config,
+    /// The files on disk, without `recorded_outputs`.
     file_index: FileIndex,
+    /// The files on disk that the last full build wrote and nobody has
+    /// touched since (`orphans::unchanged_outputs`), sorted. They are kept
+    /// out of `file_index`: discovery adds an output to its index when a
+    /// product declares it, so one whose product is gone (its source was
+    /// renamed or deleted) is not discovered as a source by the processors
+    /// that consume such files. It used to be, and its consumers then
+    /// built from a file about to be removed: when book-openbook moved its
+    /// songs into per-letter directories on 2026-12-22, the metadata files
+    /// derived from the old paths were still scanned, and 3,500 products
+    /// were built from them and failed. Empty when `[build]
+    /// remove_orphan_outputs` is off: nothing is recorded then, and nothing
+    /// removes such files.
+    recorded_outputs: Vec<PathBuf>,
 }
 
 /// What building the graph prints about its own progress.
@@ -377,16 +391,24 @@ impl Builder {
         })?;
         let (exclude_roots, force_dirs) = config.file_index_walk_dirs();
         let force_refs: Vec<&str> = force_dirs.iter().map(String::as_str).collect();
-        let file_index = FileIndex::build_with_force_dirs(
+        let mut file_index = FileIndex::build_with_force_dirs(
             &force_refs,
             &exclude_roots,
             config.build.warn_symlinks,
         )?;
+        let recorded_outputs =
+            if config.build.remove_orphan_outputs == crate::config::OrphanOutputs::Remove {
+                crate::orphans::unchanged_outputs(Path::new(""), file_index.files())?
+            } else {
+                Vec::new()
+            };
+        file_index.remove_files(&recorded_outputs);
 
         let builder = Self {
             object_store,
             config,
             file_index,
+            recorded_outputs,
         };
         builder.apply_config_to_context(ctx);
         Ok(builder)
@@ -898,6 +920,7 @@ impl Builder {
     /// dependency analysis resolves references against.
     fn discover_products(
         &self,
+        ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         processors: &ProcessorMap,
         active: &[impl AsRef<str>],
@@ -910,7 +933,11 @@ impl Builder {
         // The files the previous round declared; None in round 0.
         let mut routed: Option<FileIndex> = None;
 
-        for pass in 0..=max_passes {
+        // Whether the recorded outputs no product declares were looked at.
+        let mut readmitted = false;
+        let mut pass = 0;
+
+        loop {
             let before = graph.products().len();
             for name in active {
                 let name = name.as_ref();
@@ -929,10 +956,7 @@ impl Builder {
                 }
             }
             let after = graph.products().len();
-            if after == before {
-                break;
-            }
-            if pass == max_passes {
+            if after != before && pass == max_passes {
                 // `max_passes` passes may add products; this one more only
                 // confirms that the files the last of them declared feed
                 // nothing. It found products instead, so the chain is
@@ -956,7 +980,14 @@ impl Builder {
                 .iter()
                 .flat_map(|p| p.outputs.iter().cloned())
                 .collect();
-            let added = file_index.add_virtual_files(&outputs);
+            let mut added = file_index.add_virtual_files(&outputs);
+            if added.is_empty() && !readmitted {
+                // Discovery has settled. The recorded outputs that are
+                // sources after all join now, and it goes on from them.
+                readmitted = true;
+                added = file_index.add_virtual_files(&self.recorded_sources(ctx, graph)?);
+                pass = 0;
+            }
             if added.is_empty() {
                 break;
             }
@@ -972,6 +1003,7 @@ impl Builder {
                 );
             }
             routed = Some(FileIndex::from_paths(added));
+            pass += 1;
         }
 
         let (mut missing_dirs, mut missing_files) =
@@ -1014,6 +1046,55 @@ impl Builder {
              absent files",
             missing.join("\n")
         )))
+    }
+
+    /// The recorded outputs (`Builder::recorded_outputs`) that no product
+    /// in `graph` declares but that are still sources: the files inside a
+    /// product's `output_dirs`, which are declared as a directory and not
+    /// one by one, and the files git tracks (a generator stopped, and its
+    /// last output was kept and committed). The rest are on their way out
+    /// (the next full build removes them, see `crate::orphans`) and stay
+    /// hidden. git is only asked when a recorded output is declared by
+    /// nothing, so a build after which nothing disappeared runs no extra
+    /// process.
+    fn recorded_sources(
+        &self,
+        ctx: &crate::build_context::BuildContext,
+        graph: &BuildGraph,
+    ) -> Result<Vec<PathBuf>> {
+        if self.recorded_outputs.is_empty() {
+            return Ok(Vec::new());
+        }
+        let declared: HashSet<&PathBuf> =
+            graph.products().iter().flat_map(|p| &p.outputs).collect();
+        let dirs: Vec<&Path> = graph
+            .products()
+            .iter()
+            .flat_map(|p| &p.output_dirs)
+            .map(|dir| dir.as_path())
+            .collect();
+        let mut sources = Vec::new();
+        let mut undeclared = Vec::new();
+        for path in &self.recorded_outputs {
+            if declared.contains(path) {
+                continue;
+            }
+            if dirs.iter().any(|dir| path.starts_with(dir)) {
+                sources.push(path.clone());
+            } else {
+                undeclared.push(path);
+            }
+        }
+        if !undeclared.is_empty() {
+            let tracked = crate::orphans::git_tracked(ctx)?;
+            sources.extend(
+                undeclared
+                    .into_iter()
+                    .filter(|path| tracked.contains(*path))
+                    .cloned(),
+            );
+        }
+        Ok(sources)
     }
 
     /// Instance names whose config sets `output_depends_on_input_name`.
@@ -1118,7 +1199,7 @@ impl Builder {
         }
         let t = Instant::now();
         let file_index =
-            self.discover_products(&mut graph, processors, &active_processors, mode)?;
+            self.discover_products(ctx, &mut graph, processors, &active_processors, mode)?;
         graph.key_by_input_paths(&self.processors_keyed_by_input_paths());
         graph.share_dir_inputs(&self.processors_batched_by_dir());
         phase_timings.push(("discover".to_string(), t.elapsed()));

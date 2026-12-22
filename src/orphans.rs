@@ -203,11 +203,39 @@ fn remove_empty_parents(root: &Path, path: &Path) -> Result<()> {
 /// Record the outputs in `current` that exist now under `root`, for the
 /// next full build.
 pub fn write_record(root: &Path, current: &BTreeSet<PathBuf>) -> Result<()> {
-    let stamps: BTreeMap<&PathBuf, Stamp> = current
+    let stamps: BTreeMap<PathBuf, Stamp> = current
         .iter()
-        .filter_map(|path| stamp(&root.join(path)).map(|s| (path, s)))
+        .filter_map(|path| stamp(&root.join(path)).map(|s| (path.clone(), s)))
         .collect();
-    let text = serde_json::to_string(&stamps).expect(crate::errors::JSON_SERIALIZE);
+    write_stamps(root, &stamps)
+}
+
+/// Bring the record under `root` up to date for the outputs in `declared`
+/// and leave its other entries alone: what a build that may not judge
+/// orphans (narrowed, interrupted, stopped by an error) does instead of
+/// [`write_record`]. Such a build still rewrites outputs, and the record
+/// has to say how they look now. Left with the stamp of the last full
+/// build, a rewritten output read as changed by hand: it was kept for good
+/// once its product disappeared, and discovery took it for a source
+/// ([`unchanged_outputs`]). A declared output that is not on disk is
+/// dropped from the record.
+pub fn refresh_record(root: &Path, declared: &BTreeSet<PathBuf>) -> Result<()> {
+    let mut stamps = load(&root.join(RECORD_FILE))?.unwrap_or_default();
+    for path in declared {
+        match stamp(&root.join(path)) {
+            Some(now) => {
+                stamps.insert(path.clone(), now);
+            }
+            None => {
+                stamps.remove(path);
+            }
+        }
+    }
+    write_stamps(root, &stamps)
+}
+
+fn write_stamps(root: &Path, stamps: &BTreeMap<PathBuf, Stamp>) -> Result<()> {
+    let text = serde_json::to_string(stamps).expect(crate::errors::JSON_SERIALIZE);
     let record = root.join(RECORD_FILE);
     if let Some(dir) = record.parent() {
         fs::create_dir_all(dir)
@@ -228,6 +256,30 @@ pub fn recorded_outputs(root: &Path) -> Result<BTreeSet<PathBuf>> {
     Ok(load(&root.join(RECORD_FILE))?
         .map(|stamps| stamps.into_keys().collect())
         .unwrap_or_default())
+}
+
+/// The paths in `candidates` that the last full build under `root` recorded
+/// as outputs and that still look as it left them (same size and
+/// modification time): files rsconstruct wrote and nobody touched since.
+/// Discovery leaves them out of the files on disk
+/// (`Builder::new_with_overrides`): an output reaches the processors that
+/// consume it as its producer's declared output, and one that no product
+/// declares any more must not be picked up as a source on its way to being
+/// removed. A recorded path that changed since is not returned: it was
+/// edited by hand or replaced by a hand-written file, and is a source now.
+pub fn unchanged_outputs(root: &Path, candidates: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    let Some(previous) = load(&root.join(RECORD_FILE))? else {
+        return Ok(Vec::new());
+    };
+    Ok(candidates
+        .iter()
+        .filter(|path| {
+            previous
+                .get(*path)
+                .is_some_and(|recorded| stamp(&root.join(path)) == Some(*recorded))
+        })
+        .cloned()
+        .collect())
 }
 
 #[cfg(test)]
@@ -330,5 +382,66 @@ mod tests {
             PathBuf::from("../other/x"),
         ];
         assert_eq!(tracked(&outputs), set(&["out/a"]));
+    }
+    /// Only a recorded output that still looks as recorded is reported
+    /// unchanged: not a file the record never held, and not one edited
+    /// since.
+    #[test]
+    fn unchanged_outputs_are_the_recorded_files_nobody_touched() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(root.join("out/kept.txt"), "x").unwrap();
+        fs::write(root.join("out/edited.txt"), "x").unwrap();
+        fs::write(root.join("source.txt"), "x").unwrap();
+        let candidates: Vec<PathBuf> = ["out/kept.txt", "out/edited.txt", "source.txt"]
+            .iter()
+            .map(PathBuf::from)
+            .collect();
+        assert!(
+            unchanged_outputs(root, &candidates).unwrap().is_empty(),
+            "no record yet"
+        );
+
+        write_record(root, &set(&["out/kept.txt", "out/edited.txt"])).unwrap();
+        fs::write(root.join("out/edited.txt"), "edited by hand").unwrap();
+        assert_eq!(
+            unchanged_outputs(root, &candidates).unwrap(),
+            vec![PathBuf::from("out/kept.txt")]
+        );
+    }
+    /// A refresh restamps the declared outputs and keeps the rest of the
+    /// record: the rewritten file is an untouched output again, and the
+    /// entry of a product the build did not see is still there.
+    #[test]
+    fn refresh_restamps_declared_outputs_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir_all(root.join("out")).unwrap();
+        fs::write(root.join("out/rebuilt.txt"), "x").unwrap();
+        fs::write(root.join("out/other.txt"), "y").unwrap();
+        fs::write(root.join("out/deleted.txt"), "z").unwrap();
+        let all = ["out/rebuilt.txt", "out/other.txt", "out/deleted.txt"];
+        write_record(root, &set(&all)).unwrap();
+        fs::write(root.join("out/rebuilt.txt"), "rebuilt by a narrowed build").unwrap();
+        fs::remove_file(root.join("out/deleted.txt")).unwrap();
+        let candidates: Vec<PathBuf> = all.iter().map(PathBuf::from).collect();
+        assert_eq!(
+            unchanged_outputs(root, &candidates).unwrap(),
+            vec![PathBuf::from("out/other.txt")]
+        );
+
+        refresh_record(root, &set(&["out/rebuilt.txt", "out/deleted.txt"])).unwrap();
+        assert_eq!(
+            unchanged_outputs(root, &candidates).unwrap(),
+            vec![
+                PathBuf::from("out/rebuilt.txt"),
+                PathBuf::from("out/other.txt")
+            ]
+        );
+        assert_eq!(
+            recorded_outputs(root).unwrap(),
+            set(&["out/rebuilt.txt", "out/other.txt"])
+        );
     }
 }

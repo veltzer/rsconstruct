@@ -700,8 +700,10 @@ fn every_processor_has_a_description() {
 
 /// Python linters and iluacheck judge a file by its path as well as its
 /// content (per-file-ignores, module names, luacheck's `files[...]`
-/// overrides), so they key their results by input path unless the user
-/// turns that off. Other processors keep path-free keys.
+/// overrides), and the three `generic` processors run a user's command
+/// that is handed the paths and may write them into its output, so they
+/// key their results by input path unless the user turns that off. Other
+/// processors keep path-free keys.
 #[test]
 fn path_sensitive_checkers_default_output_depends_on_input_name() {
     let resolve = |pname: &str, user: &str| {
@@ -718,6 +720,8 @@ fn path_sensitive_checkers_default_output_depends_on_input_name() {
         "processor.checker.mypy",
         "processor.checker.iluacheck",
         "processor.explicit.generic",
+        "processor.generator.generic",
+        "processor.mass_generator.generic",
     ] {
         assert_eq!(resolve(pname, ""), Some(true), "{pname} default");
         assert_eq!(

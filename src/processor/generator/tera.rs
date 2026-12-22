@@ -2,11 +2,13 @@ use anyhow::{Context, Result};
 use chrono::Datelike;
 use mlua::LuaSerdeExt;
 use mlua::prelude::*;
+use regex::Regex;
 use serde_json::{Map, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
+use std::sync::{Arc, OnceLock};
 use tera::{Context as TeraContext, Function, Tera, Value as TeraValue, to_value};
 
 use serde::{Deserialize, Serialize};
@@ -44,14 +46,88 @@ impl CtxPtr {
     }
 }
 
+/// The template names `content` refers to with `{% include %}`,
+/// `{% import %}` or `{% extends %}`: every string literal in such a tag, so
+/// the list form (`{% include ["a.tera", "b.tera"] %}`) is covered. Tera
+/// takes only literals there. A tag inside a comment or a raw block is
+/// reported too: registering a template nothing uses costs a parse and
+/// changes no output.
+fn referenced_templates(content: &str) -> Vec<&str> {
+    static TAG_RE: OnceLock<Regex> = OnceLock::new();
+    static LITERAL_RE: OnceLock<Regex> = OnceLock::new();
+    let tag_re = TAG_RE.get_or_init(|| {
+        Regex::new(r"\{%-?\s*(?:include|import|extends)\s([^%]*)%\}")
+            .expect(crate::errors::INVALID_REGEX)
+    });
+    let literal_re = LITERAL_RE.get_or_init(|| {
+        Regex::new(r#""([^"]*)"|'([^']*)'|`([^`]*)`"#).expect(crate::errors::INVALID_REGEX)
+    });
+    let mut names = Vec::new();
+    for tag in tag_re.captures_iter(content) {
+        let Some(body) = tag.get(1) else { continue };
+        for literal in literal_re.captures_iter(body.as_str()) {
+            if let Some(name) = literal.iter().skip(1).flatten().next() {
+                names.push(name.as_str());
+            }
+        }
+    }
+    names
+}
+
+/// The templates to register for rendering `source`: `source` itself, as
+/// `"template"`, and every includable template it reaches through
+/// `{% include %}`, `{% import %}` and `{% extends %}`, each under its
+/// project-relative path.
+///
+/// Only what is reachable is read. Registering every `.tera` file of the
+/// project for every render, as this used to, parsed the whole set once per
+/// product: on a project of 12,000 templates one render took 12 seconds
+/// and a cold build was quadratic.
+fn reachable_templates(
+    source: &Path,
+    template_content: String,
+    includable: &HashSet<String>,
+) -> Vec<(String, String)> {
+    let mut templates: Vec<(String, String)> = vec![("template".to_string(), template_content)];
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut next = 0;
+    while next < templates.len() {
+        let names: Vec<String> = referenced_templates(&templates[next].1)
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        next += 1;
+        for name in names {
+            // The main template is registered as "template" only, as before.
+            if !includable.contains(&name) || Path::new(&name) == source {
+                continue;
+            }
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            // A template that is itself a build output (e.g. a generated
+            // driver template) is in the includable set as a virtual file
+            // before its producer has run. A product that includes it is
+            // ordered behind the producer by the graph, so here it is on
+            // disk; a genuinely missing include still fails the render with
+            // tera's "template not found".
+            let Ok(content) = fs::read_to_string(&name) else {
+                continue;
+            };
+            templates.push((name, content));
+        }
+    }
+    templates
+}
+
 /// Render a template item and write to output. `includable` is the set of
-/// `.tera` files registered for `{% include %}` resolution — sourced from
-/// the file index at discover time, so ignored trees (`node_modules`, vendored
-/// code) never contribute templates.
+/// `.tera` files `{% include %}` may name, by project-relative path —
+/// sourced from the file index at discover time, so ignored trees
+/// (`node_modules`, vendored code) never contribute templates.
 fn render_template(
     ctx: &crate::build_context::BuildContext,
     item: &TemplateItem,
-    includable: &[PathBuf],
+    includable: &HashSet<String>,
 ) -> Result<()> {
     // Ensure parent directory of output exists
     crate::processor::ensure_output_dir(&item.output_path)?;
@@ -79,29 +155,12 @@ fn render_template(
     tera.register_function("glob", GlobFunction);
     tera.register_function("grep_count", GrepCountFunction);
 
-    // The template and the project's other .tera files are registered in
-    // one call. Tera resolves `{% extends %}` and `{% import %}` at
+    // The template and the templates it reaches are registered in one
+    // call. Tera resolves `{% extends %}` and `{% import %}` at
     // registration, so adding the template on its own, before the parent or
     // macro file it names, fails with "parent not found"; one batch lets
     // every template see every other, whatever the order.
-    let mut templates: Vec<(String, String)> = vec![("template".to_string(), template_content)];
-    for path in includable {
-        // Skip the main template we already registered
-        if *path == item.source_path {
-            continue;
-        }
-        // A template that is itself a build output (e.g. a generated driver
-        // template) may not exist yet while an unrelated template renders:
-        // the includable set contains virtual files from the discovery loop.
-        // Skip it — a product that actually includes it is ordered behind
-        // its producer by the graph, so by the time that render runs the
-        // file is on disk; a genuinely missing include still fails the
-        // render with tera's "template not found".
-        let Ok(content) = fs::read_to_string(path) else {
-            continue;
-        };
-        templates.push((path.to_string_lossy().to_string(), content));
-    }
+    let templates = reachable_templates(&item.source_path, template_content, includable);
     // Tera's own error names the template that failed to parse.
     tera.add_raw_templates(templates).with_context(|| {
         format!(
@@ -132,20 +191,20 @@ fn render_template(
 
 pub struct TeraProcessor {
     config: TeraConfig,
-    /// All `.tera` files in the project, captured from the file index at
-    /// discover time. `render_template` registers these so `{% include %}`
-    /// resolves — reading them from the index (instead of re-globbing the
-    /// filesystem per render, as this used to) honors
-    /// `.gitignore`/`.rsconstructignore` and costs one walk, not one per
-    /// product.
-    includable_templates: std::sync::Mutex<Vec<PathBuf>>,
+    /// All `.tera` files in the project, by project-relative path, captured
+    /// from the file index at discover time. `render_template` registers
+    /// the ones a template reaches so `{% include %}` resolves — taking
+    /// them from the index (instead of re-globbing the filesystem per
+    /// render, as this used to) honors `.gitignore`/`.rsconstructignore`
+    /// and costs one walk, not one per product.
+    includable_templates: std::sync::Mutex<Arc<HashSet<String>>>,
 }
 
 impl TeraProcessor {
-    pub const fn new(config: TeraConfig) -> Self {
+    pub fn new(config: TeraConfig) -> Self {
         Self {
             config,
-            includable_templates: std::sync::Mutex::new(Vec::new()),
+            includable_templates: std::sync::Mutex::new(Arc::new(HashSet::new())),
         }
     }
 }
@@ -187,12 +246,14 @@ impl Processor for TeraProcessor {
         *self
             .includable_templates
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = file_index
-            .files()
-            .iter()
-            .filter(|p| p.to_string_lossy().ends_with(".tera"))
-            .cloned()
-            .collect();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Arc::new(
+            file_index
+                .files()
+                .iter()
+                .filter(|p| p.extension().is_some_and(|ext| ext == "tera"))
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+        );
 
         for item in items {
             let mut inputs = Vec::with_capacity(1 + extra.len());
@@ -217,11 +278,12 @@ impl Processor for TeraProcessor {
             product.primary_input().to_path_buf(),
             product.primary_output().to_path_buf(),
         );
-        let includable = self
-            .includable_templates
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let includable = Arc::clone(
+            &self
+                .includable_templates
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
         render_template(ctx, &item, &includable)
     }
 }
@@ -1053,3 +1115,61 @@ inventory::submit! { crate::tools::ToolInfo {
     // Read-only commands still refresh the index's stat cache.
     alternatives: &[], prefer: None, sandbox_writable: &[".git"], needs_network: false,
 } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every literal of an include, import or extends tag is a reference,
+    /// whatever the quote, the whitespace control or the list form; text
+    /// that only looks like a tag is not.
+    #[test]
+    fn referenced_templates_finds_every_literal() {
+        let content = concat!(
+            "{% extends \"base.tera\" %}\n",
+            "{%- import 'macros.tera' as m -%}\n",
+            "{% include [\"a.tera\", `b.tera`] ignore missing %}\n",
+            "{% set x = \"not/a/template.tera\" %}\n",
+            "include \"plain/text.tera\"\n",
+        );
+        assert_eq!(
+            referenced_templates(content),
+            vec!["base.tera", "macros.tera", "a.tera", "b.tera"]
+        );
+    }
+
+    /// Only the templates a render reaches are read and registered: the
+    /// source, what it includes, and what that includes in turn. A template
+    /// nothing refers to is left alone, and so is a name the project does
+    /// not hold.
+    #[test]
+    fn reachable_templates_follow_includes_transitively() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |name: &str| dir.path().join(name).to_string_lossy().into_owned();
+        fs::write(
+            path("one.tera"),
+            format!("{{% include \"{}\" %}}", path("two.tera")),
+        )
+        .unwrap();
+        fs::write(path("two.tera"), "two").unwrap();
+        fs::write(path("unrelated.tera"), "{% broken").unwrap();
+        let includable: HashSet<String> = ["one.tera", "two.tera", "unrelated.tera", "main.tera"]
+            .iter()
+            .map(|name| path(name))
+            .collect();
+        let main = format!(
+            "{{% include \"{}\" %}}{{% include \"{}\" %}}{{% include \"elsewhere.tera\" %}}",
+            path("one.tera"),
+            path("main.tera"),
+        );
+
+        let templates =
+            reachable_templates(Path::new(&path("main.tera")), main.clone(), &includable);
+        let names: Vec<&str> = templates.iter().map(|(name, _)| name.as_str()).collect();
+        assert_eq!(
+            names,
+            vec!["template", &path("one.tera"), &path("two.tera")]
+        );
+        assert_eq!(templates[0].1, main);
+    }
+}

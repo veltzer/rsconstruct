@@ -304,7 +304,10 @@ fn assert_generated_reference_resolves(project: &Path, maker_input: &str, need: 
 /// Build a generator whose output names its input, rename the input
 /// without changing its content, and build again. Returns the second
 /// build and the renamed output's text.
-fn rename_with_name_in_output(name_in_key: bool) -> (crate::common::BuildResult, String) {
+fn rename_with_name_in_output(name_in_key: Option<bool>) -> (crate::common::BuildResult, String) {
+    let name_in_key = name_in_key
+        .map(|on| format!("output_depends_on_input_name = {on}\n"))
+        .unwrap_or_default();
     let temp_dir = TempDir::new().unwrap();
     let project = temp_dir.path();
     write_tool(
@@ -325,8 +328,7 @@ output_extension = "txt"
 batch = false
 src_extensions = [".src"]
 src_dirs = ["src"]
-output_depends_on_input_name = {name_in_key}
-"#
+{name_in_key}"#
         ),
     )
     .unwrap();
@@ -350,11 +352,12 @@ output_depends_on_input_name = {name_in_key}
     (renamed, text)
 }
 
-/// By default the cache key is path-free: a renamed input with the same
-/// content restores the cached output, even one that names the old file.
+/// With `output_depends_on_input_name` off the cache key is path-free: a
+/// renamed input with the same content restores the cached output, even
+/// one that names the old file.
 #[test]
 fn renamed_input_restores_by_default() {
-    let (renamed, text) = rename_with_name_in_output(false);
+    let (renamed, text) = rename_with_name_in_output(Some(false));
     assert_eq!(renamed.restored, 1, "{renamed:?}");
     assert!(
         text.contains("generated from src/a.src"),
@@ -366,12 +369,75 @@ fn renamed_input_restores_by_default() {
 /// the renamed input is rebuilt and its output names the new file.
 #[test]
 fn output_depends_on_input_name_rebuilds_renamed_input() {
-    let (renamed, text) = rename_with_name_in_output(true);
+    let (renamed, text) = rename_with_name_in_output(Some(true));
     assert_eq!(renamed.success, 1, "rebuilt, not restored: {renamed:?}");
     assert_eq!(renamed.restored, 0, "{renamed:?}");
     assert!(
         text.contains("generated from src/b.src"),
         "the output names the renamed file: {text}"
+    );
+}
+
+/// `processor.generator.generic` keys by input path unless told otherwise:
+/// its command is handed the paths and may write them into the output, as
+/// this one does. A stanza that says nothing rebuilds a renamed input
+/// instead of restoring output that names the old file.
+#[test]
+fn generic_generator_rebuilds_renamed_input_by_default() {
+    let (renamed, text) = rename_with_name_in_output(None);
+    assert_eq!(renamed.success, 1, "rebuilt, not restored: {renamed:?}");
+    assert_eq!(renamed.restored, 0, "{renamed:?}");
+    assert!(
+        text.contains("generated from src/b.src"),
+        "the output names the renamed file: {text}"
+    );
+}
+
+/// An output whose product is gone is not a source. `second` scans `mid/`,
+/// where `first` writes; after `src/a.src` is renamed, `mid/a.mid` is still
+/// on disk but nothing produces it. The build must not hand it to `second`
+/// (which used to build `out/second/a.out` from it once more), and removes
+/// both files of the old name in that one build.
+#[test]
+fn output_of_a_renamed_source_is_not_discovered_as_a_source() {
+    let temp_dir = first_line_chain();
+    let project = temp_dir.path();
+    let first = build(project);
+    assert!(first.exit_success, "{:?}", first.errors);
+    assert!(project.join("out/second/a.out").exists());
+
+    fs::rename(project.join("src/a.src"), project.join("src/b.src")).unwrap();
+    let renamed = build(project);
+    assert!(renamed.exit_success, "{:?}", renamed.errors);
+    assert_eq!(
+        renamed.total_products, 2,
+        "one product per step, none from the stale mid/a.mid: {renamed:?}"
+    );
+    assert!(project.join("out/second/b.out").exists());
+    assert!(!project.join("mid/a.mid").exists());
+    assert!(
+        !project.join("out/second/a.out").exists(),
+        "the old name's outputs are all removed by this build"
+    );
+}
+
+/// A file the last build wrote and that was edited by hand since is a
+/// source: it is not hidden from discovery with the untouched outputs.
+#[test]
+fn output_edited_by_hand_stays_a_source() {
+    let temp_dir = first_line_chain();
+    let project = temp_dir.path();
+    let first = build(project);
+    assert!(first.exit_success, "{:?}", first.errors);
+
+    fs::remove_file(project.join("src/a.src")).unwrap();
+    fs::write(project.join("mid/a.mid"), "written by hand\n").unwrap();
+    let edited = build(project);
+    assert!(edited.exit_success, "{:?}", edited.errors);
+    assert_eq!(
+        fs::read_to_string(project.join("out/second/a.out")).unwrap(),
+        "written by hand\n",
+        "second builds from the hand-written mid/a.mid: {edited:?}"
     );
 }
 

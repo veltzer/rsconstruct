@@ -36,7 +36,7 @@ record instead; the next build then removes nothing.
 
 There is no command-line flag for it. To keep one build from removing
 anything without changing the config, narrow it (`-p`, `-x`, a target): a
-narrowed build never removes or records.
+narrowed build never removes anything.
 
 The first build with a version of rsconstruct that has this feature, or in a
 fresh checkout (CI), has no record yet: it removes nothing and only records.
@@ -87,7 +87,13 @@ recorded.
 
 - **Narrowed builds.** A build narrowed with `-p`, `-x`, targets, `--iset` or
   `--pset` does not see every product, so to it everything else would look
-  orphaned. Such a build neither removes nor records anything.
+  orphaned. Such a build removes nothing. It does update the record's
+  entry of each output it declares and leaves the other entries alone, and so does a
+  build that was interrupted or stopped on an internal error
+  (`orphans::refresh_record`). Until 2026-12-22 these builds did not touch
+  the record: an output one of them rewrote kept the stamp of the last full
+  build, looked changed by hand from then on, and was kept for good once its
+  product disappeared.
 - **The first build** with no record (a fresh checkout, or the first build
   with this version) removes nothing and only writes the record.
 - **Paths outside the project** (absolute, or containing `..`) are never
@@ -95,6 +101,40 @@ recorded.
 - **git** is only asked (`git ls-files`) when there is an orphan to remove,
   so a normal build runs no extra process. Outside a git work tree nothing
   counts as tracked.
+
+### Orphans are not sources
+
+Removal happens at the end of a build, but an orphan must not be read by the
+build that removes it. A processor may scan a directory another processor
+writes into (`src_dirs = ["out/derived"]`), and an orphan there is a file on
+disk like any other: discovery used to hand it to the consumer, which built
+from it once more, and its own outputs then took another build to go. When
+book-openbook moved its songs into per-letter directories on 2026-12-22, the
+3,500 metadata files derived from the old paths were scanned this way, a
+driver template was generated from each, and every render of one failed.
+
+So the builder takes the recorded outputs that still look as recorded out of
+the files it found on disk (`Builder::recorded_outputs`,
+`orphans::unchanged_outputs`). An output reaches its consumers as the
+declared output of its producer, the way it does in a fresh checkout where
+it is not on disk yet; one that nothing declares is not seen at all, so the
+whole chain behind it disappears from the graph and is removed by that same
+build. This applies to every command that builds the graph (`build`,
+`status`, `graph`, a narrowed build), not only to a full build.
+
+Two kinds of recorded output that no product declares are sources all the
+same, and discovery adds them back once it has settled:
+
+- a file inside the `output_dirs` of a product, which is declared as a
+  directory and not file by file;
+- a file git tracks: a generator was stopped and its last output committed.
+
+A recorded output that changed since the record was written is never taken
+out: it was edited by hand, or replaced by a hand-written file.
+
+The cost is one `stat` per recorded output that the walk found, when the
+builder is created. git is asked only when a recorded output is declared by
+nothing, as for removal.
 
 ### Files inside `output_dirs`
 

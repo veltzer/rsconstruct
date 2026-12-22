@@ -336,6 +336,7 @@ impl Builder {
             .cloned()
             .collect();
         let file_index = self.discover_products(
+            ctx,
             &mut graph,
             &processors,
             &active,

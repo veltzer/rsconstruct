@@ -611,8 +611,22 @@ impl Builder {
         let build_dur = t.elapsed();
         print_graph_stats(GraphSnapshot::AfterExecute, &graph);
 
+        // A build that may not judge orphans (narrowed, interrupted, or
+        // stopped by an internal error) still restamps the outputs it
+        // declares, so the record keeps describing the files as
+        // rsconstruct left them (see `orphans::refresh_record`).
+        let remove_orphans =
+            self.config.build.remove_orphan_outputs == crate::config::OrphanOutputs::Remove;
+        let judges_orphans = result.is_ok() && !ctx.is_interrupted() && is_full_build(opts);
+        let refreshed = if remove_orphans && !judges_orphans {
+            refresh_output_record(&graph, &self.object_store)
+        } else {
+            Ok(())
+        };
+
         // Exit if interrupted
         if ctx.is_interrupted() {
+            refreshed?;
             return Err(crate::exit_code::RsconstructError::new(
                 crate::exit_code::RsconstructExitCode::Interrupted,
                 "Build interrupted",
@@ -625,10 +639,7 @@ impl Builder {
         // this build read stay put until it is done; skipped when the build
         // stopped on an internal error, and on a narrowed build, which does
         // not see every product.
-        let orphans_dur = if result.is_ok()
-            && self.config.build.remove_orphan_outputs == crate::config::OrphanOutputs::Remove
-            && is_full_build(opts)
-        {
+        let orphans_dur = if remove_orphans && judges_orphans {
             let t = Instant::now();
             remove_orphan_outputs(ctx, &graph, &self.object_store)?;
             Some(t.elapsed())
@@ -637,6 +648,7 @@ impl Builder {
         };
 
         let mut stats = result?;
+        refreshed?;
         flushed?;
         persisted?;
         stored?;
@@ -680,6 +692,34 @@ const fn is_full_build(opts: &BuildOptions) -> bool {
         && opts.pset.is_empty()
 }
 
+/// The output files `graph` is responsible for, as `crate::orphans` tracks
+/// them: the declared outputs, and the files inside `output_dirs`.
+fn responsible_outputs(
+    graph: &crate::graph::BuildGraph,
+    object_store: &crate::object_store::ObjectStore,
+) -> std::collections::BTreeSet<std::path::PathBuf> {
+    let tree_files = output_dir_files(graph, object_store);
+    crate::orphans::tracked(
+        graph
+            .products()
+            .iter()
+            .flat_map(|p| &p.outputs)
+            .chain(&tree_files),
+    )
+}
+
+/// Restamp this build's outputs in the record without judging orphans
+/// (see `orphans::refresh_record`).
+fn refresh_output_record(
+    graph: &crate::graph::BuildGraph,
+    object_store: &crate::object_store::ObjectStore,
+) -> Result<()> {
+    crate::orphans::refresh_record(
+        std::path::Path::new(""),
+        &responsible_outputs(graph, object_store),
+    )
+}
+
 /// Remove the outputs no product declares any more, report them, and record
 /// this build's outputs for the next build (see `crate::orphans`).
 fn remove_orphan_outputs(
@@ -688,14 +728,7 @@ fn remove_orphan_outputs(
     object_store: &crate::object_store::ObjectStore,
 ) -> Result<()> {
     let root = std::path::Path::new("");
-    let tree_files = output_dir_files(graph, object_store);
-    let current = crate::orphans::tracked(
-        graph
-            .products()
-            .iter()
-            .flat_map(|p| &p.outputs)
-            .chain(&tree_files),
-    );
+    let current = responsible_outputs(graph, object_store);
     let removal =
         crate::orphans::remove_orphans(root, &current, || crate::orphans::git_tracked(ctx))?;
     let list = |paths: &[std::path::PathBuf]| {

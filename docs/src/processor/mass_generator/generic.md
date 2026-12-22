@@ -62,6 +62,7 @@ Commands are executed directly, never through a shell (see [No-Shell Policy](../
 | `output_dirs`                                              | array of strings | yes      | Directories the tool writes into. Every manifest path must fall inside one.  |
 | `loose_manifest`                                           | bool             | no       | Default false. If true, plan/build mismatches are warnings, not errors.      |
 | `dep_inputs`                                               | array of strings | no       | Extra files added to the inputs of every product.                            |
+| `output_depends_on_input_name`                             | bool             | no       | Default true: results are keyed by input path as well as content.            |
 | `src_dirs`, `src_extensions`, `src_files`, `src_exclude_*` | arrays           | no       | The files the plan is computed from; they key the [plan cache](#plan-cache). |
 | `required_tools`                                           | array of strings | no       | Tools the commands shell out to, for `tool install` and version locking.     |
 

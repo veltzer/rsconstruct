@@ -178,7 +178,11 @@ inventory::submit! {
         ],
         omit_standard_fields: &["formats"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[], src_exclude_dirs: &[] }),
-        defaults: Some(crate::config::ProcessorDefaults { output_dir: "out/processor.generator.generic", ..crate::config::ProcessorDefaults::EMPTY }),
+        // The command is handed the input and output paths, and a script
+        // can put either into what it writes (a driver that includes its
+        // source by path): results are keyed by path unless the user says
+        // the output depends on content alone.
+        defaults: Some(crate::config::ProcessorDefaults { output_dir: "out/processor.generator.generic", output_depends_on_input_name: true, ..crate::config::ProcessorDefaults::EMPTY }),
         defconfig_json: crate::registries::default_config_json::<GeneratorConfig>,
         keywords: &["generator", "generic"],
         description: "Run a user-configured script as a generator",

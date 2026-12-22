@@ -369,6 +369,17 @@ impl FileIndex {
         to_add
     }
 
+    /// Take `paths` out of the index. The builder uses it for the outputs
+    /// of the last full build (see `orphans::unchanged_outputs`), which
+    /// come back as virtual files when a product declares them.
+    pub fn remove_files(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let gone: std::collections::HashSet<&PathBuf> = paths.iter().collect();
+        self.files.retain(|p| !gone.contains(p));
+    }
+
     /// Return all files in the index.
     pub fn files(&self) -> &[PathBuf] {
         &self.files

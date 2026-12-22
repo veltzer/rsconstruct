@@ -159,7 +159,14 @@ rules (ruff's `per-file-ignores`) could reuse another path's verdict. Such a
 processor sets `output_depends_on_input_name = true`, a universal field like
 `enabled`. ruff, pylint and mypy default it to `true` through their plugin's
 `ProcessorDefaults` (their verdicts depend on module names, per-file rules and
-the presence of `__init__.py`); a user's explicit value wins. The builder
+the presence of `__init__.py`), and so do the three `generic` processors
+(`processor.generator.generic`, `processor.mass_generator.generic`, explicit
+stanzas): they run a user's command that is handed the input and output
+paths, and nothing says it keeps them out of what it writes. book-openbook's
+driver generator writes `{% include "src/<book>/<song>.ly.tera" %}` from its
+input's path; when the songs moved into per-letter directories on 2026-12-22
+the path-free key restored every driver with the old include, and all of
+them failed to render. A user's explicit value wins. The builder
 reads it from the declared config after discovery and marks the instance's
 products (`BuildGraph::key_by_input_paths`); `Product::descriptor_key` then
 hashes the input paths together with the input checksum. The paths are taken

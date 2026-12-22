@@ -550,7 +550,9 @@ inventory::submit! {
         ],
         omit_standard_fields: &["formats", "dep_auto", "output_dir", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[], src_exclude_dirs: &[] }),
-        defaults: Some(crate::config::ProcessorDefaults::EMPTY),
+        // As for `processor.generator.generic`: a user's command sees the
+        // paths and may write them into its outputs.
+        defaults: Some(crate::config::ProcessorDefaults { output_depends_on_input_name: true, ..crate::config::ProcessorDefaults::EMPTY }),
         defconfig_json: crate::registries::default_config_json::<MassGeneratorConfig>,
         keywords: &["mass", "generator", "predict", "manifest", "site", "transparent", "creator"],
         description: "Run a tool that enumerates its outputs in advance; one cached product per predicted file",
