@@ -564,7 +564,13 @@ impl Analysis {
                 let product = graph
                     .get_product(id)
                     .expect(crate::errors::INVALID_PRODUCT_ID);
-                for source in self.analyzers[index].analyzer.match_sources(product) {
+                // In path order, as `analyze_graph` visits them: the order
+                // dependencies are added in is the order of the product's
+                // inputs, which its checksum covers, so another order here
+                // would make the next build see a changed product.
+                let mut sources = self.analyzers[index].analyzer.match_sources(product);
+                sources.sort();
+                for source in sources {
                     if !source.exists() {
                         continue;
                     }

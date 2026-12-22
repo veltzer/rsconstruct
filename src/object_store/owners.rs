@@ -40,6 +40,31 @@ impl ObjectStore {
         let value = table.get(owner_key).ok()??;
         Some(value.value().to_string())
     }
+
+    /// Every descriptor key some product's outputs on disk were last built
+    /// or restored from. These are live even when no current product
+    /// computes that key any more (its inputs changed since): the next
+    /// rebuild reads the descriptor to find the files to unlink.
+    pub fn last_tree_keys(&self) -> Result<std::collections::HashSet<String>> {
+        use redb::ReadableTable;
+        let read_txn = self
+            .db
+            .begin_read()
+            .context("Failed to begin read transaction")?;
+        let table = match read_txn.open_table(LAST_TREE_TABLE) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => {
+                return Ok(std::collections::HashSet::new());
+            }
+            Err(e) => return Err(e).context("Failed to open last-tree table"),
+        };
+        let mut keys = std::collections::HashSet::new();
+        for row in table.iter().context("Failed to read last-tree table")? {
+            let (_, value) = row.context("Failed to read last-tree row")?;
+            keys.insert(value.value().to_string());
+        }
+        Ok(keys)
+    }
 }
 
 #[cfg(test)]

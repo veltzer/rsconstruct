@@ -143,6 +143,20 @@ fn validate_tree_entries(entries: &[TreeEntry]) -> Result<()> {
     Ok(())
 }
 
+/// Whether `path` is one a product with these declared `outputs` and
+/// `output_dirs` may have written: one of the outputs, or a path strictly
+/// below one of the directories (never a directory itself).
+fn is_declared_output(
+    path: &Path,
+    outputs: &[std::path::PathBuf],
+    output_dirs: &[std::sync::Arc<std::path::PathBuf>],
+) -> bool {
+    outputs.iter().any(|o| o == path)
+        || output_dirs
+            .iter()
+            .any(|dir| path != dir.as_path() && path.starts_with(dir.as_path()))
+}
+
 /// Reject descriptor entry paths with `..` components — they could write
 /// (restore) or delete (stale-output cleanup via `previous_tree_paths`)
 /// outside the project root. Absolute paths are additionally rejected at the

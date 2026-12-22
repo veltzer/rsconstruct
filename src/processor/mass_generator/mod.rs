@@ -8,7 +8,7 @@
 //! caching a plan, building into staging and checking it against the plan —
 //! lives here.
 
-mod cargo;
+pub mod cargo;
 mod cc;
 pub mod gem;
 mod generic;

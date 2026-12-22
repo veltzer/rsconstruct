@@ -86,6 +86,7 @@ impl Processor for MakeProcessor {
                     excludes: &["/.git/", "/out/", "/.rsconstruct/"],
                 },
                 processor_name: instance_name,
+                beyond: None,
             },
         )
     }

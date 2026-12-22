@@ -514,7 +514,6 @@ impl Executor<'_> {
             failed_products: Arc::new(Mutex::new(HashSet::new())),
             blocked: Arc::new(AtomicUsize::new(0)),
             failed_messages: Arc::new(Mutex::new(Vec::new())),
-            failed_processors: Arc::new(Mutex::new(HashSet::new())),
             changed: Arc::new(Mutex::new(Vec::new())),
             attempted: Arc::new(Mutex::new(HashSet::new())),
             global_current: Arc::new(AtomicUsize::new(0)),
@@ -1219,7 +1218,7 @@ impl Executor<'_> {
 
             let mut still_failing: Vec<usize> = Vec::new();
             for (&idx, result) in pending.iter().zip(results) {
-                if result.is_err() && attempt < max_attempts {
+                if result.is_err() && attempt < max_attempts && !self.is_interrupted() {
                     crate::output::info(&format!(
                         "[{}] {} {} (attempt {}/{}, retrying...)",
                         proc_name,
@@ -1298,7 +1297,13 @@ impl Executor<'_> {
 
         // Process in chunks
         for chunk in to_execute.chunks(chunk_size) {
-            if self.should_stop(lctx.shared) {
+            // Only an interrupt stops the chunk here. The pass above has
+            // already removed these products' stale outputs, so a failure
+            // elsewhere since then (another worker, a restore in this very
+            // chunk) must not leave them unbuilt: a failure does not cost
+            // other products their outputs (see
+            // `remove_outputs_never_rebuilt`).
+            if self.is_interrupted() {
                 break;
             }
 
@@ -1345,6 +1350,7 @@ impl Executor<'_> {
                         // handle_success returns false if cache_outputs failed
                         self.handle_success(&ctx, lctx.object_store, lctx.graph, None);
                     }
+                    Err(_) if self.is_interrupted() => Self::handle_interrupted(&ctx),
                     Err(e) => {
                         self.handle_error(&ctx, &e, None);
                     }
@@ -1537,6 +1543,11 @@ impl Executor<'_> {
                             self.record_success(product, attempt, duration, product_start, lctx);
                             break;
                         }
+                        Err(_) if self.is_interrupted() => {
+                            Self::handle_interrupted(&ctx);
+                            last_error = None;
+                            break;
+                        }
                         Err(e) => {
                             if attempt < max_attempts {
                                 crate::output::info(&format!(
@@ -1633,7 +1644,6 @@ impl Executor<'_> {
         object_store: &ObjectStore,
         shared: &SharedState,
     ) -> LevelWork {
-        let keep_going = self.run.keep_going;
         let mut work_items: Vec<WorkItem> = Vec::new();
 
         // First pass: identify products with failed dependencies
@@ -1667,9 +1677,6 @@ impl Executor<'_> {
 
         // Second pass: determine work items for non-skipped products
         {
-            // A snapshot, so the lock is not held across the checksums and
-            // classification below.
-            let failed_processors = shared.failed_processors.lock().clone();
             for &id in level {
                 if skipped_ids.contains(&id) {
                     continue;
@@ -1677,14 +1684,6 @@ impl Executor<'_> {
 
                 let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
 
-                // In non-keep-going mode, silently skip products from a
-                // processor that failed in a previous level
-                if !keep_going && failed_processors.contains(&product.processor) {
-                    if shared.failed_products.lock().insert(id) {
-                        shared.blocked.fetch_add(1, Ordering::Relaxed);
-                    }
-                    continue;
-                }
                 // Take the input checksum here (per-level, in topological
                 // order) rather than reusing the classify-time value. By the
                 // time we reach this level, every upstream level has completed,
@@ -1708,7 +1707,7 @@ impl Executor<'_> {
                         Err(e) => {
                             // Its inputs cannot be read: failed like any
                             // other product, before it was ever started.
-                            self.fail_product(shared, id, product, &e, None, false);
+                            self.fail_product(shared, id, product, &e, None);
                             continue;
                         }
                     };

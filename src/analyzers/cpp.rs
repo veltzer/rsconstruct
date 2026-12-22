@@ -27,6 +27,37 @@ pub struct CppDepAnalyzer {
     command_include_paths: OnceLock<Vec<PathBuf>>,
 }
 
+/// The file names in the dependency list of a `gcc -MM` rule (the text
+/// after its colon), unescaped as make reads them: a space inside a name
+/// is written `\ `, a `#` as `\#`, a `$` as `$$`. Splitting on whitespace
+/// alone cut `my dir/x.h` into two files that do not exist.
+fn dep_file_names(deps: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut current = String::new();
+    let mut chars = deps.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if matches!(chars.peek(), Some(' ' | '#' | '\\')) => {
+                current.extend(chars.next());
+            }
+            '$' if chars.peek() == Some(&'$') => {
+                chars.next();
+                current.push('$');
+            }
+            c if c.is_whitespace() => {
+                if !current.is_empty() {
+                    names.push(std::mem::take(&mut current));
+                }
+            }
+            c => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        names.push(current);
+    }
+    names
+}
+
 impl CppDepAnalyzer {
     pub const fn new(config: CppAnalyzerConfig, verbose: bool) -> Self {
         Self {
@@ -155,8 +186,8 @@ impl CppDepAnalyzer {
             None => return Vec::new(),
         };
 
-        // Split by whitespace, skip the first token (the source file itself)
-        let tokens: Vec<&str> = deps_part.split_whitespace().collect();
+        // Split into file names, skip the first (the source file itself)
+        let tokens = dep_file_names(deps_part);
         if tokens.is_empty() {
             return Vec::new();
         }
@@ -344,6 +375,14 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dep_file_names_unescape_spaces_hashes_and_dollars() {
+        assert_eq!(
+            dep_file_names(r" a.c my\ dir/x.h odd\#name.h price$$.h  plain.h"),
+            ["a.c", "my dir/x.h", "odd#name.h", "price$.h", "plain.h"]
+        );
+    }
 
     /// `include/x.h` found through `-Iinclude` was spelled `x.h`, so the
     /// compiler first tried `src/x.h`; spelled `include/x.h` it would be

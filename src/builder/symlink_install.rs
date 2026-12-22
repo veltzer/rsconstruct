@@ -98,6 +98,15 @@ fn install_dir(
                 format!("Failed to resolve absolute path: {}", source_path.display())
             })?;
 
+            // A target directory that is itself a link into the source tree
+            // (`~/.config/nvim -> <repo>/config/nvim`) makes the target path
+            // name the source file. Replacing it would delete the source and
+            // leave a link to itself, so it counts as already installed.
+            if is_same_entry(&source_path, &target_path)? {
+                unchanged += 1;
+                continue;
+            }
+
             match install_symlink(&abs_source, &target_path)? {
                 LinkResult::Created => {
                     println!("  {} {}", color::green("created"), relative.display());
@@ -115,6 +124,27 @@ fn install_dir(
     }
 
     Ok((created, updated, unchanged))
+}
+
+/// Whether `a` and `b` name the same directory entry: the same file name
+/// in the same directory once the directories' symlinks are resolved. The
+/// entries themselves are not followed, so a link and the file it points
+/// at are different entries.
+fn is_same_entry(a: &Path, b: &Path) -> Result<bool> {
+    let resolved = |path: &Path| -> Result<Option<std::path::PathBuf>> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(None);
+        };
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        let parent = fs::canonicalize(parent)
+            .with_context(|| format!("Failed to resolve directory: {}", parent.display()))?;
+        Ok(Some(parent.join(name)))
+    };
+    Ok(matches!((resolved(a)?, resolved(b)?), (Some(a), Some(b)) if a == b))
 }
 
 enum LinkResult {

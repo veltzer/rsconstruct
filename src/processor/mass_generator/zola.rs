@@ -103,7 +103,11 @@ impl ZolaProcessor {
             return Ok(Arc::clone(plan));
         }
         check_zola_version(&self.config.standard.command)?;
-        let site = Site::load(&self.site_root())
+        // The one build flag that changes which files exist. The plan
+        // must follow it: planned without drafts and built with them, the
+        // build wrote pages the plan check then refused.
+        let drafts = self.config.standard.args.iter().any(|a| a == "--drafts");
+        let site = Site::load(&self.site_root(), drafts)
             .with_context(|| format!("[{instance_name}] cannot plan the zola site"))?;
         let output_dir = if self.config.standard.output_dir.is_empty() {
             self.site_root().join(&site.config.output_dir)
@@ -679,6 +683,8 @@ struct Site {
     config: SiteConfig,
     sections: Vec<Section>,
     pages: Vec<Page>,
+    /// `zola build --drafts`: draft pages and sections are rendered too.
+    drafts: bool,
 }
 
 /// `name` split into stem and language the way zola's `find_language` does:
@@ -702,7 +708,7 @@ fn split_language(name: &str, config: &SiteConfig, path: &Path) -> Result<(Strin
 }
 
 impl Site {
-    fn load(root: &Path) -> Result<Self> {
+    fn load(root: &Path, drafts: bool) -> Result<Self> {
         let config_file = ["zola.toml", "config.toml"]
             .iter()
             .map(|name| root.join(name))
@@ -719,6 +725,7 @@ impl Site {
             config,
             sections: Vec::new(),
             pages: Vec::new(),
+            drafts,
         };
         site.load_content()?;
         site.assign_pages();
@@ -788,7 +795,7 @@ impl Site {
                 let name = file.file_name().unwrap_or_default().to_string_lossy();
                 if let Some(lang) = index_names.get(name.as_ref()) {
                     let meta: SectionMeta = parse_front_matter(file)?;
-                    if meta.status.draft {
+                    if meta.status.draft && !self.drafts {
                         skip_below = true;
                         continue;
                     }
@@ -860,7 +867,7 @@ impl Site {
     /// computes them. `None` for a draft.
     fn load_page(&self, file: &Path) -> Result<Option<Page>> {
         let meta: PageMeta = parse_front_matter(file)?;
-        if meta.draft {
+        if meta.draft && !self.drafts {
             return Ok(None);
         }
         let content = self.content_dir();
@@ -1389,6 +1396,35 @@ impl Site {
                     sources.insert(self.resolve_load_data(&caps[1]));
                 }
             }
+        }
+        // `get_hash(path=..)` and `get_url(path=.., cachebust=true)` put a
+        // hash of a static or sass file into the rendered page. Which file
+        // is the template's business (the path is often built at render
+        // time), so a site that uses either has every such file as a
+        // source of its pages: an edited stylesheet must re-render the
+        // page that carries its hash.
+        let mut hashes_assets = false;
+        for file in templates.iter().chain(content.iter()) {
+            if file
+                .extension()
+                .is_some_and(|e| e == "md" || e == "html" || e == "xml" || e == "txt")
+            {
+                let text = std::fs::read_to_string(file)
+                    .with_context(|| format!("Failed to read {}", file.display()))?;
+                if text.contains("get_hash") || text.contains("cachebust") {
+                    hashes_assets = true;
+                    break;
+                }
+            }
+        }
+        if hashes_assets {
+            let processed = self.root.join("static").join("processed_images");
+            sources.extend(
+                files_under(&self.root.join("static"))?
+                    .into_iter()
+                    .filter(|file| !file.starts_with(&processed)),
+            );
+            sources.extend(files_under(&self.root.join("sass"))?);
         }
         sources.extend(templates);
         sources.extend(content);

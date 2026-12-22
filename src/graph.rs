@@ -119,27 +119,48 @@ impl Product {
     /// Compute the content-addressed descriptor key for this product.
     /// Composition lives in `CacheKey` — see `src/cache_key.rs`.
     ///
-    /// The key is path-free: it covers the inputs' content, so a renamed
-    /// file with the same content, or two identical files, share one cache
-    /// entry. With `input_paths_in_key` the input paths are hashed in too,
-    /// for a processor whose result depends on them (output naming its
-    /// input, a checker with per-path rules). They are read from the
+    /// The key is path-free by default: it covers the inputs' content, so a
+    /// renamed file with the same content, or two identical files, share
+    /// one cache entry. With `input_paths_in_key` the input paths are hashed
+    /// in too, for a processor whose result depends on them (output naming
+    /// its input, a checker with per-path rules). They are read from the
     /// current `inputs`, so inputs an analyzer adds mid-build count as well.
+    ///
+    /// A tree product (see [`is_tree`](Self::is_tree)) is keyed by its
+    /// output paths as well: its descriptor records the paths it wrote, so
+    /// an entry shared between two products with the same input content
+    /// (a renamed `foo.proto`, two identical files) would restore the other
+    /// product's files and leave this one's outputs missing.
     pub fn descriptor_key(&self, input_checksum: &str) -> String {
-        if !self.input_paths_in_key {
+        let tree = self.is_tree();
+        if !self.input_paths_in_key && !tree {
             return self
                 .cache_key
                 .descriptor_key(&self.processor, input_checksum);
         }
-        let paths: Vec<String> = self
-            .inputs
-            .iter()
-            .map(|p| p.display().to_string())
-            .collect();
+        let mut owned: Vec<String> = Vec::new();
+        if self.input_paths_in_key {
+            owned.push("inputs".to_string());
+            owned.extend(self.inputs.iter().map(|p| p.display().to_string()));
+        }
+        if tree {
+            owned.push("outputs".to_string());
+            owned.extend(self.outputs.iter().map(|p| p.display().to_string()));
+            owned.push("output_dirs".to_string());
+            owned.extend(self.output_dirs.iter().map(|p| p.display().to_string()));
+        }
         let mut parts: Vec<&str> = vec![input_checksum];
-        parts.extend(paths.iter().map(String::as_str));
+        parts.extend(owned.iter().map(String::as_str));
         let with_paths = crate::checksum::hash_parts(&parts);
         self.cache_key.descriptor_key(&self.processor, &with_paths)
+    }
+
+    /// Whether this product is cached as a tree descriptor (several outputs,
+    /// or `output_dirs`) rather than a marker or a single blob. The one
+    /// place that decision is made: the executor stores by it and
+    /// [`descriptor_key`](Self::descriptor_key) keys by it.
+    pub const fn is_tree(&self) -> bool {
+        self.outputs.len() > 1 || !self.output_dirs.is_empty()
     }
 
     /// Stable identity of this product across builds: which processor
@@ -149,11 +170,15 @@ impl Product {
     /// store files the product's last tree descriptor under it
     /// (`ObjectStore::record_last_tree`) so a rebuild can find and unlink
     /// the previous build's outputs.
+    ///
+    /// No input is part of it, the first one included: for a whole-stanza
+    /// product that is whichever file the glob happens to list first, and
+    /// deleting or adding one would make the product a stranger to its own
+    /// previous outputs.
     pub fn owner_key(&self) -> String {
         let mut parts = vec![
             self.processor.clone(),
             self.variant.clone().unwrap_or_default(),
-            self.primary_input().display().to_string(),
         ];
         parts.extend(self.output_dirs.iter().map(|d| d.display().to_string()));
         parts.extend(self.outputs.iter().map(|o| o.display().to_string()));
@@ -1392,6 +1417,37 @@ mod tests {
             p_docx.descriptor_key("chk"),
             "PDF and DOCX products must have different descriptor keys"
         );
+    }
+
+    /// Two products with the same input content and several outputs must
+    /// not share a tree descriptor: it records the paths one of them wrote.
+    #[test]
+    fn descriptor_key_of_a_tree_product_includes_its_output_paths() {
+        let multi = |stem: &str| {
+            Product::new(
+                vec![format!("{stem}.proto").into()],
+                vec![
+                    format!("{stem}.pb.cc").into(),
+                    format!("{stem}.pb.h").into(),
+                ],
+                "protobuf",
+                0,
+                None,
+            )
+            .descriptor_key("same-content")
+        };
+        assert_ne!(multi("foo"), multi("bar"));
+        let single = |stem: &str| {
+            Product::new(
+                vec![format!("{stem}.md").into()],
+                vec![format!("{stem}.html").into()],
+                "pandoc",
+                0,
+                None,
+            )
+            .descriptor_key("same-content")
+        };
+        assert_eq!(single("foo"), single("bar"), "a blob stays path-free");
     }
 
     #[test]

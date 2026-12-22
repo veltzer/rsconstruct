@@ -48,34 +48,64 @@ fn is_dotted_name(name: &str) -> bool {
         })
 }
 
-/// `line` without what lies inside triple-quoted strings. `open` is the
-/// quote of the string the line starts in, if any, and is left as the one
-/// it ends in: a docstring showing an `import` line is text, not code.
-fn outside_triple_quotes(line: &str, open: &mut Option<&'static str>) -> String {
-    const QUOTES: [&str; 2] = ["\"\"\"", "'''"];
-    let mut out = String::new();
-    let mut rest = line;
-    loop {
-        if let Some(quote) = *open {
-            let Some(end) = rest.find(quote) else {
-                return out;
+/// Python source reduced to its code: comments and the contents of string
+/// literals removed, a backslash-continued line joined to the next, line
+/// breaks otherwise kept (also those inside a removed triple-quoted
+/// string, so statements stay on their own lines).
+///
+/// Comments and strings are told apart in one pass, because each can
+/// contain the other's opening: `# the """ marker` is a comment, not the
+/// start of a string that swallows every import below it, and `"a # b"` is
+/// a string, not a comment that cuts the line.
+fn code_only(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(c) = rest.chars().next() {
+        if c == '#' {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else if c == '\\' && rest[1..].starts_with('\n') {
+            out.push(' ');
+            rest = &rest[2..];
+        } else if c == '\\' && rest[1..].starts_with("\r\n") {
+            out.push(' ');
+            rest = &rest[3..];
+        } else if c == '"' || c == '\'' {
+            let triple = &rest[..rest.len().min(3)];
+            let (quote, multiline) = if triple == "\"\"\"" || triple == "'''" {
+                (triple, true)
+            } else {
+                (&rest[..1], false)
             };
-            rest = &rest[end + quote.len()..];
-            *open = None;
+            let mut body = &rest[quote.len()..];
+            while let Some(next) = body.chars().next() {
+                if body.starts_with(quote) {
+                    body = &body[quote.len()..];
+                    break;
+                }
+                if next == '\n' {
+                    if !multiline {
+                        // An unterminated one-line string ends with its line.
+                        break;
+                    }
+                    out.push('\n');
+                }
+                let step = if next == '\\' {
+                    1 + body[1..].chars().next().map_or(0, char::len_utf8)
+                } else {
+                    next.len_utf8()
+                };
+                if next == '\\' && multiline && body[1..].starts_with('\n') {
+                    out.push('\n');
+                }
+                body = &body[step..];
+            }
+            rest = body;
         } else {
-            let next = QUOTES
-                .iter()
-                .filter_map(|quote| rest.find(quote).map(|at| (at, *quote)))
-                .min_by_key(|&(at, _)| at);
-            let Some((at, quote)) = next else {
-                out.push_str(rest);
-                return out;
-            };
-            out.push_str(&rest[..at]);
-            rest = &rest[at + quote.len()..];
-            *open = Some(quote);
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
         }
     }
+    out
 }
 
 /// Parse the `import` / `from X import …` statements of Python source,
@@ -83,6 +113,7 @@ fn outside_triple_quotes(line: &str, open: &mut Option<&'static str>) -> String 
 fn parse_imports(content: &str) -> Vec<Import> {
     static FROM_RE: OnceLock<Regex> = OnceLock::new();
     static IMPORT_RE: OnceLock<Regex> = OnceLock::new();
+    static AFTER_COLON_RE: OnceLock<Regex> = OnceLock::new();
     let from_re = FROM_RE.get_or_init(|| {
         Regex::new(r"^\s*from\s+(\S+)\s+import\s+(.*)$").expect(errors::INVALID_REGEX)
     });
@@ -92,17 +123,24 @@ fn parse_imports(content: &str) -> Vec<Import> {
     let mut imports: Vec<Import> = Vec::new();
     // Inside `from X import (` … `)`: the names continue on later lines.
     let mut in_parens = false;
-    let mut in_string: Option<&'static str> = None;
-    let lines: Vec<String> = content
-        .lines()
-        .map(|line| outside_triple_quotes(line, &mut in_string))
-        .collect();
+    // `try: import foo`, `if x: from a import b`: the statement after the
+    // colon of a one-line compound statement.
+    let after_colon_re = AFTER_COLON_RE.get_or_init(|| {
+        Regex::new(r"^[^:]*:\s*((?:import|from)\s.*)$").expect(errors::INVALID_REGEX)
+    });
+    let code = code_only(content);
     // A line holds one statement or several joined by `;`
     // (`import sys; import helper`): each is parsed on its own.
-    let statements = lines
-        .iter()
-        .flat_map(|line| line.split('#').next().unwrap_or("").split(';'));
+    let statements = code.lines().flat_map(|line| line.split(';'));
     for code in statements {
+        let code = if in_parens {
+            code
+        } else {
+            after_colon_re
+                .captures(code)
+                .and_then(|caps| caps.get(1))
+                .map_or(code, |tail| tail.as_str())
+        };
         if in_parens {
             let (names, closed) = code
                 .split_once(')')
@@ -382,6 +420,37 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn modules(source: &str) -> Vec<String> {
+        parse_imports(source)
+            .into_iter()
+            .map(|import| import.module)
+            .collect()
+    }
+
+    /// A triple quote inside a comment or a one-line string opens nothing.
+    #[test]
+    fn a_triple_quote_in_a_comment_or_string_hides_no_import() {
+        let source = "# the \"\"\" marker\nimport a\nx = '\"\"\"'\nimport b\ny = \"# not a comment\"; import c\n";
+        assert_eq!(modules(source), ["a", "b", "c"]);
+    }
+
+    #[test]
+    fn docstring_text_is_not_code() {
+        let source = "\"\"\"\nimport hidden\n\"\"\"\nimport shown\n";
+        assert_eq!(modules(source), ["shown"]);
+    }
+
+    #[test]
+    fn continued_lines_and_one_line_compound_statements_are_read() {
+        let source =
+            "from pkg import a, \\\n    b\ntry: import fast\nexcept ImportError: import slow\n";
+        let imports = parse_imports(source);
+        assert_eq!(imports[0].module, "pkg");
+        assert_eq!(imports[0].names, ["a", "b"]);
+        assert_eq!(imports[1].module, "fast");
+        assert_eq!(imports[2].module, "slow");
+    }
 
     fn parsed(src: &str) -> Vec<(String, Vec<String>)> {
         parse_imports(src)

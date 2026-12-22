@@ -40,6 +40,19 @@ impl ObjectStore {
         }
 
         match self.read_object(checksum) {
+            // Never publish bytes that are not what the name says: every
+            // consumer would reject the object, and because it then exists
+            // remotely no later push would replace it.
+            Ok(content) if Self::calculate_checksum_bytes(&content) != checksum => {
+                crate::output::warn(&format!(
+                    "cache object {checksum} is damaged (its content does not match its name); \
+                     removing it instead of pushing it to the remote cache"
+                ));
+                if let Err(e) = self.remove_object(checksum) {
+                    crate::output::warn(&format!("{e:#}"));
+                }
+                false
+            }
             Ok(content) => match remote.upload_bytes(ctx, &remote_key, &content) {
                 Ok(()) => true,
                 Err(e) => {
@@ -48,7 +61,13 @@ impl ObjectStore {
                 }
             },
             Err(e) => {
-                crate::output::warn(&format!("failed to read object for remote push: {e}"));
+                // Unreadable means undecodable or gone; either way it is
+                // not an object any more, and leaving it would have every
+                // restore of it fail.
+                crate::output::warn(&format!("failed to read object for remote push: {e:#}"));
+                if let Err(e) = self.remove_object(checksum) {
+                    crate::output::warn(&format!("{e:#}"));
+                }
                 false
             }
         }
@@ -412,7 +431,7 @@ mod tests {
         );
         assert!(
             consumer
-                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out))
+                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out), &[])
                 .unwrap()
         );
         assert_eq!(fs::read(&out).unwrap(), b"produced bytes");
@@ -443,7 +462,7 @@ mod tests {
         assert!(!consumer.can_restore_descriptor(&ctx, key));
         assert!(
             !consumer
-                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out))
+                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out), &[])
                 .unwrap()
         );
     }
@@ -481,7 +500,20 @@ mod tests {
 
         fs::remove_dir_all(&outdir).unwrap();
         let consumer = ObjectStore::new_with_remote(&base.join("b"), "b.redb", &remote_dir);
-        assert!(consumer.restore_from_descriptor(&ctx, key, &[]).unwrap());
+        // A product that does not declare `outdir` gets nothing from this
+        // descriptor: a tree restores only into the product's own outputs.
+        let elsewhere = [std::sync::Arc::new(base.join("elsewhere"))];
+        assert!(
+            !consumer
+                .restore_from_descriptor(&ctx, key, &[], &elsewhere)
+                .unwrap()
+        );
+        assert!(!outdir.exists(), "nothing is written outside the product");
+        assert!(
+            consumer
+                .restore_from_descriptor(&ctx, key, &[], &dirs)
+                .unwrap()
+        );
         assert_eq!(fs::read(outdir.join("a.txt")).unwrap(), b"alpha");
         assert_eq!(fs::read(outdir.join("b.txt")).unwrap(), b"beta");
         let _ = fs::remove_dir_all(&base);
@@ -516,7 +548,7 @@ mod tests {
         let consumer = ObjectStore::new_with_remote(&tmp.path().join("b"), "b.redb", &remote_dir);
         assert!(
             !consumer
-                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out))
+                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out), &[])
                 .unwrap(),
             "a corrupt remote object must not be admitted; caller falls back to building"
         );

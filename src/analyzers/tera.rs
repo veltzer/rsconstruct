@@ -225,6 +225,25 @@ fn string_arg<'a>(body: &'a str, key: &str) -> Option<&'a str> {
     arg(body, key).and_then(string_literal)
 }
 
+/// The `key="..."` argument of a call body where the analyzer has to know
+/// the value: None when the argument is absent (tera reports that), and an
+/// error when it is there but is not a string literal. A path or pattern
+/// computed at render time names files the analyzer cannot see, so the
+/// product would not be rebuilt when they change; failing here is the only
+/// alternative to a build that is silently stale.
+fn literal_arg<'a>(body: &'a str, key: &str) -> Result<Option<&'a str>> {
+    let Some(raw) = arg(body, key) else {
+        return Ok(None);
+    };
+    match string_literal(raw) {
+        Some(literal) => Ok(Some(literal)),
+        None => bail!(
+            "[tera] `{key}={raw}` in `({body})` is not a string literal, so the files it names \
+             cannot be tracked as dependencies; write the {key} as a literal"
+        ),
+    }
+}
+
 /// The string literals of a `[...]` list value; None when the value is not
 /// a literal list. Entries that are not string literals are not patterns
 /// the analyzer can expand and are left out.
@@ -298,7 +317,11 @@ impl Scan<'_> {
         if path_str.is_empty() {
             return None;
         }
-        let candidate = PathBuf::from(path_str);
+        // Folded to the form graph paths have: `./gen.toml` is the
+        // `gen.toml` another product declares as its output, and written
+        // unfolded it matched neither that output nor the file index, so
+        // the template was rendered before its data was generated.
+        let candidate = super::lexical_normalize(Path::new(path_str));
         if candidate.is_file() || self.file_index.contains(&candidate) {
             Some(candidate)
         } else {
@@ -344,29 +367,23 @@ impl Scan<'_> {
 
     /// The files a template reads through the loader functions and
     /// `version_str`.
-    fn add_loader_deps(&mut self, content: &str) {
+    fn add_loader_deps(&mut self, content: &str) -> Result<()> {
         for body in calls(content, LOADER_FUNCTIONS) {
-            if let Some(path_str) = string_arg(body, "path")
+            if let Some(path_str) = literal_arg(body, "path")?
                 && let Some(candidate) = self.resolve(path_str)
             {
                 self.add_dep(candidate);
             }
         }
         // version_str() / version_str(path="...") — reads a `tup` from the file
-        // at `path`, defaulting to config/version.py when called without one. A
-        // `path` that is not a literal cannot be tracked.
+        // at `path`, defaulting to config/version.py when called without one.
         for body in calls(content, &["version_str"]) {
-            let path_str = match arg(body, "path") {
-                None => VERSION_STR_DEFAULT_PATH,
-                Some(raw) => match string_literal(raw) {
-                    Some(literal) => literal,
-                    None => continue,
-                },
-            };
+            let path_str = literal_arg(body, "path")?.unwrap_or(VERSION_STR_DEFAULT_PATH);
             if let Some(candidate) = self.resolve(path_str) {
                 self.add_dep(candidate);
             }
         }
+        Ok(())
     }
 
     /// The `glob` and `git_count_files` calls of a template: the set of
@@ -378,7 +395,7 @@ impl Scan<'_> {
         // those files must not invalidate this product. Adding/removing/renaming
         // a matching file changes the path-set fingerprint and rebuilds.
         for body in calls(content, &["glob"]) {
-            let Some(pattern) = string_arg(body, "pattern") else {
+            let Some(pattern) = literal_arg(body, "pattern")? else {
                 continue;
             };
             let matched = self.glob(pattern)?;
@@ -390,7 +407,7 @@ impl Scan<'_> {
         // 3) git_count_files(pattern="...") — same path-set-only semantics as
         // glob. Only the count/identity of tracked files matters, not content.
         for body in calls(content, &["git_count_files"]) {
-            let Some(pattern) = string_arg(body, "pattern") else {
+            let Some(pattern) = literal_arg(body, "pattern")? else {
                 continue;
             };
             let matched = self.git_files(pattern);
@@ -566,7 +583,7 @@ impl Scan<'_> {
             self.add_dep(candidate.clone());
             self.template(&candidate)?;
         }
-        self.add_loader_deps(&content);
+        self.add_loader_deps(&content)?;
         self.hash_path_sets(&content)?;
         self.content_tracked_calls(source, &content)?;
         self.shell_output_calls(source, &content)

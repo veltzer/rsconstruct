@@ -8,7 +8,7 @@ use crate::config::StandardConfig;
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
 use crate::processor::{
-    DirectoryProductOpts, Processor, SiblingFilter, anchor_display_dir, check_command_output,
+    DirectoryProductOpts, Processor, anchor_display_dir, check_command_output,
     discover_directory_products, run_in_anchor_dir,
 };
 
@@ -163,11 +163,13 @@ impl Processor for ClippyProcessor {
                 dep_inputs: &self.config.standard.dep_inputs,
                 cfg_hash: &self.config,
                 checksum_fields: crate::config::checksum_fields_of(instance_name),
-                siblings: &SiblingFilter {
-                    extensions: &[".rs", ".toml", "Cargo.lock"],
-                    excludes: &["/.git/", "/target/", "/.rsconstruct/"],
-                },
+                siblings: &crate::processor::mass_generator::cargo::CRATE_SIBLINGS,
                 processor_name: instance_name,
+                beyond: Some(&|anchor, siblings| {
+                    crate::processor::mass_generator::cargo::inputs_beyond_crate_dir(
+                        anchor, siblings, file_index,
+                    )
+                }),
             },
         )
     }

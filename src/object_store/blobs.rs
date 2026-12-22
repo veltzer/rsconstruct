@@ -153,6 +153,29 @@ impl ObjectStore {
         Ok(())
     }
 
+    /// Write an object's decompressed `content` as the restored file
+    /// `output_path`, with the recorded mode.
+    pub(super) fn write_restored(
+        output_path: &Path,
+        content: &[u8],
+        mode: Option<u32>,
+    ) -> Result<()> {
+        fs::write(output_path, content).with_context(|| {
+            format!(
+                "Failed to write decompressed output: {}",
+                output_path.display()
+            )
+        })?;
+        crate::platform::set_permissions_mode(output_path, mode.unwrap_or(0o644)).with_context(
+            || {
+                format!(
+                    "Failed to set permissions on restored file: {}",
+                    output_path.display()
+                )
+            },
+        )
+    }
+
     /// Restore a file from the object store, applying the stored file mode.
     ///
     /// The restore path is chosen by the object's actual on-disk format, not
@@ -176,20 +199,7 @@ impl ObjectStore {
             let content = self
                 .read_object(checksum)
                 .with_context(|| format!("Failed to read cached object: {checksum}"))?;
-            fs::write(output_path, &content).with_context(|| {
-                format!(
-                    "Failed to write decompressed output: {}",
-                    output_path.display()
-                )
-            })?;
-            crate::platform::set_permissions_mode(output_path, mode.unwrap_or(0o644))
-                .with_context(|| {
-                    format!(
-                        "Failed to set permissions on restored file: {}",
-                        output_path.display()
-                    )
-                })?;
-            return Ok(());
+            return Self::write_restored(output_path, &content, mode);
         }
 
         // A hardlink shares the object's inode and so its mode, 0444. That is

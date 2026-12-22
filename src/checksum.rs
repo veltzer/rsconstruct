@@ -566,8 +566,36 @@ pub fn combined_input_checksum(ctx: &BuildContext, inputs: &[PathBuf]) -> Result
 /// its inputs was edited while its tool ran: an edit by anyone but the build
 /// itself never reaches [`forget_in_session`], so only a fresh look sees it.
 /// The fresh values replace the session's.
+///
+/// When a fresh value differs from the session's, every memoized combined
+/// checksum that covers the file is stale as well, so the memo is dropped:
+/// otherwise a product dispatched later with the same input list would be
+/// handed the combined checksum of content that is no longer on disk.
 pub fn fresh_combined_input_checksum(ctx: &BuildContext, inputs: &[PathBuf]) -> Result<String> {
-    compute_combined_input_checksum(ctx, inputs, Session::Ignore)
+    let before: Vec<Option<String>> = {
+        let cache = ctx
+            .checksum_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inputs.iter().map(|p| cache.get(p).cloned()).collect()
+    };
+    let combined = compute_combined_input_checksum(ctx, inputs, Session::Ignore)?;
+    let moved = {
+        let cache = ctx
+            .checksum_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inputs
+            .iter()
+            .zip(&before)
+            .any(|(p, old)| old.is_some() && cache.get(p) != old.as_ref())
+    };
+    if moved {
+        *ctx.combined_memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = CombinedMemo::default();
+    }
+    Ok(combined)
 }
 
 /// Whether a combined checksum may use the checksums this session already
@@ -903,6 +931,33 @@ mod tests {
             second,
             "post-eviction value must match a fresh context's view"
         );
+    }
+
+    /// The check after a product ran re-reads its inputs. When it finds an
+    /// edit, the memoized combined checksum of that list is of content no
+    /// longer on disk, and must not be served to the next product.
+    #[test]
+    fn a_fresh_checksum_that_moved_drops_the_memo() {
+        let ctx = BuildContext::new();
+        ctx.set_mtime_check(false);
+        let tmp = tempfile::TempDir::new().unwrap();
+        let inputs: Vec<PathBuf> = (0..MEMO_MIN_INPUTS)
+            .map(|i| {
+                let p = tmp.path().join(format!("in{i}.txt"));
+                fs::write(&p, format!("v1-{i}")).unwrap();
+                p
+            })
+            .collect();
+        let first = combined_input_checksum(&ctx, &inputs).unwrap();
+        assert_eq!(fresh_combined_input_checksum(&ctx, &inputs).unwrap(), first);
+        assert!(
+            ctx.combined_memo.lock().unwrap().get(&inputs).is_some(),
+            "nothing moved: the memo stays"
+        );
+        fs::write(&inputs[3], "edited").unwrap();
+        let fresh = fresh_combined_input_checksum(&ctx, &inputs).unwrap();
+        assert_ne!(fresh, first);
+        assert_eq!(combined_input_checksum(&ctx, &inputs).unwrap(), fresh);
     }
 
     /// Watch mode reuses one context across rebuilds. The combined-input

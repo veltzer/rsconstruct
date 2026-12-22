@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{OnceTool, require_planned_output};
+use crate::analyzers::lexical_normalize;
 use crate::config::{StandardConfig, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
@@ -59,26 +60,6 @@ fn read_manifest(cargo_toml: &Path) -> Result<toml::Value> {
     let text = fs::read_to_string(cargo_toml)
         .with_context(|| format!("Failed to read {}", cargo_toml.display()))?;
     toml::from_str(&text).with_context(|| format!("Failed to parse {}", cargo_toml.display()))
-}
-
-/// `path` with its `.` components dropped and each `..` folded into the
-/// component before it, so that `crates/foo/../bar` and `./crates/bar`
-/// both compare equal to `crates/bar`. Lexical only: nothing is looked up
-/// on disk, which is right for the graph's project-relative paths.
-fn lexical_normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                if !out.pop() {
-                    out.push("..");
-                }
-            }
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
 }
 
 /// Whether a `[workspace]` path entry is a glob pattern rather than a
@@ -234,6 +215,149 @@ fn enclosing_workspace_root(cargo_toml: &Path, doc: &toml::Value) -> Result<Opti
     Ok(None)
 }
 
+/// The sibling filter of a crate directory: what, in it, a cargo run reads.
+pub const CRATE_SIBLINGS: SiblingFilter<'static> = SiblingFilter {
+    extensions: &[".rs", ".toml", "Cargo.lock"],
+    excludes: &["/.git/", "/target/", "/.rsconstruct/"],
+};
+
+/// The `path = "..."` dependencies a manifest declares, as project-relative
+/// directories: in `[dependencies]`, `[dev-dependencies]`,
+/// `[build-dependencies]`, their `[target.*]` forms, and
+/// `[workspace.dependencies]`.
+fn path_dependency_dirs(cargo_toml: &Path, doc: &toml::Value) -> Vec<PathBuf> {
+    const TABLES: [&str; 3] = ["dependencies", "dev-dependencies", "build-dependencies"];
+    let crate_dir = crate::processor::parent_dir_or_empty(cargo_toml);
+    let mut holders: Vec<&toml::Value> = vec![doc];
+    holders.extend(doc.get("workspace"));
+    if let Some(targets) = doc.get("target").and_then(toml::Value::as_table) {
+        holders.extend(targets.values());
+    }
+    let mut dirs = Vec::new();
+    for holder in holders {
+        for table in TABLES {
+            let Some(deps) = holder.get(table).and_then(toml::Value::as_table) else {
+                continue;
+            };
+            for dep in deps.values() {
+                if let Some(path) = dep.get("path").and_then(toml::Value::as_str) {
+                    dirs.push(lexical_normalize(&crate::processor::resolve_anchor_path(
+                        crate_dir, path,
+                    )));
+                }
+            }
+        }
+    }
+    dirs
+}
+
+/// The files `include_str!`, `include_bytes!` and `include!` name with a
+/// string literal in the Rust source `text` of `source`, resolved as rustc
+/// resolves them (relative to the source file) and kept when they exist. A
+/// path built at compile time (`concat!(env!("OUT_DIR"), ...)`) is not a
+/// literal and is not found here; such a file belongs in `dep_inputs`.
+fn included_files(source: &Path, text: &str) -> Vec<PathBuf> {
+    static INCLUDE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"\binclude(?:_str|_bytes)?!\s*\(\s*"([^"\\]+)"\s*\)"#)
+            .expect("a valid regex")
+    });
+    let dir = crate::processor::parent_dir_or_empty(source);
+    INCLUDE
+        .captures_iter(text)
+        .map(|c| lexical_normalize(&crate::processor::resolve_anchor_path(dir, &c[1])))
+        .filter(|path| path.is_file())
+        .collect()
+}
+
+/// What a cargo run on the crate at `cargo_toml` reads outside the crate's
+/// own Rust and manifest files (`siblings`, the crate directory through
+/// [`CRATE_SIBLINGS`]), so that editing any of it runs cargo again:
+///
+/// - the crates it depends on by `path`, and theirs, wherever they are in
+///   the project;
+/// - the workspace root's manifest and `Cargo.lock`, which decide a
+///   member's dependency versions, features and profiles;
+/// - the files its sources embed with `include_str!` and friends
+///   (templates, SQL, data files), which are not `.rs` and so are not
+///   siblings.
+pub fn inputs_beyond_crate_dir(
+    cargo_toml: &Path,
+    siblings: &[PathBuf],
+    file_index: &FileIndex,
+) -> Result<Vec<PathBuf>> {
+    let query = |dir: &Path| {
+        file_index.query(
+            dir,
+            CRATE_SIBLINGS.extensions,
+            CRATE_SIBLINGS.excludes,
+            &[],
+            &[],
+            &[],
+        )
+    };
+    let mut seen: std::collections::BTreeSet<PathBuf> = siblings.iter().cloned().collect();
+    seen.insert(cargo_toml.to_path_buf());
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut add = |path: PathBuf, found: &mut Vec<PathBuf>| {
+        if seen.insert(path.clone()) {
+            found.push(path);
+        }
+    };
+
+    // Path dependencies, transitively. A dependency outside the project
+    // root, or one whose manifest is not there, is cargo's to report.
+    let mut visited: std::collections::BTreeSet<PathBuf> =
+        std::collections::BTreeSet::from([cargo_toml.to_path_buf()]);
+    let mut manifests = vec![cargo_toml.to_path_buf()];
+    let doc = read_manifest(cargo_toml)?;
+    if let Some(root_toml) = enclosing_workspace_root(cargo_toml, &doc)? {
+        let root_dir = crate::processor::parent_dir_or_empty(&root_toml);
+        add(root_dir.join("Cargo.lock"), &mut found);
+        add(root_toml.clone(), &mut found);
+        if visited.insert(root_toml.clone()) {
+            manifests.push(root_toml);
+        }
+    }
+    while let Some(manifest) = manifests.pop() {
+        let manifest_doc = read_manifest(&manifest)?;
+        for dir in path_dependency_dirs(&manifest, &manifest_doc) {
+            if dir.starts_with("..") {
+                continue;
+            }
+            let dep_toml = dir.join("Cargo.toml");
+            if !dep_toml.is_file() || !visited.insert(dep_toml.clone()) {
+                continue;
+            }
+            for file in query(&dir) {
+                add(file, &mut found);
+            }
+            manifests.push(dep_toml);
+        }
+    }
+    found.retain(|path| path.is_file());
+
+    // Embedded files, of the crate's sources and of its path dependencies'.
+    let sources: Vec<PathBuf> = siblings
+        .iter()
+        .chain(found.iter())
+        .filter(|path| path.extension().is_some_and(|e| e == "rs"))
+        .cloned()
+        .collect();
+    for source in sources {
+        // Read as bytes: a source file need not be UTF-8 for rustc to be
+        // the one to say so.
+        let bytes =
+            fs::read(&source).with_context(|| format!("Failed to read {}", source.display()))?;
+        if !bytes.windows(7).any(|w| w == b"include") {
+            continue;
+        }
+        for included in included_files(&source, &String::from_utf8_lossy(&bytes)) {
+            add(included, &mut found);
+        }
+    }
+    Ok(found)
+}
+
 /// The directory cargo keeps `target/` in for `cargo_toml`: the workspace
 /// root's when the crate is a member, the crate's own otherwise. Cargo runs
 /// without `--target-dir`, so this is where it writes.
@@ -256,16 +380,17 @@ fn planned_cargo_artifacts(
     cargo_toml: &Path,
     doc: &toml::Value,
     all_members: bool,
+    features: &FeatureSelection,
 ) -> Result<Vec<String>> {
     let mut out = Vec::new();
     let (root_selected, member_dirs) = workspace_build_selection(cargo_toml, doc, all_members)?;
     if root_selected {
-        collect_package_artifacts(cargo_toml, doc, &mut out)?;
+        collect_package_artifacts(cargo_toml, doc, features, &mut out)?;
     }
     for member_dir in member_dirs {
         let member_toml = member_dir.join("Cargo.toml");
         let member_doc = read_manifest(&member_toml)?;
-        collect_package_artifacts(&member_toml, &member_doc, &mut out)?;
+        collect_package_artifacts(&member_toml, &member_doc, features, &mut out)?;
     }
     out.sort();
     out.dedup();
@@ -310,10 +435,98 @@ fn push_lib_artifacts(lib_table: Option<&toml::Table>, pkg_name: &str, out: &mut
     }
 }
 
+/// The features a cargo command line turns on: `--all-features`,
+/// `--no-default-features`, and the names given to `--features` / `-F`
+/// (separated by commas or spaces, repeatable, `=` form included).
+#[derive(Debug, Default, PartialEq, Eq)]
+struct FeatureSelection {
+    all: bool,
+    no_default: bool,
+    named: std::collections::BTreeSet<String>,
+}
+
+impl FeatureSelection {
+    fn from_args(args: &[String]) -> Self {
+        let mut selection = Self::default();
+        let mut args = args.iter();
+        while let Some(arg) = args.next() {
+            let list = match arg.as_str() {
+                "--all-features" => {
+                    selection.all = true;
+                    continue;
+                }
+                "--no-default-features" => {
+                    selection.no_default = true;
+                    continue;
+                }
+                "--features" | "-F" => args.next().map(String::as_str),
+                other => other
+                    .strip_prefix("--features=")
+                    .or_else(|| other.strip_prefix("-F")),
+            };
+            if let Some(list) = list {
+                selection.named.extend(
+                    list.split([',', ' '])
+                        .filter(|f| !f.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        }
+        selection
+    }
+
+    /// The features of the package in `doc` that are on: the selected ones
+    /// (the defaults unless turned off) and every feature those enable in
+    /// the `[features]` table. `None` when all are (`--all-features`).
+    fn enabled(&self, doc: &toml::Value) -> Option<std::collections::BTreeSet<String>> {
+        if self.all {
+            return None;
+        }
+        let table = doc.get("features").and_then(toml::Value::as_table);
+        let mut pending: Vec<String> = self.named.iter().cloned().collect();
+        if !self.no_default {
+            pending.push("default".to_string());
+        }
+        let mut enabled = std::collections::BTreeSet::new();
+        while let Some(feature) = pending.pop() {
+            if !enabled.insert(feature.clone()) {
+                continue;
+            }
+            let implied = table
+                .and_then(|t| t.get(&feature))
+                .and_then(toml::Value::as_array);
+            for other in implied
+                .into_iter()
+                .flatten()
+                .filter_map(toml::Value::as_str)
+            {
+                pending.push(other.to_string());
+            }
+        }
+        Some(enabled)
+    }
+
+    /// Whether cargo builds the `[[bin]]` target `bin` of the package in
+    /// `doc`: a target with `required-features` is skipped, without an
+    /// error, unless every one of them is on.
+    fn builds(&self, doc: &toml::Value, bin: &toml::Value) -> bool {
+        let Some(required) = bin.get("required-features").and_then(toml::Value::as_array) else {
+            return true;
+        };
+        self.enabled(doc).is_none_or(|enabled| {
+            required
+                .iter()
+                .filter_map(toml::Value::as_str)
+                .all(|feature| enabled.contains(feature))
+        })
+    }
+}
+
 /// The artifacts of the `[package]` in `doc` (none for a virtual manifest).
 fn collect_package_artifacts(
     cargo_toml: &Path,
     doc: &toml::Value,
+    features: &FeatureSelection,
     out: &mut Vec<String>,
 ) -> Result<()> {
     let crate_dir = crate::processor::parent_dir_or_empty(cargo_toml);
@@ -341,11 +554,18 @@ fn collect_package_artifacts(
         }
 
         let mut bin_names = Vec::new();
+        // Names a `[[bin]]` claims whether or not it is built, so that
+        // auto-discovery below does not plan a target the manifest
+        // declares and the selected features leave out.
+        let mut declared_names: Vec<String> = Vec::new();
         let mut main_rs_claimed = false;
         if let Some(bins) = doc.get("bin").and_then(toml::Value::as_array) {
             for bin in bins {
                 if let Some(name) = bin.get("name").and_then(toml::Value::as_str) {
-                    bin_names.push(name.to_string());
+                    declared_names.push(name.to_string());
+                    if features.builds(doc, bin) {
+                        bin_names.push(name.to_string());
+                    }
                 }
                 if bin
                     .get("path")
@@ -358,7 +578,7 @@ fn collect_package_artifacts(
         }
         if autobins {
             if !main_rs_claimed
-                && !bin_names.iter().any(|n| n == pkg_name)
+                && !declared_names.iter().any(|n| n == pkg_name)
                 && crate::processor::resolve_anchor_path(crate_dir, "src/main.rs").is_file()
             {
                 bin_names.push(pkg_name.to_string());
@@ -373,15 +593,17 @@ fn collect_package_artifacts(
                     let path = entry.path();
                     if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("rs") {
                         if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-                            && !bin_names.iter().any(|n| n == stem)
+                            && !declared_names.iter().any(|n| n == stem)
                         {
+                            declared_names.push(stem.to_string());
                             bin_names.push(stem.to_string());
                         }
                     } else if path.is_dir()
                         && path.join("main.rs").is_file()
                         && let Some(stem) = path.file_name().and_then(|s| s.to_str())
-                        && !bin_names.iter().any(|n| n == stem)
+                        && !declared_names.iter().any(|n| n == stem)
                     {
+                        declared_names.push(stem.to_string());
                         bin_names.push(stem.to_string());
                     }
                 }
@@ -530,7 +752,7 @@ fn build_script_watches(
     cargo_toml: &Path,
     doc: &toml::Value,
     all_members: bool,
-    profile_dir: &str,
+    profile_dir: &Path,
 ) -> Result<(Vec<PathBuf>, Vec<String>)> {
     let project_root = std::env::current_dir().context("Failed to read the current directory")?;
     let build_dir = target_root(cargo_toml, doc)?
@@ -581,6 +803,34 @@ impl CargoProcessor {
         )
     }
 
+    /// The directory under `target/` that `profile` is built into:
+    /// `<profile_dir>`, or `<triple>/<profile_dir>` when `args` carry
+    /// `--target <triple>`. Several `--target`s build the artifacts once
+    /// per triple, which the plan does not model, so that is refused by
+    /// name rather than left to fail as a missing output.
+    fn profile_subdir(&self, profile: &str) -> Result<PathBuf> {
+        let args = &self.config.standard.args;
+        let mut triples: Vec<&str> = Vec::new();
+        let mut iter = args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--target" {
+                triples.extend(iter.next().map(String::as_str));
+            } else if let Some(triple) = arg.strip_prefix("--target=") {
+                triples.push(triple);
+            }
+        }
+        match triples.as_slice() {
+            [] => Ok(PathBuf::from(profile_dir_name(profile))),
+            [triple] => Ok(Path::new(triple).join(profile_dir_name(profile))),
+            _ => anyhow::bail!(
+                "cargo args name {} targets ({}); one instance builds for one target, \
+                 so give each target its own [processor.mass_generator.cargo.<name>] instance",
+                triples.len(),
+                triples.join(", ")
+            ),
+        }
+    }
+
     /// Whether `args` select the whole workspace (`--workspace`, or its old
     /// spelling `--all`).
     fn builds_all_members(&self) -> bool {
@@ -606,13 +856,18 @@ impl CargoProcessor {
             .standard
             .require_command(crate::processor::names::CARGO)?;
         let doc = read_manifest(cargo_toml)?;
-        let profile_dir = profile_dir_name(profile);
+        let profile_dir = self.profile_subdir(profile)?;
         if subcommand == "build" {
-            let artifacts = planned_cargo_artifacts(cargo_toml, &doc, self.builds_all_members())?;
+            let artifacts = planned_cargo_artifacts(
+                cargo_toml,
+                &doc,
+                self.builds_all_members(),
+                &FeatureSelection::from_args(&self.config.standard.args),
+            )?;
             if !artifacts.is_empty() {
                 let target_dir = target_root(cargo_toml, &doc)?
                     .join("target")
-                    .join(profile_dir);
+                    .join(&profile_dir);
                 return Ok((
                     artifacts.iter().map(|a| target_dir.join(a)).collect(),
                     false,
@@ -621,7 +876,7 @@ impl CargoProcessor {
         }
         let own_target_dir = crate::processor::parent_dir_or_empty(cargo_toml)
             .join("target")
-            .join(profile_dir);
+            .join(&profile_dir);
         Ok((
             vec![own_target_dir.join(format!(".rsconstruct-{subcommand}.stamp"))],
             true,
@@ -708,10 +963,7 @@ impl Processor for CargoProcessor {
             return Ok(());
         };
 
-        let siblings = SiblingFilter {
-            extensions: &[".rs", ".toml", "Cargo.lock"],
-            excludes: &["/.git/", "/target/", "/.rsconstruct/"],
-        };
+        let siblings = CRATE_SIBLINGS;
         let config_hash = output_config_hash(
             &self.config,
             &crate::config::checksum_fields_of(instance_name),
@@ -747,7 +999,13 @@ impl Processor for CargoProcessor {
                 &[],
             );
 
-            let base_inputs = crate::processor::build_anchor_inputs(anchor, &sibling_files, &extra);
+            let mut base_inputs =
+                crate::processor::build_anchor_inputs(anchor, &sibling_files, &extra);
+            for input in inputs_beyond_crate_dir(anchor, &sibling_files, file_index)? {
+                if !base_inputs.contains(&input) {
+                    base_inputs.push(input);
+                }
+            }
 
             for profile in &self.config.profiles {
                 let (outputs, _) = self.planned_outputs(anchor, profile)?;
@@ -755,7 +1013,7 @@ impl Processor for CargoProcessor {
                     anchor,
                     &doc,
                     self.builds_all_members(),
-                    profile_dir_name(profile),
+                    &self.profile_subdir(profile)?,
                 )?;
                 let mut inputs = base_inputs.clone();
                 let mut seen: std::collections::BTreeSet<PathBuf> =
@@ -1056,6 +1314,96 @@ mod tests {
         )
         .unwrap();
         assert_eq!(artifacts(&plain), vec!["libfoo.rlib"]);
+    }
+
+    /// A crate's inputs reach past its directory: a path dependency
+    /// elsewhere in the project, the workspace root's manifest and lock,
+    /// and the files its sources embed.
+    #[test]
+    fn inputs_reach_path_dependencies_workspace_root_and_embedded_files() {
+        const FILES: [(&str, &str); 7] = [
+            ("Cargo.toml", "[workspace]\nmembers = [\"app\"]\n"),
+            ("Cargo.lock", ""),
+            (
+                "app/Cargo.toml",
+                "[package]\nname = \"app\"\n[dependencies]\nlib = { path = \"../lib\" }\n",
+            ),
+            (
+                "app/src/main.rs",
+                "const T: &str = include_str!(\"../templates/page.html\");\nfn main() {}\n",
+            ),
+            ("app/templates/page.html", "<p>"),
+            ("lib/Cargo.toml", "[package]\nname = \"lib\"\n"),
+            ("lib/src/lib.rs", ""),
+        ];
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        for (path, text) in FILES {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let index = FileIndex::from_paths(FILES.iter().map(|(p, _)| root.join(p)).collect());
+        let siblings = vec![root.join("app/Cargo.toml"), root.join("app/src/main.rs")];
+        let mut found =
+            inputs_beyond_crate_dir(&root.join("app/Cargo.toml"), &siblings, &index).unwrap();
+        found.sort();
+        let expected: Vec<PathBuf> = [
+            "Cargo.lock",
+            "Cargo.toml",
+            "app/templates/page.html",
+            "lib/Cargo.toml",
+            "lib/src/lib.rs",
+        ]
+        .iter()
+        .map(|p| root.join(p))
+        .collect();
+        assert_eq!(found, expected);
+    }
+
+    /// A `[[bin]]` with `required-features` is built only when they are
+    /// on, directly, through the defaults, or through another feature.
+    #[test]
+    fn required_features_decide_whether_a_bin_is_planned() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let manifest = tmp.path().join("Cargo.toml");
+        fs::write(
+            &manifest,
+            "[package]\nname = \"app\"\n[features]\ndefault = [\"base\"]\nbase = []\n\
+             cli = [\"extra\"]\nextra = []\n\
+             [[bin]]\nname = \"tool\"\npath = \"src/tool.rs\"\nrequired-features = [\"extra\"]\n\
+             [[bin]]\nname = \"basic\"\npath = \"src/basic.rs\"\nrequired-features = [\"base\"]\n",
+        )
+        .unwrap();
+        let doc = read_manifest(&manifest).unwrap();
+        let planned = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
+            planned_cargo_artifacts(&manifest, &doc, false, &FeatureSelection::from_args(&args))
+                .unwrap()
+        };
+        assert_eq!(planned(&[]), ["basic"]);
+        assert_eq!(planned(&["--features", "cli"]), ["basic", "tool"]);
+        assert_eq!(planned(&["-Fextra", "--no-default-features"]), ["tool"]);
+        assert_eq!(planned(&["--all-features"]), ["basic", "tool"]);
+    }
+
+    #[test]
+    fn a_target_triple_moves_the_profile_directory() {
+        assert_eq!(
+            build_processor(&[]).profile_subdir("dev").unwrap(),
+            Path::new("debug")
+        );
+        assert_eq!(
+            build_processor(&["--target", "x86_64-unknown-linux-musl"])
+                .profile_subdir("release")
+                .unwrap(),
+            Path::new("x86_64-unknown-linux-musl/release")
+        );
+        assert!(
+            build_processor(&["--target=a", "--target=b"])
+                .profile_subdir("dev")
+                .is_err()
+        );
     }
 
     #[test]

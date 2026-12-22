@@ -27,9 +27,6 @@ impl Executor<'_> {
     ///   once: keeping going, it is printed now and kept for the summary;
     ///   failing fast, it is kept for the build's error, which reports every
     ///   failure of the run (see `collect_build_stats`).
-    ///
-    /// `stops_processor` is true when the processor's own run failed: failing
-    /// fast, its remaining products are then not started.
     pub(super) fn fail_product(
         &self,
         shared: &SharedState,
@@ -37,7 +34,6 @@ impl Executor<'_> {
         product: &crate::graph::Product,
         error: &anyhow::Error,
         duration: Option<std::time::Duration>,
-        stops_processor: bool,
     ) {
         emit_product_complete(
             &self.product_display(product),
@@ -57,12 +53,6 @@ impl Executor<'_> {
             crate::output::error(&msg);
             shared.failed_messages.lock().push(msg);
         } else {
-            if stops_processor {
-                shared
-                    .failed_processors
-                    .lock()
-                    .insert(product.processor.clone());
-            }
             shared.errors.lock().push(anyhow::anyhow!(msg));
         }
     }
@@ -117,7 +107,12 @@ impl Executor<'_> {
     ) -> RestoreOutcome {
         let desc_key = ctx.product.descriptor_key(ctx.input_checksum);
         let restore_result = object_store
-            .restore_from_descriptor(self.build_ctx, &desc_key, &ctx.product.outputs)
+            .restore_from_descriptor(
+                self.build_ctx,
+                &desc_key,
+                &ctx.product.outputs,
+                &ctx.product.output_dirs,
+            )
             .and_then(|restored| {
                 // A restored tree is read-only hardlinks (in hardlink mode):
                 // record which descriptor they came from so the next rebuild
@@ -162,7 +157,7 @@ impl Executor<'_> {
                 RestoreOutcome::Restored
             }
             Err(e) => {
-                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, None, false);
+                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, None);
                 Self::inc_progress(ctx.pb, ctx.shared);
                 RestoreOutcome::Failed
             }
@@ -177,7 +172,18 @@ impl Executor<'_> {
         error: &anyhow::Error,
         duration: Option<std::time::Duration>,
     ) {
-        self.fail_product(ctx.shared, ctx.id, ctx.product, error, duration, true);
+        self.fail_product(ctx.shared, ctx.id, ctx.product, error, duration);
+    }
+
+    /// A product whose run ended in an error after Ctrl+C. Its tool was
+    /// killed, or gave up on seeing the interrupt, so the error says nothing
+    /// about the product: it is not a failure, is not retried, and counts
+    /// as never having run. Taking it out of `attempted` is what has
+    /// `remove_outputs_never_rebuilt` remove whatever the killed tool left
+    /// half-written, along with the outputs of everything else that did not
+    /// get to run.
+    pub(super) fn handle_interrupted(ctx: &HandlerContext) {
+        ctx.shared.attempted.lock().remove(&ctx.id);
     }
 
     /// Handle caching outputs and recording stats after successful execution.
@@ -222,7 +228,7 @@ impl Executor<'_> {
             Ok(cs) => cs,
             Err(e) => {
                 let e = e.context("Failed to compute post-execution input checksum");
-                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, duration, false);
+                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, duration);
                 return false;
             }
         };
@@ -233,7 +239,7 @@ impl Executor<'_> {
                      Something wrote its inputs during the build: an edit, or another tool writing a file it \
                      does not declare as an output. Set [build] inputs_changed_during_run = \"warn\" to only warn"
                 );
-                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, duration, false);
+                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, duration);
                 return false;
             }
             crate::output::warn(&format!(
@@ -245,15 +251,7 @@ impl Executor<'_> {
             return true;
         }
         let desc_key = ctx.product.descriptor_key(ctx.input_checksum);
-        let cache_result = if ctx.product.outputs.is_empty() && !ctx.product.has_output_dirs() {
-            // Checker: no outputs, just mark as passed
-            object_store
-                .store_marker(self.build_ctx, &desc_key)
-                .map(|()| false)
-        } else if ctx.product.outputs.len() == 1 && !ctx.product.has_output_dirs() {
-            // Generator: single output file → blob
-            object_store.store_blob_descriptor(self.build_ctx, &desc_key, &ctx.product.outputs[0])
-        } else {
+        let cache_result = if ctx.product.is_tree() {
             // Explicit with output_dirs, or multi-output: always tree.
             // When walking output_dirs, skip paths declared as outputs of OTHER products —
             // they're owned by some other processor that contributes to the shared directory.
@@ -278,11 +276,19 @@ impl Executor<'_> {
                     }
                     Ok(changed)
                 })
+        } else if ctx.product.outputs.is_empty() {
+            // Checker: no outputs, just mark as passed
+            object_store
+                .store_marker(self.build_ctx, &desc_key)
+                .map(|()| false)
+        } else {
+            // Generator: single output file → blob
+            object_store.store_blob_descriptor(self.build_ctx, &desc_key, &ctx.product.outputs[0])
         };
         match cache_result {
             Ok(_changed) => {}
             Err(e) => {
-                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, duration, false);
+                self.fail_product(ctx.shared, ctx.id, ctx.product, &e, duration);
                 return false;
             }
         }

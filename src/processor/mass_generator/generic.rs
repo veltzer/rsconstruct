@@ -215,6 +215,15 @@ impl MassGeneratorProcessor {
             parts.push(path.display().to_string());
             parts.push(plan_input_checksum(path)?);
         }
+        // `dep_inputs` are inputs of every product, so by declaration the
+        // tool reads them, and a config file among them can change what the
+        // plan lists as much as a source can. Without them here an edited
+        // one replayed the old plan.
+        parts.push("dep_inputs".to_string());
+        for path in resolve_extra_inputs(&self.config.standard.dep_inputs)? {
+            parts.push(path.display().to_string());
+            parts.push(plan_input_checksum(&path)?);
+        }
         let refs: Vec<&str> = parts.iter().map(String::as_str).collect();
         Ok(crate::checksum::hash_parts(&refs))
     }

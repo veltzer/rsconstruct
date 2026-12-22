@@ -652,6 +652,10 @@ pub struct SiblingFilter<'a> {
     pub excludes: &'a [&'a str],
 }
 
+/// Finds the inputs of a directory unit that lie outside its directory,
+/// from the unit's anchor file and its sibling files.
+pub type BeyondDir<'a> = dyn Fn(&Path, &[PathBuf]) -> Result<Vec<PathBuf>> + 'a;
+
 /// Options for `discover_directory_products`.
 pub struct DirectoryProductOpts<'a, H: serde::Serialize> {
     pub scan: &'a crate::config::StandardConfig,
@@ -663,6 +667,10 @@ pub struct DirectoryProductOpts<'a, H: serde::Serialize> {
     pub checksum_fields: Vec<&'static str>,
     pub siblings: &'a SiblingFilter<'a>,
     pub processor_name: &'a str,
+    /// Inputs of the unit at an anchor that are not in its directory, given
+    /// the anchor and its sibling files (a crate's path dependencies and
+    /// embedded files). `None` when the directory is all there is.
+    pub beyond: Option<&'a BeyondDir<'a>>,
 }
 
 /// Discover directory-based products: each discovered file anchors a product whose inputs
@@ -683,6 +691,7 @@ pub fn discover_directory_products(
         checksum_fields,
         siblings,
         processor_name,
+        beyond,
     } = opts;
     let files = file_index.scan(scan, true);
     if files.is_empty() {
@@ -712,7 +721,14 @@ pub fn discover_directory_products(
             )
         };
 
-        let inputs = build_anchor_inputs(&anchor, &sibling_files, &extra);
+        let mut inputs = build_anchor_inputs(&anchor, &sibling_files, &extra);
+        if let Some(beyond) = beyond {
+            for input in beyond(&anchor, &sibling_files)? {
+                if !inputs.contains(&input) {
+                    inputs.push(input);
+                }
+            }
+        }
 
         // The outputs are empty: the cache entry is a success record.
         graph.add_product(inputs, vec![], processor_name, hash.clone())?;
@@ -2005,6 +2021,7 @@ mod tests {
                     excludes: &[],
                 },
                 processor_name: "processor.checker.make",
+                beyond: None,
             },
         )
         .unwrap();

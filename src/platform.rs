@@ -71,6 +71,11 @@ pub fn set_env(key: &str, value: &std::ffi::OsStr) {
     unsafe { std::env::set_var(key, value) }
 }
 
+/// The running kernel's release, as `uname -r` prints it.
+pub fn kernel_release() -> std::io::Result<String> {
+    std::fs::read_to_string("/proc/sys/kernel/osrelease").map(|s| s.trim().to_string())
+}
+
 /// Expand a leading `~/` to the user's home directory (`$HOME`). Any other
 /// path, and `~/…` when `HOME` is unset, is returned unchanged.
 pub fn expand_tilde(path: &str) -> String {

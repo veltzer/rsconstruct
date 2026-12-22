@@ -137,7 +137,6 @@ struct SharedState {
     /// own and must not be counted as one.
     blocked: Arc<AtomicUsize>,
     failed_messages: Arc<Mutex<Vec<String>>>,
-    failed_processors: Arc<Mutex<HashSet<String>>>,
     /// Products that built or restored in the current level — what the
     /// [`GraphRefresh`] hook gets to see. Drained after each level.
     changed: Arc<Mutex<Vec<usize>>>,

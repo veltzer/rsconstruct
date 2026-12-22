@@ -150,11 +150,15 @@ impl ObjectStore {
         &self,
         valid_descriptor_keys: &std::collections::HashSet<String>,
     ) -> Result<usize> {
+        // A descriptor a product's on-disk tree was last written from is
+        // kept even when its key is no longer current: it is the only
+        // record of which files that product owns (see `last_tree_keys`).
+        let on_disk = self.last_tree_keys()?;
         let stale: Vec<String> = self
             .descriptor_rows()?
             .into_iter()
             .map(|(key, _)| key)
-            .filter(|key| !valid_descriptor_keys.contains(key))
+            .filter(|key| !valid_descriptor_keys.contains(key) && !on_disk.contains(key))
             .collect();
         if stale.is_empty() {
             return Ok(0);

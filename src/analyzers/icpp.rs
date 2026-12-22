@@ -28,6 +28,54 @@ pub struct IcppDepAnalyzer {
     command_include_paths: OnceLock<Vec<PathBuf>>,
 }
 
+/// C or C++ source with its comments blanked: `/* ... */` (line breaks
+/// kept, so every remaining line stays a line) and `// ...` to the end of
+/// the line. String and character literals are copied as they are, so a
+/// `"/*"` in one opens nothing. An `#include` inside a block comment is
+/// text, and following it failed the build with "Include not found" for a
+/// file the compiler never asks for.
+///
+/// Conditional compilation is not evaluated: an include under `#if 0` is
+/// still followed, as is one under any other condition.
+fn without_comments(content: &str) -> String {
+    let mut out = String::with_capacity(content.len());
+    let mut rest = content;
+    while let Some(c) = rest.chars().next() {
+        if rest.starts_with("/*") {
+            let end = rest[2..].find("*/").map_or(rest.len(), |at| at + 4);
+            out.extend(rest[..end].chars().filter(|&c| c == '\n'));
+            out.push(' ');
+            rest = &rest[end..];
+        } else if rest.starts_with("//") {
+            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+        } else if c == '"' || c == '\'' {
+            // To the closing quote, or the end of the line when there is
+            // none (an apostrophe in an `#error` message).
+            let mut end = 1;
+            let mut escaped = false;
+            for ch in rest[1..].chars() {
+                if ch == '\n' {
+                    break;
+                }
+                end += ch.len_utf8();
+                if escaped {
+                    escaped = false;
+                } else if ch == '\\' {
+                    escaped = true;
+                } else if ch == c {
+                    break;
+                }
+            }
+            out.push_str(&rest[..end]);
+            rest = &rest[end..];
+        } else {
+            out.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+    }
+    out
+}
+
 impl IcppDepAnalyzer {
     pub const fn new(config: IcppAnalyzerConfig, verbose: bool) -> Self {
         Self {
@@ -137,7 +185,8 @@ impl IcppDepAnalyzer {
         let parent = crate::processor::parent_dir_or_empty(source);
         let mut deps = Vec::new();
         let mut absent = Vec::new();
-        for line in content.lines() {
+        let code = without_comments(&content);
+        for line in code.lines() {
             if let Some(caps) = re.captures(line) {
                 let is_quoted = &caps[1] == "\"";
                 let include = &caps[2];
@@ -260,6 +309,17 @@ impl DepAnalyzer for IcppDepAnalyzer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn comments_are_blanked_and_lines_kept() {
+        let source = "/*\n#include \"gone.h\"\n*/\n#include \"a.h\" // why\nchar *s = \"/* not a comment\";\n#include <b.h>\n";
+        let code = without_comments(source);
+        assert_eq!(code.lines().count(), source.lines().count());
+        assert!(!code.contains("gone.h"));
+        assert!(code.contains("#include \"a.h\""));
+        assert!(code.contains("#include <b.h>"));
+        assert!(code.contains("\"/* not a comment\""));
+    }
 
     fn product(inputs: &[&str]) -> Product {
         Product::new(

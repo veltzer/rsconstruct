@@ -23,6 +23,57 @@ fn stamp_path(anchor_dir: &Path) -> PathBuf {
     Path::new(STAMP_DIR).join(format!("{flat}.stamp"))
 }
 
+/// The file a requirements line pulls in, if it is one of pip's include
+/// options: `-r other.txt`, `--requirement other.txt`, `-c constraints.txt`,
+/// `--constraint constraints.txt`, with a space, `=` or (short form) nothing
+/// between the option and the file.
+fn included_file(line: &str) -> Option<&str> {
+    let line = line.split(" #").next().unwrap_or(line).trim();
+    for long in ["--requirement", "--constraint"] {
+        if let Some(rest) = line.strip_prefix(long) {
+            // `--requirements-typo` is another word, not this option.
+            if !rest.starts_with(['=', ' ', '\t']) {
+                return None;
+            }
+            let file = rest.trim_start_matches('=').trim();
+            return (!file.is_empty()).then_some(file);
+        }
+    }
+    for short in ["-r", "-c"] {
+        if let Some(rest) = line.strip_prefix(short) {
+            let file = rest.trim();
+            return (!file.is_empty()).then_some(file);
+        }
+    }
+    None
+}
+
+/// The requirement and constraint files `requirements` includes, and
+/// theirs, each resolved against the file that names it as pip does. They
+/// decide what is installed as much as the top file, so they are inputs. A
+/// URL, or a file that is not there, is left for pip to report.
+fn included_requirement_files(requirements: &Path) -> Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = Vec::new();
+    let mut pending = vec![requirements.to_path_buf()];
+    while let Some(file) = pending.pop() {
+        let text = std::fs::read_to_string(&file)
+            .with_context(|| format!("Failed to read {}", file.display()))?;
+        let dir = crate::processor::parent_dir_or_empty(&file);
+        for name in text.lines().filter_map(included_file) {
+            if name.contains("://") {
+                continue;
+            }
+            let path = crate::processor::resolve_anchor_path(dir, name);
+            if path.is_file() && path != requirements && !found.contains(&path) {
+                found.push(path.clone());
+                pending.push(path);
+            }
+        }
+    }
+    found.sort();
+    Ok(found)
+}
+
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 /// Pip config. Custom: none (uses standard.command as the pip executable).
 pub struct PipConfig {
@@ -114,9 +165,11 @@ impl Processor for PipProcessor {
                 .parent()
                 .map(std::path::Path::to_path_buf)
                 .unwrap_or_default();
+            let mut sources = vec![anchor.clone()];
+            sources.extend(included_requirement_files(&anchor)?);
             planned.push(PlannedOutput {
                 path: stamp_path(&anchor_dir),
-                sources: vec![anchor],
+                sources,
             });
         }
 
@@ -163,3 +216,36 @@ inventory::submit! { crate::tools::ToolInfo {
     // the project's `.venv`.
     alternatives: &[], prefer: None, sandbox_writable: &[".venv", "**/__pycache__"], needs_network: true,
 } }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn include_options_are_recognised_in_every_spelling() {
+        assert_eq!(included_file("-r base.txt"), Some("base.txt"));
+        assert_eq!(included_file("-rbase.txt"), Some("base.txt"));
+        assert_eq!(
+            included_file("-c constraints.txt  # pins"),
+            Some("constraints.txt")
+        );
+        assert_eq!(included_file("--requirement base.txt"), Some("base.txt"));
+        assert_eq!(included_file("--constraint=c.txt"), Some("c.txt"));
+        assert_eq!(included_file("requests"), None);
+        assert_eq!(included_file("--requirements-typo x"), None);
+    }
+
+    #[test]
+    fn included_files_are_followed_from_the_file_that_names_them() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        std::fs::create_dir(root.join("sub")).unwrap();
+        std::fs::write(root.join("requirements.txt"), "-r sub/base.txt\nrequests\n").unwrap();
+        std::fs::write(root.join("sub/base.txt"), "-c pins.txt\n-r missing.txt\n").unwrap();
+        std::fs::write(root.join("sub/pins.txt"), "requests==1\n").unwrap();
+        assert_eq!(
+            included_requirement_files(&root.join("requirements.txt")).unwrap(),
+            vec![root.join("sub/base.txt"), root.join("sub/pins.txt")]
+        );
+    }
+}

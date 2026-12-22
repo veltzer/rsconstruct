@@ -142,10 +142,30 @@ impl LinuxModuleProcessor {
     }
 
     /// Generate a Kbuild file for building a kernel module.
+    ///
+    /// The file goes into the source directory and is removed after the
+    /// build, so a `Kbuild` that is already there and is not the one this
+    /// module generates is somebody's file: writing over it and then
+    /// deleting it would lose it. That is an error, not a build.
     fn write_kbuild(module_dir: &Path, module: &LinuxModuleModuleDef) -> Result<()> {
         let content = Self::kbuild_content(module)?;
-        fs::write(module_dir.join("Kbuild"), &content)
-            .with_context(|| format!("Failed to write Kbuild in {}", module_dir.display()))?;
+        let kbuild = module_dir.join("Kbuild");
+        match fs::read_to_string(&kbuild) {
+            Ok(existing) if existing == content => {}
+            Ok(_) => anyhow::bail!(
+                "{} already exists and is not the file rsconstruct generates for module '{}'. \
+                 linux_module writes its own Kbuild there and removes it after the build; \
+                 move yours away (or delete it, if an interrupted build left it behind)",
+                kbuild.display(),
+                module.name,
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to read {}", kbuild.display()));
+            }
+        }
+        fs::write(&kbuild, &content)
+            .with_context(|| format!("Failed to write {}", kbuild.display()))?;
         Ok(())
     }
 
@@ -291,6 +311,8 @@ impl LinuxModuleProcessor {
             None => Self::default_kdir(ctx)?,
         };
 
+        // Before anything is run: when this refuses a `Kbuild` that is not
+        // ours, the cleanup below must not run and delete it.
         Self::write_kbuild(&module_dir, module)?;
         // kbuild builds in the source directory (`M=`), and the `make clean`
         // below removes what it left there: a sandboxed `make modules` keeps
@@ -407,8 +429,8 @@ impl Processor for LinuxModuleProcessor {
         );
         let extra = resolve_dep_inputs_and_auto(&self.config.standard)?;
 
-        let mut planned = Vec::new();
         for yaml_path in files {
+            let mut planned = Vec::new();
             let manifest = match Self::parse_manifest(&yaml_path) {
                 Ok(m) => m,
                 Err(e) => {
@@ -436,8 +458,19 @@ impl Processor for LinuxModuleProcessor {
                     sources,
                 });
             }
+            // A module is built against one kernel. With `kdir` set that
+            // is in the manifest, an input; without it the running kernel
+            // decides, so its release is part of the key: after a kernel
+            // upgrade the `.ko` built for the old one is not restored.
+            let kernel = match &manifest.kdir {
+                Some(_) => String::new(),
+                None => crate::platform::kernel_release()
+                    .context("Failed to read the running kernel's release (set 'kdir' in linux-module.yaml to override)")?,
+            };
+            let hash = crate::checksum::hash_parts(&[&config_hash, &kernel]);
+            add_planned_products(graph, &planned, instance_name, &hash, &extra)?;
         }
-        add_planned_products(graph, &planned, instance_name, &config_hash, &extra)
+        Ok(())
     }
 
     fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {

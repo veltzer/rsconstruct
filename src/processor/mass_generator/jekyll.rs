@@ -55,12 +55,33 @@ rescue LoadError
   require "jekyll"
 end
 
+# The `jekyll build` arguments that decide which files are written. The
+# build gets them all; the plan has to see these, or it predicts a site the
+# build does not produce.
+overrides = {}
+build_args = ARGV[3..] || []
+until build_args.empty?
+  arg = build_args.shift
+  name, inline = arg.split("=", 2)
+  value = lambda { inline || build_args.shift }
+  case name
+  when "--drafts", "-D" then overrides["show_drafts"] = true
+  when "--future" then overrides["future"] = true
+  when "--unpublished" then overrides["unpublished"] = true
+  when "--limit_posts" then overrides["limit_posts"] = value.call.to_i
+  when "--config"
+    # The build runs in the source directory; the planner runs at the
+    # project root.
+    overrides["config"] = value.call.to_s.split(",").map { |f| File.expand_path(f, source_dir) }
+  end
+end
+
 Jekyll.logger.log_level = :error
-cfg = Jekyll.configuration({
+cfg = Jekyll.configuration(overrides.merge({
   "source" => source_dir,
   "destination" => dest_dir,
   "quiet" => true,
-})
+}))
 site = Jekyll::Site.new(cfg)
 site.reset
 site.read
@@ -237,7 +258,8 @@ impl JekyllProcessor {
             .arg(PLAN_SCRIPT)
             .arg(source_arg)
             .arg(&scratch)
-            .arg(&self.config.standard.command);
+            .arg(&self.config.standard.command)
+            .args(&self.config.standard.args);
         log_command(&cmd);
         let what = format!(
             "[{cache_id}] the jekyll planner ({} -e <planner> {} {})",

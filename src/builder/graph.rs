@@ -199,14 +199,35 @@ impl Builder {
             })
             .collect();
 
-        // Walk the project directory for matching files
-        let mut unreferenced: Vec<PathBuf> = Vec::new();
-        collect_unreferenced(
-            std::path::Path::new("."),
-            &exts,
-            &referenced,
-            &mut unreferenced,
-        )?;
+        // Candidates come from the file index, the same walk every
+        // processor scans: it honors the ignore rules and leaves out the
+        // output roots, so vendored trees (`node_modules`), ignored files
+        // and generated files are never offered for deletion. A declared
+        // output that happens to live among the sources is not a candidate
+        // either: something builds it.
+        let produced: HashSet<&PathBuf> = graph
+            .products()
+            .iter()
+            .flat_map(|p| p.outputs.iter())
+            .collect();
+        let output_dirs: Vec<&PathBuf> = graph
+            .products()
+            .iter()
+            .flat_map(|p| p.output_dirs.iter().map(|d| &**d))
+            .collect();
+        let mut unreferenced: Vec<PathBuf> = self
+            .file_index
+            .files()
+            .iter()
+            .filter(|path| {
+                path.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|ext| exts.contains(&format!(".{ext}")))
+            })
+            .filter(|path| !referenced.contains(*path) && !produced.contains(path))
+            .filter(|path| !output_dirs.iter().any(|dir| path.starts_with(dir)))
+            .cloned()
+            .collect();
 
         unreferenced.sort();
 
@@ -403,37 +424,4 @@ pub(super) fn normalize_query_path(file: &str) -> PathBuf {
 /// [`normalize_query_path`] over a list.
 fn normalize_query_paths(files: &[String]) -> Vec<PathBuf> {
     files.iter().map(|s| normalize_query_path(s)).collect()
-}
-
-/// Recursively collect files whose extension matches `exts` and are not in `referenced`.
-fn collect_unreferenced(
-    dir: &Path,
-    exts: &[String],
-    referenced: &HashSet<PathBuf>,
-    out: &mut Vec<PathBuf>,
-) -> Result<()> {
-    for entry in
-        fs::read_dir(dir).with_context(|| format!("Failed to read dir {}", dir.display()))?
-    {
-        let entry = entry.with_context(|| format!("Failed to read entry in {}", dir.display()))?;
-        let path = entry.path();
-        if path.is_dir() {
-            // Skip hidden directories and common non-project dirs
-            let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
-            if name.starts_with('.') || name == "target" {
-                continue;
-            }
-            collect_unreferenced(&path, exts, referenced, out)?;
-        } else if path.is_file()
-            && let Some(ext) = path.extension().and_then(|e| e.to_str())
-            && exts.contains(&format!(".{ext}"))
-        {
-            // Normalise to a path without leading "./"
-            let clean = path.strip_prefix("./").unwrap_or(&path).to_path_buf();
-            if !referenced.contains(&clean) {
-                out.push(clean);
-            }
-        }
-    }
-    Ok(())
 }

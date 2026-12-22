@@ -988,6 +988,42 @@ fn path_in_project(path: &Path, root: &Path) -> Option<PathBuf> {
     Some(in_project.to_path_buf())
 }
 
+/// For a tool file under a `node_modules` directory, the file that changes
+/// when what the tool runs changes. `node_modules/.bin/eslint` resolves to
+/// `node_modules/eslint/bin/eslint.js`, a few lines that `require` the
+/// package and can be the same bytes in every release, so the file's own
+/// content says nothing about an upgrade (the Node counterpart of the
+/// Python console script, which `python_env` covers).
+///
+/// npm writes `node_modules/.package-lock.json`, the versions of everything
+/// it installed, and that is the record when it is there: it also moves
+/// when only a dependency of the tool is upgraded. Without it (another
+/// package manager) the tool's own `package.json`, which carries its
+/// version, is the record.
+fn node_install_record(rel: &Path, root: &Path) -> Option<PathBuf> {
+    let mut node_modules = PathBuf::new();
+    let mut found = false;
+    for component in rel.components() {
+        node_modules.push(component);
+        if component.as_os_str() == "node_modules" {
+            found = true;
+            break;
+        }
+    }
+    if !found {
+        return None;
+    }
+    let lock = node_modules.join(".package-lock.json");
+    if root.join(&lock).is_file() {
+        return Some(lock);
+    }
+    rel.ancestors()
+        .skip(1)
+        .take_while(|dir| dir.starts_with(&node_modules) && *dir != node_modules)
+        .map(|dir| dir.join("package.json"))
+        .find(|manifest| root.join(manifest).is_file())
+}
+
 /// [`tool_identity`] for a tool already resolved to `path`, in the project
 /// at `root`. `checksum` takes the content checksum of a file given by its
 /// path in the project.
@@ -1008,8 +1044,16 @@ fn identity_at(
         ));
     };
     if let Some(rel) = path_in_project(path, root) {
-        return match checksum(&rel) {
-            Ok(content) => Some(format!("{tool}@{}:content:{content}", rel.display())),
+        use std::fmt::Write as _;
+        let identity = checksum(&rel).and_then(|content| {
+            let mut identity = format!("{tool}@{}:content:{content}", rel.display());
+            if let Some(manifest) = node_install_record(&rel, root) {
+                let _ = write!(identity, ":node:{}", checksum(&manifest)?);
+            }
+            Ok(identity)
+        });
+        return match identity {
+            Ok(identity) => Some(identity),
             Err(e) => {
                 unusable("read", &format!("{e:#}"));
                 None
@@ -1168,6 +1212,46 @@ mod tests {
         assert_eq!(identity("ruff", &ruff, root), before);
         fs::write(&ruff, "ruff 0.2.0").unwrap();
         assert_ne!(identity("ruff", &ruff, root), before);
+    }
+
+    /// A Node tool's entry file is the same bytes across releases; what
+    /// npm installed is in `node_modules/.package-lock.json`, and without
+    /// that in the package's own `package.json`.
+    #[test]
+    fn node_tool_is_identified_by_what_is_installed() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = tmp.path();
+        let entry = root.join("node_modules/eslint/bin/eslint.js");
+        fs::create_dir_all(entry.parent().unwrap()).unwrap();
+        fs::write(&entry, "require('../lib/cli')").unwrap();
+        let manifest = root.join("node_modules/eslint/package.json");
+        fs::write(&manifest, r#"{"version":"9.0.0"}"#).unwrap();
+        let link = root.join("node_modules/.bin/eslint");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("../eslint/bin/eslint.js", &link).unwrap();
+
+        let v9 = identity("eslint", &link, root);
+        fs::write(&manifest, r#"{"version":"9.1.0"}"#).unwrap();
+        let v91 = identity("eslint", &link, root);
+        assert_ne!(v9, v91, "the package's version is part of the identity");
+
+        let lock = root.join("node_modules/.package-lock.json");
+        fs::write(
+            &lock,
+            r#"{"packages":{"node_modules/espree":{"version":"1"}}}"#,
+        )
+        .unwrap();
+        let with_lock = identity("eslint", &link, root);
+        fs::write(
+            &lock,
+            r#"{"packages":{"node_modules/espree":{"version":"2"}}}"#,
+        )
+        .unwrap();
+        assert_ne!(
+            identity("eslint", &link, root),
+            with_lock,
+            "an upgraded dependency is part of the identity"
+        );
     }
 
     /// The venv's `python` is a symlink to the system interpreter, which no

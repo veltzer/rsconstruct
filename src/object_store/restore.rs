@@ -14,6 +14,7 @@ impl ObjectStore {
         ctx: &crate::build_context::BuildContext,
         cache_key: &str,
         output_paths: &[PathBuf],
+        output_dirs: &[std::sync::Arc<PathBuf>],
     ) -> Result<bool> {
         let Some(descriptor) = self.get_descriptor_pulling(ctx, cache_key) else {
             return Ok(false);
@@ -57,6 +58,22 @@ impl ObjectStore {
             }
             CacheDescriptor::Tree { entries } => {
                 super::validate_tree_entries(&entries)?;
+                // A tree restores only what the product declares. An entry
+                // anywhere else (a descriptor from a remote cache naming
+                // `src`, `.git/hooks/...`, or the output directory itself)
+                // would be written over, or `remove_stale_entry` would
+                // delete a whole directory for it: such a descriptor is not
+                // this product's, so the product is built instead.
+                if let Some(foreign) = entries.iter().find(|e| {
+                    !super::is_declared_output(Path::new(&e.path), output_paths, output_dirs)
+                }) {
+                    crate::output::warn(&format!(
+                        "cache descriptor {cache_key} names '{}', which is not an output of the \
+                         product it was looked up for; ignoring it and rebuilding",
+                        foreign.path
+                    ));
+                    return Ok(false);
+                }
                 for entry in &entries {
                     let file_path = super::safe_entry_path(&entry.path)?;
                     if Self::entry_is_current(ctx, entry) {
@@ -105,7 +122,32 @@ impl ObjectStore {
     /// the damaged bytes were restored, the next build found the output
     /// did not match and restored the same bytes once more, and every
     /// build reported "restored" over an output that stayed wrong.
+    ///
+    /// An object kept only compressed is decoded here, before anything is
+    /// written: one cut short does not decode at all, and that used to
+    /// fail the product on every build (the restore errored before the
+    /// check below, and a rebuild did not rewrite an object that exists).
     fn restore_verified(&self, checksum: &str, path: &Path, mode: Option<u32>) -> Result<bool> {
+        if !self.object_path(checksum).exists() {
+            let compressed = self.compressed_object_path(checksum);
+            let raw = fs::read(&compressed)
+                .with_context(|| format!("Failed to read cached object: {checksum}"))?;
+            return match zstd::decode_all(raw.as_slice()) {
+                Ok(content) if Self::calculate_checksum_bytes(&content) == checksum => {
+                    Self::write_restored(path, &content, mode)?;
+                    Ok(true)
+                }
+                _ => {
+                    crate::output::warn(&format!(
+                        "cache object {checksum} is damaged (it does not decompress to the \
+                         content its name says); removing it and rebuilding {}",
+                        path.display()
+                    ));
+                    self.remove_object(checksum)?;
+                    Ok(false)
+                }
+            };
+        }
         self.restore_file(checksum, path, mode)?;
         let content = fs::read(path)
             .with_context(|| format!("Failed to read back restored file: {}", path.display()))?;
@@ -367,7 +409,7 @@ mod tests {
         let outputs = std::slice::from_ref(&out);
         assert!(
             !store
-                .restore_from_descriptor(&ctx, "feed0001", outputs)
+                .restore_from_descriptor(&ctx, "feed0001", outputs, &[])
                 .unwrap()
         );
         assert!(
@@ -383,7 +425,7 @@ mod tests {
         fs::remove_file(&out).unwrap();
         assert!(
             store
-                .restore_from_descriptor(&ctx, "feed0001", outputs)
+                .restore_from_descriptor(&ctx, "feed0001", outputs, &[])
                 .unwrap()
         );
         assert_eq!(fs::read(&out).unwrap(), b"the real content");
@@ -446,7 +488,7 @@ mod tests {
         fs::write(&out, b"corrupted").unwrap();
         assert!(
             store
-                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out))
+                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out), &[])
                 .unwrap()
         );
         assert_eq!(
@@ -461,7 +503,7 @@ mod tests {
         fs::remove_file(&out).unwrap();
         assert!(
             !store
-                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out))
+                .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out), &[])
                 .unwrap(),
             "no object → cannot restore, caller must build"
         );
@@ -496,7 +538,11 @@ mod tests {
             "any corrupted tree entry must flag a rebuild"
         );
 
-        assert!(store.restore_from_descriptor(&ctx, key, &[]).unwrap());
+        assert!(
+            store
+                .restore_from_descriptor(&ctx, key, &[], &dirs)
+                .unwrap()
+        );
         assert_eq!(fs::read(outdir.join("b.txt")).unwrap(), b"beta");
         assert!(!store.needs_rebuild_descriptor(&ctx, key, &[]));
     }
