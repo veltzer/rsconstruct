@@ -70,9 +70,10 @@ fn code_only(content: &str) -> String {
             out.push(' ');
             rest = &rest[3..];
         } else if c == '"' || c == '\'' {
-            let triple = &rest[..rest.len().min(3)];
-            let (quote, multiline) = if triple == "\"\"\"" || triple == "'''" {
-                (triple, true)
+            // Three ASCII quotes are three bytes; any other slice at byte 3
+            // could land inside a multi-byte character (`"א"`).
+            let (quote, multiline) = if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
+                (&rest[..3], true)
             } else {
                 (&rest[..1], false)
             };
@@ -433,6 +434,13 @@ mod tests {
     fn a_triple_quote_in_a_comment_or_string_hides_no_import() {
         let source = "# the \"\"\" marker\nimport a\nx = '\"\"\"'\nimport b\ny = \"# not a comment\"; import c\n";
         assert_eq!(modules(source), ["a", "b", "c"]);
+    }
+
+    /// A quote followed by a multi-byte character is not sliced mid-character.
+    #[test]
+    fn a_string_of_one_multi_byte_character_is_read() {
+        let source = "x = \"\u{5d0}\" * 3\nimport a\ny = '\u{5d0}'\nimport b\n";
+        assert_eq!(modules(source), ["a", "b"]);
     }
 
     #[test]
