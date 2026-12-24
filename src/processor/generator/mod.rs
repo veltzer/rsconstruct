@@ -36,7 +36,7 @@ use crate::file_index::FileIndex;
 use crate::graph::BuildGraph;
 use crate::processor::resolve_dep_inputs;
 
-/// Represents a single template file to be processed (shared by tera and mako).
+/// Represents a single template file to be processed.
 pub(super) struct TemplateItem {
     /// Path to the template file
     pub source_path: PathBuf,
@@ -53,8 +53,36 @@ impl TemplateItem {
     }
 }
 
+/// Register one product per template with the instance's shared dependencies and config hash.
+fn discover_templates(
+    graph: &mut BuildGraph,
+    file_index: &FileIndex,
+    instance_name: &str,
+    scan: &StandardConfig,
+    config: &impl Serialize,
+) -> Result<()> {
+    let items = find_templates(scan, file_index);
+    let extra = resolve_dep_inputs(&scan.dep_inputs, &scan.dep_auto)?;
+    if items.is_empty() {
+        return Ok(());
+    }
+    let hash = output_config_hash(config, &crate::config::checksum_fields_of(instance_name));
+    for item in items {
+        let mut inputs = Vec::with_capacity(1 + extra.len());
+        inputs.push(item.source_path);
+        inputs.extend_from_slice(&extra);
+        graph.add_product(
+            inputs,
+            vec![item.output_path],
+            instance_name,
+            Some(hash.clone()),
+        )?;
+    }
+    Ok(())
+}
+
 /// Find all template files matching configured extensions, stripping the
-/// extension to produce the output path. Shared by tera and mako processors.
+/// extension to produce the output path.
 pub(super) fn find_templates(scan: &StandardConfig, file_index: &FileIndex) -> Vec<TemplateItem> {
     let paths = file_index.scan(scan, true);
     let extensions = scan.src_extensions();

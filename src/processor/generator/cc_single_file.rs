@@ -737,7 +737,7 @@ inventory::submit! {
         ],
         omit_standard_fields: &["command", "formats", "args", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".c", ".cc"], src_exclude_dirs: &[] }),
-        defaults: Some(crate::config::ProcessorDefaults { output_dir: "out/processor.generator.cc_single_file", ..crate::config::ProcessorDefaults::EMPTY }),
+        defaults: Some(crate::config::ProcessorDefaults { output_dir: "out/processor.generator.cc_single_file", output_depends_on_input_name: true, ..crate::config::ProcessorDefaults::EMPTY }),
         defconfig_json: crate::registries::default_config_json::<CcSingleFileConfig>,
         keywords: &["c", "cpp", "compiler", "gcc", "clang", "binary", "executable"],
         description: "Compile C/C++ source files into executables (single-file)",

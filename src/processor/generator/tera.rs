@@ -13,10 +13,10 @@ use tera::{Context as TeraContext, Function, Tera, Value as TeraValue, to_value}
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{StandardConfig, output_config_hash};
+use crate::config::StandardConfig;
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
-use crate::processor::{Processor, resolve_dep_inputs, run_command_capture};
+use crate::processor::{Processor, run_command_capture};
 
 use super::TemplateItem;
 
@@ -236,12 +236,6 @@ impl Processor for TeraProcessor {
         file_index: &FileIndex,
         instance_name: &str,
     ) -> Result<()> {
-        let items = super::find_templates(&self.config.standard, file_index);
-        let extra = resolve_dep_inputs(
-            &self.config.standard.dep_inputs,
-            &self.config.standard.dep_auto,
-        )?;
-
         // Capture the includable-template set for execute (see the field doc).
         *self
             .includable_templates
@@ -255,22 +249,13 @@ impl Processor for TeraProcessor {
                 .collect(),
         );
 
-        for item in items {
-            let mut inputs = Vec::with_capacity(1 + extra.len());
-            inputs.push(item.source_path.clone());
-            inputs.extend_from_slice(&extra);
-            graph.add_product(
-                inputs,
-                vec![item.output_path.clone()],
-                instance_name,
-                Some(output_config_hash(
-                    &self.config,
-                    &crate::config::checksum_fields_of(instance_name),
-                )),
-            )?;
-        }
-
-        Ok(())
+        super::discover_templates(
+            graph,
+            file_index,
+            instance_name,
+            &self.config.standard,
+            &self.config,
+        )
     }
 
     fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {

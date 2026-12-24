@@ -701,11 +701,10 @@ fn every_processor_has_a_description() {
 /// Python linters and iluacheck judge a file by its path as well as its
 /// content (per-file-ignores, module names, luacheck's `files[...]`
 /// overrides), and the three `generic` processors run a user's command
-/// that is handed the paths and may write them into its output, so they
-/// key their results by input path unless the user turns that off. Other
-/// processors keep path-free keys.
+/// that is handed the paths. Single-file compilers can embed source paths
+/// through file!() or __FILE__. All default to path-sensitive cache keys.
 #[test]
-fn path_sensitive_checkers_default_output_depends_on_input_name() {
+fn path_sensitive_processors_default_output_depends_on_input_name() {
     let resolve = |pname: &str, user: &str| {
         let mut value = toml_of(user);
         let mut prov = crate::config::ProvenanceMap::new();
@@ -719,6 +718,8 @@ fn path_sensitive_checkers_default_output_depends_on_input_name() {
         "processor.checker.pylint",
         "processor.checker.mypy",
         "processor.checker.iluacheck",
+        "processor.generator.cc_single_file",
+        "processor.generator.rust_single_file",
         "processor.explicit.generic",
         "processor.generator.generic",
         "processor.mass_generator.generic",
