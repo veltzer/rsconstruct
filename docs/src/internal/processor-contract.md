@@ -27,7 +27,11 @@ report on them.
 
 ## Deterministic discovery
 
-`discover()` receives an `instance_name` parameter identifying the processor
+`discover()` receives the `BuildContext` and an `instance_name` parameter.
+A processor that must run a command to plan its products (the mass
+generators' planners) runs it with `run_command_capture(&Invocation::outside(ctx), ..)`,
+never with a spawn of its own: that is what makes an interrupt stop it and
+`[build] command_timeout_secs` bound it. `instance_name` identifies the processor
 instance (e.g., `"ruff"` or `"script.lint_a"` for multi-instance processors).
 Use this name when calling `graph.add_product()` — do not use hardcoded
 processor type constants.
@@ -66,6 +70,21 @@ prints the `Config changed` notice and restores the stale verdicts anyway.
 A processor's `execute()` must only write to the declared output paths
 (or, for an explicit stanza with `output_dirs`, inside those directories).
 It must not modify source files, other products' outputs, or global state.
+
+`execute()` is handed an `Invocation` (`src/invocation.rs`): the build
+context plus what this product declares — its tools, its sandbox, its read
+trace. Pass it to every `run_command*` call, including from a thread the
+processor starts itself; it is what puts the command in the product's
+sandbox. A user-written command that may name any program runs with
+`ctx.unchecked()`.
+
+## Ownership and ordering
+
+A product owns its declared output files and everything below a directory
+it declares in `output_dirs` that no product declares as a file
+(`BuildGraph::owner_of`). A product is ordered after the owner of each of
+its inputs, so a consumer of a file inside an explicit stanza's output
+directory runs after that stanza.
 
 ## Cleaning
 

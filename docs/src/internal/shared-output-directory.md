@@ -39,12 +39,12 @@ Each problem leads to silent cache corruption: stale content appears to be fresh
 >
 > A directory declared in `output_dirs` is *not* an ownership claim on the whole subtree. The product declaring it owns only the files *it itself produces* that no other product has declared.
 
-This is enforced by a single graph query, `BuildGraph::path_owner(path) -> Option<usize>`, which returns the id of the unique product that declares `path` as one of its outputs (or `None` if nobody does).
+This is enforced by a single graph query, `BuildGraph::owner_of(path) -> Option<usize>`, which returns the id of the unique product that declares `path` as one of its outputs (or `None` if nobody does).
 
 Pseudocode:
 
 ```text
-path_owner(path):
+owner_of(path):
     for each product P in graph:
         if path in P.outputs:
             return P.id
@@ -60,12 +60,12 @@ A declared output path has at most one owner by construction — if two products
 When the tree descriptor of a product with `output_dirs` is being built in `ObjectStore::store_tree_descriptor`, the walker visits every file under each of those directories. For each file, it asks the graph: "Is this path owned by a different product?"
 
 ```text
-is_foreign(path) = graph.path_owner(path) is Some(owner) and owner != my_product_id
+is_foreign(path) = graph.owner_of(path) is Some(owner) and owner != my_product_id
 ```
 
 If `is_foreign(path)` is true, the file is **skipped** — it does not appear as a tree entry. The product's cache then contains only files it actually created and that nobody else has laid claim to.
 
-When pandoc writes `_site/about.html` and mkdocs later caches `_site/`, mkdocs's tree will *not* contain `about.html` because `path_owner("_site/about.html") == pandoc.id != mkdocs.id`.
+When pandoc writes `_site/about.html` and mkdocs later caches `_site/`, mkdocs's tree will *not* contain `about.html` because `owner_of("_site/about.html") == pandoc.id != mkdocs.id`.
 
 ### 2. Clobbering at build time
 
@@ -133,7 +133,7 @@ Starting from an empty project, both processors are declared as above and both g
 2. **mkdocs runs next.**
    - `remove_stale_outputs`: mkdocs has `output_dirs`; looks up its previous tree (none — first build). Creates `_site/` to ensure it exists.
    - Runs `mkdocs build`, which writes `_site/index.html`, `_site/assets/style.css`, and may (harmlessly) touch `_site/about.html`.
-   - Caches a tree descriptor. The walker skips `_site/about.html` because `path_owner` says pandoc owns it. Tree = `[index.html, assets/style.css]`.
+   - Caches a tree descriptor. The walker skips `_site/about.html` because `owner_of` says pandoc owns it. Tree = `[index.html, assets/style.css]`.
 
 Final state on disk: `index.html`, `assets/style.css`, `about.html`. All three files exist with correct content.
 
@@ -161,7 +161,7 @@ If `_site/` was clean, `about.html` remains absent — which is correct, because
 ## Non-goals
 
 - **Runtime conflict detection for paths a directory-filling tool actually wrote but didn't declare.** If it happens to write a file that another product declares, the declared owner wins; the `output_dirs` tree simply won't include that file. We do not error on this.
-- **Ordering constraints.** rsconstruct does not enforce "the file owner runs before the directory filler" or vice versa. The snapshot/walk is done after each product finishes, and `path_owner` is a static graph query independent of run order.
+- **Ordering constraints.** rsconstruct does not enforce "the file owner runs before the directory filler" or vice versa. The snapshot/walk is done after each product finishes, and `owner_of` is a static graph query independent of run order.
 - **Partial-directory caching like git trees with subtrees.** The tree descriptor is a flat list of `(path, checksum)` entries, which is enough for this use case.
 
 ## Quick reference for processor authors

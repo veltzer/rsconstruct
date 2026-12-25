@@ -332,6 +332,10 @@ pub struct BuildGraph {
     /// Map from output path (interned) to the single product id that produces it.
     /// One path has at most one owner by construction (output-conflict check).
     output_to_product: HashMap<PathId, usize>,
+    /// Map from a declared output directory to the product that declares
+    /// it: that product owns every path below the directory which no
+    /// product declares as an output file. See [`owner_of`](Self::owner_of).
+    output_dir_to_product: HashMap<PathBuf, usize>,
     /// Map from input path (interned) to every product id that consumes it.
     /// One path may feed many products (e.g. a shared header).
     input_to_products: HashMap<PathId, Vec<usize>>,
@@ -419,6 +423,9 @@ impl BuildGraph {
     ) -> Result<usize> {
         let id = self.insert_product(inputs, outputs, processor, config_hash, variant)?;
         if !output_dirs.is_empty() {
+            for dir in &output_dirs {
+                self.output_dir_to_product.insert(dir.clone(), id);
+            }
             self.products[id].output_dirs = output_dirs.into_iter().map(Arc::new).collect();
         }
         Ok(id)
@@ -611,6 +618,9 @@ impl BuildGraph {
             let output_id = self.interner.intern(output);
             self.output_to_product.insert(output_id, id);
         }
+        for dir in &product.output_dirs {
+            self.output_dir_to_product.insert(dir.as_ref().clone(), id);
+        }
 
         for input in &product.inputs {
             let input_id = self.interner.intern(input);
@@ -781,7 +791,9 @@ impl BuildGraph {
     }
 
     /// Resolve dependencies between products: an edge from every product
-    /// to each product that produces one of its inputs.
+    /// to each product that owns one of its inputs — declares it as an
+    /// output file, or declares an output directory it lies in (see
+    /// [`owner_of`](Self::owner_of)).
     ///
     /// Recomputes the edge set from scratch, so it can be called again after
     /// inputs grew ([`add_inputs`](Self::add_inputs) during a build) without
@@ -794,10 +806,7 @@ impl BuildGraph {
             .iter()
             .flat_map(|product| {
                 product.inputs.iter().filter_map(|input| {
-                    let input_id = self.interner.get(input)?;
-                    self.output_to_product
-                        .get(&input_id)
-                        .copied()
+                    self.owner_of(input)
                         .filter(|&producer_id| producer_id != product.id)
                         .map(|producer_id| (producer_id, product.id))
                 })
@@ -927,7 +936,7 @@ impl BuildGraph {
     /// only by a doc-comment saying the result was "only suitable for
     /// read-only iteration": every product after the first removed one had an
     /// `id` that no longer matched its index, so any subsequent `get_product`,
-    /// `path_owner`, or dependency lookup silently returned the wrong product.
+    /// `owner_of`, or dependency lookup silently returned the wrong product.
     /// Both callers happened to only iterate, so nothing was broken — but a
     /// comment was the only thing standing between the next caller and silent
     /// corruption, which is exactly the "identity by convention" this finding
@@ -953,6 +962,7 @@ impl BuildGraph {
         let old_instances = std::mem::take(&mut self.instance_dedup);
         self.interner.clear();
         self.output_to_product.clear();
+        self.output_dir_to_product.clear();
         self.input_to_products.clear();
         self.checker_dedup.clear();
         self.dependents.clear();
@@ -984,15 +994,48 @@ impl BuildGraph {
         self.resolve_dependencies();
     }
 
-    /// Return the id of the product that declares `path` as one of its outputs,
-    /// or None if no product owns it. O(1) average — backed by a hashmap index.
+    /// The id of the product that owns `path`, or None if no product does.
     ///
-    /// Used when caching a product's `output_dirs` as a tree: any path owned
-    /// by a different product must be excluded from that tree so restore
-    /// never clobbers another processor's file.
-    pub fn path_owner(&self, path: &Path) -> Option<usize> {
-        let id = self.interner.get(path)?;
-        self.output_to_product.get(&id).copied()
+    /// A product owns the files it declares as outputs, and everything
+    /// below a directory it declares in `output_dirs` that no product
+    /// declares as an output file. A declared file wins over a directory
+    /// around it (a mass generator's page inside an explicit stanza's
+    /// `_site`), and of two nested directories the inner one wins.
+    ///
+    /// The one answer to "who writes this path": dependency edges, the
+    /// tree a product caches (paths owned by another product are left out,
+    /// so a restore never clobbers them) and the `product`/`graph` queries
+    /// all ask here. Edges used to consult declared files only, so a
+    /// consumer of a file inside another product's output directory was
+    /// not ordered after it.
+    pub fn owner_of(&self, path: &Path) -> Option<usize> {
+        if let Some(owner) = self
+            .interner
+            .get(path)
+            .and_then(|id| self.output_to_product.get(&id))
+        {
+            return Some(*owner);
+        }
+        if self.output_dir_to_product.is_empty() {
+            return None;
+        }
+        path.ancestors()
+            .skip(1)
+            .find_map(|dir| self.output_dir_to_product.get(dir).copied())
+    }
+
+    /// Every declared output file and every declared output directory of
+    /// the graph: what [`owner_of`](Self::owner_of) answers from, for the
+    /// build context a processor asks while it executes (it never sees the
+    /// graph).
+    pub fn declared_outputs(&self) -> (HashSet<PathBuf>, Vec<PathBuf>) {
+        (
+            self.products
+                .iter()
+                .flat_map(|p| p.outputs.iter().cloned())
+                .collect(),
+            self.output_dir_to_product.keys().cloned().collect(),
+        )
     }
 
     /// Return every product id that lists `path` as an input. O(1) average — backed
@@ -1665,11 +1708,55 @@ mod tests {
         }
         // Output ownership must point at the survivor's new id, not the old one.
         let owner = g
-            .path_owner(Path::new("b.html"))
+            .owner_of(Path::new("b.html"))
             .expect("output owner must survive");
         assert_eq!(g.products()[owner].primary_input(), Path::new("b.md"));
         // The dropped product's output must no longer be owned.
-        assert!(g.path_owner(Path::new("a.py")).is_none());
+        assert!(g.owner_of(Path::new("a.py")).is_none());
+    }
+
+    /// A product owns everything below a directory it declares, so a
+    /// consumer of a file in there runs after it. A file another product
+    /// declares inside that directory stays that product's.
+    #[test]
+    fn output_dir_owner_orders_its_consumers() {
+        let mut g = BuildGraph::new();
+        let consumer = g
+            .add_product(vec!["_site/logos/a.svg".into()], vec![], "svglint", None)
+            .unwrap();
+        let page = g
+            .add_product(
+                vec!["index.md".into()],
+                vec!["_site/index.html".into()],
+                "zola",
+                None,
+            )
+            .unwrap();
+        let logos = g
+            .add_instance_product(
+                vec!["logos.txt".into()],
+                vec![],
+                "logos",
+                None,
+                vec!["_site".into()],
+            )
+            .unwrap();
+        g.resolve_dependencies();
+
+        assert_eq!(g.owner_of(Path::new("_site/logos/a.svg")), Some(logos));
+        assert_eq!(g.owner_of(Path::new("_site/index.html")), Some(page));
+        assert_eq!(g.owner_of(Path::new("_site")), None);
+        assert_eq!(g.owner_of(Path::new("_site-old/a.svg")), None);
+        assert_eq!(g.get_dependencies(consumer), &[logos]);
+        let order = g.topological_sort().unwrap();
+        let at = |id| order.iter().position(|&p| p == id).unwrap();
+        assert!(at(logos) < at(consumer));
+
+        // Dropping products keeps directory ownership pointing at the
+        // survivor's new id.
+        g.retain_products(|p| p.processor != "zola");
+        let logos = g.owner_of(Path::new("_site/logos/a.svg")).unwrap();
+        assert_eq!(g.products()[logos].processor, "logos");
     }
 
     /// A whole-stanza product is one product per instance across discovery
@@ -1884,7 +1971,7 @@ mod tests {
 
         // Output ownership index survived and points at the right product.
         let owner = g
-            .path_owner(Path::new("keep.bin"))
+            .owner_of(Path::new("keep.bin"))
             .expect("output must still be owned");
         assert_eq!(g.get_product(owner).unwrap().processor, "cargo");
 

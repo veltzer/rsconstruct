@@ -25,7 +25,7 @@ impl ScriptProcessor {
         Self { config }
     }
 
-    fn check_files(&self, ctx: &crate::build_context::BuildContext, files: &[&Path]) -> Result<()> {
+    fn check_files(&self, ctx: &crate::invocation::Invocation<'_>, files: &[&Path]) -> Result<()> {
         let command = self
             .config
             .standard
@@ -66,6 +66,7 @@ impl Processor for ScriptProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -102,13 +103,13 @@ impl Processor for ScriptProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.check_files(ctx, &[product.primary_input()])
     }
 
     fn execute_batch(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         products: &[&Product],
     ) -> Vec<Result<()>> {
         execute_checker_batch(ctx, products, |ctx, files| self.check_files(ctx, files))

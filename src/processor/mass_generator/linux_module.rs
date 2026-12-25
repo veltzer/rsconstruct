@@ -10,7 +10,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, fresh_state_dir, install_staged,
+    OnceTool, PlannedOutput, add_planned_products, fresh_staging_dir, install_staged,
     require_planned_output, resolve_dep_inputs_and_auto,
 };
 use crate::config::{StandardConfig, output_config_hash};
@@ -129,7 +129,7 @@ impl LinuxModuleProcessor {
     /// kernel release cannot be determined — commands run without a shell, so
     /// a literal `$(uname -r)` fallback would never expand and `make -C`
     /// would fail with a baffling path.
-    fn default_kdir(ctx: &crate::build_context::BuildContext) -> Result<String> {
+    fn default_kdir(ctx: &crate::invocation::Invocation<'_>) -> Result<String> {
         let mut cmd = Command::new("uname");
         cmd.arg("-r");
         let output = crate::processor::run_command_capture(ctx, &cmd)
@@ -237,7 +237,7 @@ impl LinuxModuleProcessor {
     /// memory. It has to be read before the cleanup: kbuild's `clean`
     /// recursively deletes every `.ko` under `M=<module_dir>`.
     fn make_module(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         manifest: &LinuxModuleManifest,
         kdir: &str,
         module_dir: &Path,
@@ -266,7 +266,7 @@ impl LinuxModuleProcessor {
     /// the generated `Kbuild`. Both run even when the first fails, so a
     /// failed `make clean` never leaves the `Kbuild` behind as well.
     fn clean_module_dir(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         manifest: &LinuxModuleManifest,
         kdir: &str,
         module_dir: &Path,
@@ -295,7 +295,7 @@ impl LinuxModuleProcessor {
     /// leave the generated `Kbuild` and kbuild's intermediates in the source
     /// tree.
     fn build_module(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         manifest: &LinuxModuleManifest,
         anchor_dir: &Path,
         module: &LinuxModuleModuleDef,
@@ -320,7 +320,7 @@ impl LinuxModuleProcessor {
         // kbuild builds in the source directory (`M=`), and the `make clean`
         // below removes what it left there: a sandboxed `make modules` keeps
         // its writes, so that `make clean` and the `.ko` read can see them.
-        crate::sandbox::allow_output_dirs(std::slice::from_ref(&anchor_dir.to_path_buf()));
+        ctx.allow_output_dirs(std::slice::from_ref(&anchor_dir.to_path_buf()));
         let built = Self::make_module(ctx, manifest, &kdir, &module_dir, module);
         let cleaned = Self::clean_module_dir(ctx, manifest, &kdir, &module_dir, module);
         let (ko_bytes, ko_mode) = match (built, cleaned) {
@@ -351,7 +351,7 @@ impl LinuxModuleProcessor {
     /// Execute a full linux-module.yaml build into staging, check against
     /// the plan, and move the planned `.ko` files into `output_dir`.
     fn execute_build(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         yaml_path: &Path,
         instance_name: &str,
     ) -> Result<()> {
@@ -359,7 +359,7 @@ impl LinuxModuleProcessor {
         let anchor_dir = crate::processor::parent_dir_or_empty(yaml_path);
         let output_dir = Self::output_dir_for(yaml_path);
         let flat = yaml_path.to_string_lossy().replace('/', "_");
-        let staging = fresh_state_dir(instance_name, &format!(".{flat}.staging"))?;
+        let staging = fresh_staging_dir(ctx, instance_name, &format!(".{flat}.staging"))?;
 
         let mut planned_relative = BTreeSet::new();
         for module in &manifest.modules {
@@ -419,6 +419,7 @@ impl Processor for LinuxModuleProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -476,7 +477,7 @@ impl Processor for LinuxModuleProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let yaml_path = product.primary_input();
         let display_dir = anchor_display_dir(yaml_path);
         let instance_name = &product.processor;

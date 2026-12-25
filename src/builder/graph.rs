@@ -77,7 +77,10 @@ impl Builder {
                 // Check if dot is available
                 let mut dot_check_cmd = Command::new("dot");
                 dot_check_cmd.arg("-V");
-                let dot_check = crate::processor::run_command_capture(ctx, &dot_check_cmd);
+                let dot_check = crate::processor::run_command_capture(
+                    &crate::invocation::Invocation::outside(ctx),
+                    &dot_check_cmd,
+                );
                 if dot_check.map_or(true, |o| !o.status.success()) {
                     anyhow::bail!(
                         "Graphviz 'dot' command not found. Install Graphviz or use --view=mermaid"
@@ -95,8 +98,11 @@ impl Builder {
                 // Convert to SVG
                 let mut dot_cmd = Command::new("dot");
                 dot_cmd.arg("-Tsvg").arg(&dot_path).arg("-o").arg(&svg_path);
-                let output = crate::processor::run_command_capture(ctx, &dot_cmd)
-                    .context("Failed to run dot command")?;
+                let output = crate::processor::run_command_capture(
+                    &crate::invocation::Invocation::outside(ctx),
+                    &dot_cmd,
+                )
+                .context("Failed to run dot command")?;
 
                 if !output.status.success() {
                     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -374,7 +380,7 @@ impl Builder {
             let entries: Vec<Entry> = queries
                 .iter()
                 .map(|q| {
-                    let producer = graph.path_owner(q).map(|id| {
+                    let producer = graph.owner_of(q).map(|id| {
                         let p = &graph.products()[id];
                         Producer {
                             processor: &p.processor,
@@ -393,7 +399,7 @@ impl Builder {
 
         for query in &queries {
             println!("{}", query.display());
-            match graph.path_owner(query) {
+            match graph.owner_of(query) {
                 Some(id) => {
                     let p = &graph.products()[id];
                     if p.inputs.is_empty() {

@@ -34,7 +34,7 @@ impl UvProcessor {
     }
 
     /// Run `uv sync` in the lock file's directory.
-    fn execute_uv(&self, ctx: &crate::build_context::BuildContext, lock: &Path) -> Result<()> {
+    fn execute_uv(&self, ctx: &crate::invocation::Invocation<'_>, lock: &Path) -> Result<()> {
         let mut cmd = Command::new(&self.config.standard.command);
         cmd.arg("sync");
         for arg in &self.config.standard.args {
@@ -76,6 +76,7 @@ impl Processor for UvProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -111,7 +112,7 @@ impl Processor for UvProcessor {
         add_planned_products(graph, &planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_uv(ctx, product.primary_input())?;
         let stamp = product.primary_output();
         ensure_output_dir(stamp)?;

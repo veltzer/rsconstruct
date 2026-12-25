@@ -49,7 +49,7 @@ impl GeneratorProcessor {
 
     fn execute_product(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         product: &Product,
     ) -> Result<()> {
         self.run_pairs(ctx, &[(product.primary_input(), product.primary_output())])
@@ -57,7 +57,7 @@ impl GeneratorProcessor {
 
     fn run_pairs(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         pairs: &[(&Path, &Path)],
     ) -> Result<()> {
         for pair in pairs {
@@ -111,6 +111,7 @@ impl Processor for GeneratorProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -149,13 +150,13 @@ impl Processor for GeneratorProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_product(ctx, product)
     }
 
     fn execute_batch(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         products: &[&Product],
     ) -> Vec<Result<()>> {
         execute_generator_batch(ctx, products, |ctx, pairs| self.run_pairs(ctx, pairs))

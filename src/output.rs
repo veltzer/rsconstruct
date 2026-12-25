@@ -113,13 +113,6 @@ mod tests {
         assert_eq!(enabled(), crate::json_output::human_output_enabled());
     }
 
-    /// Under the test defaults (no `runtime_flags::init`), the non-panicking
-    /// accessors report neither json nor quiet, so human output is on.
-    #[test]
-    fn defaults_allow_human_output() {
-        assert!(enabled(), "uninitialized flags must not suppress output");
-    }
-
     /// The modules that run under `--json` must not contain a bare
     /// `println!`. stdout in JSON mode carries only machine-readable events,
     /// so any prose written there corrupts the stream — and a guard that has

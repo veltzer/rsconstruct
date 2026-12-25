@@ -19,14 +19,15 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_state_dir, install_staged,
+    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_staging_dir, install_staged,
     relative_slash_path, require_planned_output,
 };
 use crate::config::{StandardConfig, checksum_fields_of, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
 use crate::processor::{
-    Processor, ProcessorBase, check_command_output, format_command, log_command, run_command,
+    Processor, ProcessorBase, check_command_output, format_command, run_command,
+    run_command_capture,
 };
 
 /// The zola release whose path rules this file reproduces. Any other version
@@ -97,12 +98,16 @@ impl ZolaProcessor {
     }
 
     /// The plan, computed once per process (discovery runs several passes).
-    fn plan(&self, instance_name: &str) -> Result<Arc<Plan>> {
+    fn plan(
+        &self,
+        ctx: &crate::build_context::BuildContext,
+        instance_name: &str,
+    ) -> Result<Arc<Plan>> {
         let mut guard = self.plan.lock();
         if let Some(plan) = guard.as_ref() {
             return Ok(Arc::clone(plan));
         }
-        check_zola_version(&self.config.standard.command)?;
+        check_zola_version(ctx, &self.config.standard.command)?;
         // The one build flag that changes which files exist. The plan
         // must follow it: planned without drafts and built with them, the
         // build wrote pages the plan check then refused.
@@ -143,11 +148,7 @@ impl ZolaProcessor {
     /// deletes its output directory before writing, which would take every
     /// other processor's files in `_site/` with it — files rsconstruct then
     /// believes are up to date.
-    fn run_tool(
-        &self,
-        ctx: &crate::build_context::BuildContext,
-        instance_name: &str,
-    ) -> Result<()> {
+    fn run_tool(&self, ctx: &crate::invocation::Invocation<'_>, instance_name: &str) -> Result<()> {
         let plan =
             self.plan.lock().clone().with_context(|| {
                 format!("[{instance_name}] executed before its plan was loaded")
@@ -155,7 +156,7 @@ impl ZolaProcessor {
         // zola refuses a non-empty output directory without `--force`, and
         // `--force` deletes it first; an empty fresh directory keeps both
         // behaviours out of the picture.
-        let staging = fresh_state_dir(instance_name, ".staging")?;
+        let staging = fresh_staging_dir(ctx, instance_name, ".staging")?;
 
         let mut cmd = Command::new(&self.config.standard.command);
         if !self.config.root.is_empty() {
@@ -183,12 +184,10 @@ impl ZolaProcessor {
 }
 
 /// `zola --version` must print exactly the version this planner models.
-fn check_zola_version(command: &str) -> Result<()> {
+fn check_zola_version(ctx: &crate::build_context::BuildContext, command: &str) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.arg("--version");
-    log_command(&cmd);
-    let output = cmd
-        .output()
+    let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
         .with_context(|| format!("Failed to run {}", format_command(&cmd)))?;
     check_command_output(&output, format_args!("{}", format_command(&cmd)))?;
     let printed = String::from_utf8_lossy(&output.stdout);
@@ -1549,17 +1548,18 @@ impl Processor for ZolaProcessor {
 
     fn discover(
         &self,
+        ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         _file_index: &FileIndex,
         instance_name: &str,
     ) -> Result<()> {
-        let plan = self.plan(instance_name)?;
+        let plan = self.plan(ctx, instance_name)?;
         let config_hash = output_config_hash(&self.config, &checksum_fields_of(instance_name));
         let extra = resolve_extra_inputs(&self.config.standard.dep_inputs)?;
         add_planned_products(graph, &plan.outputs, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let instance_name = &product.processor;
         self.tool_run.run(&self.config.standard.command, || {
             self.run_tool(ctx, instance_name)

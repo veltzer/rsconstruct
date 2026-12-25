@@ -31,7 +31,7 @@ impl VnuProcessor {
         Self { config }
     }
 
-    fn check_files(&self, ctx: &crate::build_context::BuildContext, files: &[&Path]) -> Result<()> {
+    fn check_files(&self, ctx: &crate::invocation::Invocation<'_>, files: &[&Path]) -> Result<()> {
         let java = self.config.standard.require_command(DESCRIPTION)?;
         let jar =
             which::which(VNU_JAR).with_context(|| format!("Failed to find {VNU_JAR} on PATH"))?;
@@ -62,13 +62,13 @@ impl crate::processor::Processor for VnuProcessor {
         crate::processor::Discovery::PerFile
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.check_files(ctx, &[product.primary_input()])
     }
 
     fn execute_batch(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         products: &[&Product],
     ) -> Vec<Result<()>> {
         crate::processor::execute_checker_batch(ctx, products, |ctx, files| {

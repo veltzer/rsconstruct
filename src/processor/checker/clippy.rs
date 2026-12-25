@@ -46,7 +46,7 @@ impl ClippyProcessor {
     /// Run cargo clippy in the Cargo.toml's directory
     fn execute_clippy(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         cargo_toml: &Path,
     ) -> Result<()> {
         let subcommand = self
@@ -151,6 +151,7 @@ impl Processor for ClippyProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -174,7 +175,7 @@ impl Processor for ClippyProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_clippy(ctx, product.primary_input())
     }
 }

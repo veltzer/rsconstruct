@@ -599,7 +599,10 @@ impl Scan<'_> {
 fn git_ls_files(ctx: &crate::build_context::BuildContext, pattern: &str) -> Vec<String> {
     let mut cmd = std::process::Command::new("git");
     cmd.args(["ls-files", "--", pattern]);
-    let output = match crate::processor::run_command_capture(ctx, &cmd) {
+    let output = match crate::processor::run_command_capture(
+        &crate::invocation::Invocation::outside(ctx),
+        &cmd,
+    ) {
         Ok(o) if o.status.success() => o,
         _ => return Vec::new(),
     };

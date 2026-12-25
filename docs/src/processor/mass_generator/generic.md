@@ -183,7 +183,7 @@ See [rssite](https://github.com/veltzer/rssite) for a tool built to this contrac
 | Tool invocations per build | 1 if dirty                           | 1 if any product is dirty     | N (one per dirty input) |
 | Cache unit                 | Whole tree                           | Per file                      | Per file                |
 | Downstream deps            | Only on declared files               | On every predicted file       | On every produced file  |
-| Shared-folder safety       | Via `path_owner` filter              | Via declared outputs (normal) | Via declared outputs    |
+| Shared-folder safety       | Via `owner_of` filter                | Via declared outputs (normal) | Via declared outputs    |
 | Use case                   | mkdocs, Sphinx                       | rssite, cooperative tools     | tera, mako, compilers   |
 
 ## Migration from an `output_dirs` stanza

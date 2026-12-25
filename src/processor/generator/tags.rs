@@ -135,6 +135,7 @@ impl Processor for TagsProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -172,7 +173,7 @@ impl Processor for TagsProcessor {
         Ok(())
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let output_path = product.primary_output();
 
         // Ensure output directory exists

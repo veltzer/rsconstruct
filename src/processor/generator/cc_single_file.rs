@@ -1,33 +1,33 @@
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
-use std::collections::HashMap;
 use std::fs;
 use std::path::Path;
 use std::process::Command;
 
 use crate::processor::{check_command_output, run_command_capture};
 
-/// Global cache for shell command results to avoid running the same command multiple times.
-/// Key is the command string, value is the resulting flags.
-/// Thread-safe via `parking_lot::Mutex`. Lives for the process lifetime (never cleared).
-static SHELL_COMMAND_CACHE: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
-
-/// Get or compute flags from a shell command, caching the result.
+/// Get or compute flags from a shell command, remembering the result for
+/// the rest of the build run (see `BuildContext::shell_flags`). The memo is
+/// held while the command runs, so sources that name the same command wait
+/// for the one run instead of each starting their own.
+///
+/// The memo used to be a process-wide static that was never cleared: under
+/// `watch` a command that had answered once (a `pkg-config` run before the
+/// library was upgraded) answered the same for every later rebuild.
 fn cached_shell_command(
     cmd_line: &str,
-    runner: impl FnOnce(&crate::build_context::BuildContext, &str) -> Result<Vec<String>>,
-    ctx: &crate::build_context::BuildContext,
+    runner: impl FnOnce(&crate::invocation::Invocation<'_>, &str) -> Result<Vec<String>>,
+    ctx: &crate::invocation::Invocation<'_>,
 ) -> Result<Vec<String>> {
-    let mut guard = SHELL_COMMAND_CACHE.lock();
-    let cache = guard.get_or_insert_with(HashMap::new);
-
+    let mut cache = ctx
+        .shell_flags
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(cached) = cache.get(cmd_line) {
         return Ok(cached.clone());
     }
-
     let result = runner(ctx, cmd_line)?;
     cache.insert(cmd_line.to_string(), result.clone());
-    drop(guard);
+    drop(cache);
     Ok(result)
 }
 
@@ -129,7 +129,7 @@ fn should_exclude_for_profile(source: &Path, profile_name: &str) -> bool {
 /// Directives without a profile suffix apply to all profiles.
 /// Directives with a profile suffix (e.g., `[gcc]`) only apply when that profile is active.
 fn parse_source_flags(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     source: &Path,
     profile_name: &str,
 ) -> Result<SourceFlags> {
@@ -250,7 +250,7 @@ fn match_directive_with_profile<'a>(
 /// These are user-specified commands (EXTRA_*_CMD directives), so we temporarily
 /// suspend the declared tools check to allow arbitrary programs.
 fn run_command_for_flags(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     cmd_line: &str,
 ) -> Result<Vec<String>> {
     let parts: Vec<&str> = cmd_line.split_whitespace().collect();
@@ -262,8 +262,7 @@ fn run_command_for_flags(
 
     let mut cmd = Command::new(program);
     cmd.args(args);
-    let _guard = crate::processor::suspend_tool_check();
-    let output = run_command_capture(ctx, &cmd)?;
+    let output = run_command_capture(&ctx.unchecked(), &cmd)?;
     check_command_output(&output, cmd_line)?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -275,7 +274,7 @@ fn run_command_for_flags(
 /// These are user-specified commands (EXTRA_*_SHELL directives), so we temporarily
 /// suspend the declared tools check to allow arbitrary programs.
 fn run_shell_for_flags(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     cmd_line: &str,
 ) -> Result<Vec<String>> {
     if cmd_line.is_empty() {
@@ -284,8 +283,7 @@ fn run_shell_for_flags(
 
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(cmd_line);
-    let _guard = crate::processor::suspend_tool_check();
-    let output = run_command_capture(ctx, &cmd)?;
+    let output = run_command_capture(&ctx.unchecked(), &cmd)?;
     check_command_output(&output, cmd_line)?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
@@ -297,13 +295,12 @@ fn run_shell_for_flags(
 /// These are user-specified commands (backtick expansion), so we temporarily
 /// suspend the declared tools check to allow arbitrary programs.
 fn run_backtick_command(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     cmd_str: &str,
 ) -> Result<Vec<String>> {
     let mut cmd = Command::new("sh");
     cmd.arg("-c").arg(cmd_str);
-    let _guard = crate::processor::suspend_tool_check();
-    let output = run_command_capture(ctx, &cmd)?;
+    let output = run_command_capture(&ctx.unchecked(), &cmd)?;
     check_command_output(&output, cmd_str)?;
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
     // Return as single-element vec so caching works uniformly
@@ -313,7 +310,7 @@ fn run_backtick_command(
 /// Expand backtick-wrapped portions in a string by running them as shell commands.
 /// E.g. "`pkg-config --cflags gtk+-3.0`" → the stdout of that command.
 /// Results are cached to avoid running the same command multiple times.
-fn expand_backticks(ctx: &crate::build_context::BuildContext, value: &str) -> Result<String> {
+fn expand_backticks(ctx: &crate::invocation::Invocation<'_>, value: &str) -> Result<String> {
     if !value.contains('`') {
         return Ok(value.to_string());
     }
@@ -526,7 +523,7 @@ impl CcSingleFileProcessor {
     /// Compile a single source file directly to an executable using a specific profile.
     fn compile_source(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         source: &Path,
         executable: &Path,
         profile: &CompilerProfile,
@@ -675,6 +672,7 @@ impl Processor for CcSingleFileProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -685,6 +683,7 @@ impl Processor for CcSingleFileProcessor {
     /// Fast discovery for clean: only find outputs, skip header scanning
     fn discover_for_clean(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -692,7 +691,7 @@ impl Processor for CcSingleFileProcessor {
         self.discover_impl(graph, file_index, true, instance_name)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let source = product.primary_input();
         let executable = product.primary_output();
         let profile = self.get_profile_from_product(product)?;

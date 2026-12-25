@@ -162,7 +162,7 @@ impl CppDepAnalyzer {
             eprintln!("[cpp] {}", format_command(&cmd));
         }
 
-        let output = run_command_capture(ctx, &cmd)?;
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)?;
         check_command_output(
             &output,
             format_args!("Dependency scan of {}", source.display()),

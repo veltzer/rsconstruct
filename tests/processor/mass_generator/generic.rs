@@ -668,3 +668,33 @@ fn generic_replans_when_a_discovery_round_adds_a_plan_input() {
         result.products
     );
 }
+
+/// The planner is run like every other command: `[build]
+/// command_timeout_secs` bounds it. It used to be spawned by hand during
+/// discovery, where neither the timeout nor an interrupt reached it, so a
+/// planner that hung held the build for as long as it liked.
+#[test]
+fn generic_planner_obeys_the_command_timeout() {
+    let temp_dir = setup_site_project(
+        r#"[build]
+command_timeout_secs = 1
+
+[processor.mass_generator.generic.site]
+command = "./site.sh"
+args = ["build"]
+predict_command = "sleep"
+predict_args = ["60"]
+output_dirs = ["_site"]
+"#,
+    );
+    let started = std::time::Instant::now();
+    let output = run_rsconstruct_with_env(temp_dir.path(), &["build"], &[("NO_COLOR", "1")]);
+    let text = combined_output(&output);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("timed out after 1s"), "{text}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(30),
+        "the planner was not stopped: {:?}",
+        started.elapsed()
+    );
+}

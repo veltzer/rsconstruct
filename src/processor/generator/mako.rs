@@ -20,7 +20,7 @@ pub struct MakoConfig {
 
 /// Render a Mako template via the configured Python interpreter and write to output
 fn render_mako(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     python: &str,
     item: &TemplateItem,
 ) -> Result<()> {
@@ -105,6 +105,7 @@ impl Processor for MakoProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -118,7 +119,7 @@ impl Processor for MakoProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let item = TemplateItem::new(
             product.primary_input().to_path_buf(),
             product.primary_output().to_path_buf(),

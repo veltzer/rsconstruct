@@ -141,6 +141,7 @@ impl Processor for PdfuniteProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -204,7 +205,7 @@ impl Processor for PdfuniteProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let output = product.primary_output();
 
         crate::processor::ensure_output_dir(output)?;

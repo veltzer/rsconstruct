@@ -71,6 +71,12 @@ pub struct BuildContext {
     /// In-session memo of combined input checksums for large input lists.
     /// See `checksum::combined_input_checksum`.
     pub(crate) combined_memo: Mutex<crate::checksum::CombinedMemo>,
+    /// In-session memo of what a flag-producing shell command printed
+    /// (`pkg-config --cflags gtk4`, a source file's `EXTRA_*_SHELL`
+    /// directive): command line → flags. Many sources name the same
+    /// command, so it runs once per build run. Cleared with the other
+    /// session caches, so `watch` asks again after a library was installed.
+    pub(crate) shell_flags: Mutex<HashMap<String, Vec<String>>>,
 }
 
 impl BuildContext {
@@ -98,6 +104,7 @@ impl BuildContext {
             declared_outputs: Mutex::new(HashSet::new()),
             declared_output_dirs: Mutex::new(Vec::new()),
             combined_memo: Mutex::new(crate::checksum::CombinedMemo::default()),
+            shell_flags: Mutex::new(HashMap::new()),
         }
     }
 
@@ -238,6 +245,10 @@ impl BuildContext {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             crate::checksum::CombinedMemo::default();
+        self.shell_flags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
     }
 
     pub(crate) fn set_max_arg_len(&self, n: usize) {

@@ -125,6 +125,7 @@ impl crate::processor::Processor for TermsProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -166,7 +167,7 @@ impl crate::processor::Processor for TermsProcessor {
         )
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
 }

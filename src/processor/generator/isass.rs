@@ -57,7 +57,7 @@ fn keep_source(config: &IsassConfig, source: &Path) -> bool {
 }
 
 fn execute_isass(
-    _ctx: &crate::build_context::BuildContext,
+    _ctx: &crate::invocation::Invocation<'_>,
     _config: &IsassConfig,
     product: &Product,
 ) -> Result<()> {

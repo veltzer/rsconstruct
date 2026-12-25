@@ -314,7 +314,9 @@ fn check_python_packages(
 fn tool_version(ctx: &crate::build_context::BuildContext, tool: &str) -> Option<String> {
     let mut cmd = Command::new(tool);
     cmd.arg("--version");
-    let output = crate::processor::run_command_capture(ctx, &cmd).ok()?;
+    let output =
+        crate::processor::run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
+            .ok()?;
     if !output.status.success() {
         return None;
     }

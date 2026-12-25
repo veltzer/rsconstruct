@@ -4,7 +4,7 @@
 //! descriptor key + cache state.
 //!
 //! Looking up the product from a path uses two passes: first by output
-//! ownership (`graph.path_owner`), then by primary input. This matches the
+//! ownership (`graph.owner_of`), then by primary input. This matches the
 //! mental model "I'm looking at the file `README.md` and want to know what
 //! makes it stale" — the user is unlikely to know the internal product id.
 
@@ -142,7 +142,7 @@ impl Builder {
 /// in that case we take the first match and accept the ambiguity rather
 /// than refusing.
 fn resolve_product<'a>(graph: &'a BuildGraph, path: &Path) -> Option<&'a Product> {
-    if let Some(id) = graph.path_owner(path) {
+    if let Some(id) = graph.owner_of(path) {
         return graph.get_product(id);
     }
     graph.products().iter().find(|p| p.primary_input() == path)

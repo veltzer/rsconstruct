@@ -87,7 +87,7 @@ fn subcommand(command: &str) -> Option<&'static str> {
 }
 
 fn execute_pandoc(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     config: &PandocConfig,
     product: &Product,
 ) -> Result<()> {

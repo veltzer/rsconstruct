@@ -34,6 +34,11 @@ that stopped being produced while it was off are removed then (if unchanged
 and not tracked by git). Delete `.rsconstruct/outputs.json` to start a new
 record instead; the next build then removes nothing.
 
+`rsconstruct cache clear` keeps the record: it is not a cache of anything a
+build can compute again, and without it the outputs of products that have
+since gone would never be recognized as orphans. `clean all`, the whole
+reset, removes it together with the outputs it lists.
+
 There is no command-line flag for it. To keep one build from removing
 anything without changing the config, narrow it (`-p`, `-x`, a target): a
 narrowed build never removes anything.

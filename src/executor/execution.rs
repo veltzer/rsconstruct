@@ -12,6 +12,7 @@ use std::time::Instant;
 use crate::color;
 use crate::errors;
 use crate::graph::{BuildGraph, Product};
+use crate::invocation::Invocation;
 use crate::json_output;
 use crate::object_store::ObjectStore;
 use crate::progress;
@@ -400,18 +401,9 @@ impl Executor<'_> {
         // Processors that verify a shared output directory after their tool
         // ran (mass generators) ask the context who owns a path; `execute`
         // never sees the graph itself.
-        self.build_ctx.set_declared_outputs(
-            graph
-                .products()
-                .iter()
-                .flat_map(|p| p.outputs.iter().cloned())
-                .collect(),
-            graph
-                .products()
-                .iter()
-                .flat_map(|p| p.output_dirs.iter().map(|d| d.as_ref().clone()))
-                .collect(),
-        );
+        let (declared_files, declared_dirs) = graph.declared_outputs();
+        self.build_ctx
+            .set_declared_outputs(declared_files, declared_dirs);
 
         // Emit JSON build start event
         json_output::emit_build_start(order.len());
@@ -997,17 +989,37 @@ impl Executor<'_> {
         (!self.runs_in_child(proc_name, processor)).then(|| processor.required_tools())
     }
 
+    /// What running `items` of `proc_name` (one product, or a batch) is
+    /// run for: the tools its processor declared, the sandbox its commands
+    /// run in and the read trace they are watched under. Everything the
+    /// processor runs for these products is handed this value.
+    fn invocation(
+        &self,
+        proc_name: &str,
+        processor: &dyn crate::processor::Processor,
+        items: &[&WorkItem],
+        object_store: &ObjectStore,
+    ) -> Invocation<'_> {
+        Invocation::of_product(
+            self.build_ctx,
+            self.declared_tools(proc_name, processor),
+            self.sandbox_spec(proc_name, processor, items, object_store),
+            self.read_trace_spec(proc_name, processor, items),
+        )
+    }
+
     /// Execute one product: in this process, or in a sandboxed child for a
     /// sandboxed builtin (see [`Self::runs_in_child`]).
     fn execute_product(
         &self,
+        invocation: &Invocation<'_>,
         proc_name: &str,
         processor: &dyn crate::processor::Processor,
         product: &Product,
     ) -> anyhow::Result<()> {
         if self.runs_in_child(proc_name, processor) {
             let mut results = crate::sandbox::execute_builtin(
-                self.build_ctx,
+                invocation,
                 &self.builtin_setup,
                 proc_name,
                 &[product],
@@ -1015,7 +1027,7 @@ impl Executor<'_> {
             );
             return results.remove(0);
         }
-        processor.execute(self.build_ctx, product)
+        processor.execute(invocation, product)
     }
 
     /// Execute a batch, like [`Self::execute_product`]. In a child, a
@@ -1023,20 +1035,21 @@ impl Executor<'_> {
     /// (see [`Self::groups_children`]).
     fn execute_products(
         &self,
+        invocation: &Invocation<'_>,
         proc_name: &str,
         processor: &dyn crate::processor::Processor,
         products: &[&Product],
     ) -> Vec<anyhow::Result<()>> {
         if self.runs_in_child(proc_name, processor) {
             return crate::sandbox::execute_builtin(
-                self.build_ctx,
+                invocation,
                 &self.builtin_setup,
                 proc_name,
                 products,
                 effective_supports_batch(proc_name, processor),
             );
         }
-        processor.execute_batch(self.build_ctx, products)
+        processor.execute_batch(invocation, products)
     }
 
     /// The sandbox spec for running `items` of `proc_name` (one product, or a
@@ -1225,17 +1238,15 @@ impl Executor<'_> {
         let mut final_results: Vec<Option<anyhow::Result<()>>> =
             (0..chunk.len()).map(|_| None).collect();
         let mut pending: Vec<usize> = (0..chunk.len()).collect();
-        crate::processor::set_declared_tools(self.declared_tools(proc_name, processor));
         // A batched invocation may write the outputs of any product in
         // the chunk; retries re-run a subset, which the union covers.
-        crate::sandbox::set_spec(self.sandbox_spec(proc_name, processor, chunk, lctx.object_store));
-        crate::read_trace::set_spec(self.read_trace_spec(proc_name, processor, chunk));
+        let invocation = self.invocation(proc_name, processor, chunk, lctx.object_store);
         for attempt in 1..=max_attempts {
             let refs: Vec<&crate::graph::Product> =
                 pending.iter().map(|&i| product_refs[i]).collect();
             let results = match errors::guard_panic(
                 || format!("[{proc_name}] batch of {} products", refs.len()),
-                || self.execute_products(proc_name, processor, &refs),
+                || self.execute_products(&invocation, proc_name, processor, &refs),
             ) {
                 Ok(results) => results,
                 Err(e) => refs.iter().map(|_| Err(anyhow::anyhow!("{e:#}"))).collect(),
@@ -1288,9 +1299,6 @@ impl Executor<'_> {
                 break;
             }
         }
-        crate::processor::set_declared_tools(None);
-        crate::sandbox::set_spec(None);
-        crate::read_trace::set_spec(None);
         final_results
     }
 
@@ -1540,24 +1548,23 @@ impl Executor<'_> {
                 let product_start = Instant::now();
                 let mut last_error = None;
                 let max_attempts = 1 + self.retry;
-                crate::processor::set_declared_tools(
-                    self.declared_tools(&product.processor, processor.as_ref()),
-                );
-                crate::sandbox::set_spec(self.sandbox_spec(
+                let invocation = self.invocation(
                     &product.processor,
                     processor.as_ref(),
                     &[item],
                     lctx.object_store,
-                ));
-                crate::read_trace::set_spec(self.read_trace_spec(
-                    &product.processor,
-                    processor.as_ref(),
-                    &[item],
-                ));
+                );
                 for attempt in 1..=max_attempts {
                     let outcome = errors::guard_panic(
                         || format!("[{}] {}", product.processor, self.product_display(product)),
-                        || self.execute_product(&product.processor, processor.as_ref(), product),
+                        || {
+                            self.execute_product(
+                                &invocation,
+                                &product.processor,
+                                processor.as_ref(),
+                                product,
+                            )
+                        },
                     )
                     .and_then(|r| r);
                     match outcome {
@@ -1607,9 +1614,6 @@ impl Executor<'_> {
                     let duration = product_start.elapsed();
                     self.handle_error(&ctx, &e, Some(duration));
                 }
-                crate::processor::set_declared_tools(None);
-                crate::sandbox::set_spec(None);
-                crate::read_trace::set_spec(None);
                 Self::inc_progress(lctx.pb, lctx.shared);
             }
         }

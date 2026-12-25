@@ -124,6 +124,7 @@ impl Processor for MarpProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -140,7 +141,7 @@ impl Processor for MarpProcessor {
         super::discover_multi_format(graph, file_index, &params, &self.config.standard.formats)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let input = product.primary_input();
         let output = product.primary_output();
         let format = output
@@ -166,7 +167,7 @@ impl Processor for MarpProcessor {
             // fails to launch the browser; marp-cli turns it off when
             // CHROME_NO_SANDBOX is set. bwrap confines the run instead.
             // Natively it stays on.
-            if crate::sandbox::active() {
+            if ctx.in_sandbox() {
                 cmd.env("CHROME_NO_SANDBOX", "1");
             }
             if format != "html" {

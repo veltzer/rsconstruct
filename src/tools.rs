@@ -1515,8 +1515,11 @@ pub fn lock_binary(
         if matches!(recipe.archive, ArchiveKind::Deb { .. }) {
             let mut cmd = std::process::Command::new("dpkg-deb");
             cmd.args(["-f", &fetched.payload, "Package", "Version"]);
-            let out = crate::processor::run_command_capture(ctx, &cmd)
-                .with_context(|| format!("failed to run `dpkg-deb -f {}`", fetched.payload))?;
+            let out = crate::processor::run_command_capture(
+                &crate::invocation::Invocation::outside(ctx),
+                &cmd,
+            )
+            .with_context(|| format!("failed to run `dpkg-deb -f {}`", fetched.payload))?;
             if !out.status.success() {
                 anyhow::bail!(
                     "`dpkg-deb -f {}` failed: {}",

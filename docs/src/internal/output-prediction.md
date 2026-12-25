@@ -111,7 +111,7 @@ When all MassGenerator products for an instance are cache-clean:
 After build:
 
 - Every manifest entry → file exists with the right path.
-- Every file in `output_dirs` → appears in the manifest OR belongs to another processor (via the existing `path_owner` query).
+- Every file in `output_dirs` → appears in the manifest OR belongs to another processor (via the existing `owner_of` query).
 
 Violations are hard errors; partial output is left on disk for debugging.
 
@@ -220,7 +220,7 @@ Every generated file has a declared owner at graph-build time. The existing outp
 
 > `Output conflict: _site/about.html is produced by both [mass_generator.mkdocs] and [explicit.pandoc]`
 
-The complex `path_owner` + tree filtering + previous-tree cleanup mechanism (see [Shared Output Directory](shared-output-directory.md)) is still there as a safety net, but for MassGenerators it's mostly unnecessary.
+The complex `owner_of` + tree filtering + previous-tree cleanup mechanism (see [Shared Output Directory](shared-output-directory.md)) is still there as a safety net, but for MassGenerators it's mostly unnecessary.
 
 ### 2. True cross-processor dependencies
 

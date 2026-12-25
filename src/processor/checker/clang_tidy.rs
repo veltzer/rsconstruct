@@ -27,7 +27,7 @@ impl ClangTidyProcessor {
 
     fn execute_product(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         product: &Product,
     ) -> Result<()> {
         let mut cmd = Command::new("clang-tidy");
@@ -66,6 +66,7 @@ impl crate::processor::Processor for ClangTidyProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut crate::graph::BuildGraph,
         file_index: &crate::file_index::FileIndex,
         instance_name: &str,
@@ -84,7 +85,7 @@ impl crate::processor::Processor for ClangTidyProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_product(ctx, product)
     }
 

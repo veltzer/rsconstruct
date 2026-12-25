@@ -886,7 +886,7 @@ impl CargoProcessor {
     /// Run cargo build in the Cargo.toml's directory with the given profile
     fn execute_cargo(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         cargo_toml: &Path,
         profile: &str,
     ) -> Result<()> {
@@ -955,6 +955,7 @@ impl Processor for CargoProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -1042,7 +1043,7 @@ impl Processor for CargoProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let profile = product.variant.as_deref().unwrap_or("dev");
         let cargo_toml = product.primary_input();
         let guard = self.run_guard(cargo_toml, profile);

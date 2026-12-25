@@ -9,14 +9,13 @@
 //! its own state is reported as a warning. See
 //! docs/src/internal/undeclared-reads.md.
 //!
-//! Like the sandbox, it hangs off the product running on the thread: the
-//! executor records it with [`set_spec`], `processor::run_command_inner`
-//! wraps the command with [`prepare`] and calls [`Trace::finish`] after
-//! the run. Builtin processors are not watched: their work is rsconstruct's
+//! Like the sandbox, it is part of the product's
+//! [`Invocation`](crate::invocation::Invocation): the executor puts the
+//! [`Spec`] there, `processor::run_command_inner` wraps the command with
+//! [`prepare`] and calls [`Trace::finish`] after the run. Builtin processors are not watched: their work is rsconstruct's
 //! own code, which reads exactly the inputs it is handed.
 
 use anyhow::{Context, Result};
-use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -47,16 +46,6 @@ pub struct Spec {
     /// Where the tools keep their own state, as `sandbox_writable` entries
     /// (`crate::sandbox::writable_for`): reading it back is not an input.
     pub writable: Vec<String>,
-}
-
-thread_local! {
-    static SPEC: RefCell<Option<Spec>> = const { RefCell::new(None) };
-}
-
-/// Record the product (or batch) about to run on this thread, or clear it
-/// with `None`. Set and cleared by the executor next to the sandbox spec.
-pub fn set_spec(spec: Option<Spec>) {
-    SPEC.with(|s| *s.borrow_mut() = spec);
 }
 
 /// The spec for running `products` of a processor whose config is
@@ -114,12 +103,12 @@ pub struct Trace {
     spec: Spec,
 }
 
-/// Wrap `cmd` in strace for the product running on this thread, or return
-/// `None` when no product is watched.
-pub fn prepare(cmd: &Command) -> Result<Option<Trace>> {
+/// Wrap `cmd` in strace for the product `spec` describes, or return `None`
+/// when no product is watched.
+pub fn prepare(spec: Option<&Spec>, cmd: &Command) -> Result<Option<Trace>> {
     static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
 
-    let Some(spec) = SPEC.with(|s| s.borrow().clone()) else {
+    let Some(spec) = spec.cloned() else {
         return Ok(None);
     };
     let root = std::env::current_dir()

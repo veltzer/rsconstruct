@@ -152,15 +152,17 @@ pub fn remove_orphans(
 pub fn git_tracked(ctx: &crate::build_context::BuildContext) -> Result<BTreeSet<PathBuf>> {
     let mut probe = std::process::Command::new("git");
     probe.args(["rev-parse", "--is-inside-work-tree"]);
-    let inside = crate::processor::run_command_capture(ctx, &probe)
-        .context("Failed to run git rev-parse")?;
+    let inside =
+        crate::processor::run_command_capture(&crate::invocation::Invocation::outside(ctx), &probe)
+            .context("Failed to run git rev-parse")?;
     if !inside.status.success() {
         return Ok(BTreeSet::new());
     }
     let mut cmd = std::process::Command::new("git");
     cmd.args(["ls-files", "-z", "--cached"]);
     let output =
-        crate::processor::run_command_capture(ctx, &cmd).context("Failed to run git ls-files")?;
+        crate::processor::run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
+            .context("Failed to run git ls-files")?;
     if !output.status.success() {
         anyhow::bail!(
             "git ls-files failed:\n{}",

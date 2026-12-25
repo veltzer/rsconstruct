@@ -265,8 +265,11 @@ fn cache_stats_json() {
     );
 }
 
+/// `cache clear` removes the cache and nothing else: the record of the
+/// outputs the last build wrote stays, so that an output whose product
+/// goes away after the clear is still removed as an orphan.
 #[test]
-fn cache_clear_removes_everything() {
+fn cache_clear_removes_the_cache_and_keeps_the_output_record() {
     let temp_dir = setup_test_project();
     let project_path = temp_dir.path();
 
@@ -296,15 +299,21 @@ fn cache_clear_removes_everything() {
     let clear = run_rsconstruct(project_path, &["cache", "clear"]);
     assert!(clear.status.success());
 
-    // Entire .rsconstruct directory should be gone
-    assert!(
-        !project_path.join(".rsconstruct").exists(),
-        "Entire .rsconstruct dir should be removed after cache clear"
+    let left: Vec<String> = fs::read_dir(project_path.join(".rsconstruct"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(
+        left,
+        ["outputs.json"],
+        "only the output record should be left after cache clear"
     );
-    assert!(
-        !project_path.join(".rsconstruct/objects").exists(),
-        "Objects dir should not exist after cache clear"
-    );
+
+    // The template is gone: its output is an orphan the next build must
+    // still recognize, from the record the clear kept.
+    fs::remove_file(project_path.join("tera.templates/clear_test.txt.tera")).unwrap();
+    fs::write(project_path.join("tera.templates/kept.txt.tera"), "hello").unwrap();
+    assert!(project_path.join("clear_test.txt").exists());
 
     // Rebuild should work from scratch (full rebuild, no restore)
     let rebuild = run_rsconstruct_with_env(project_path, &["build", "-v"], &[("NO_COLOR", "1")]);
@@ -317,6 +326,10 @@ fn cache_clear_removes_everything() {
     assert!(
         !stdout.contains("Restored from cache:"),
         "Should not restore after cache clear: {stdout}"
+    );
+    assert!(
+        !project_path.join("clear_test.txt").exists(),
+        "the orphan output should be removed by the build after a cache clear"
     );
 }
 

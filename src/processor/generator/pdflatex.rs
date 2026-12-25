@@ -77,6 +77,7 @@ impl Processor for PdflatexProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -93,7 +94,7 @@ impl Processor for PdflatexProcessor {
         super::discover_single_format(graph, file_index, &params, "pdf", &[])
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let input = product.primary_input();
         let final_output = product.primary_output();
 
@@ -128,7 +129,7 @@ impl Processor for PdflatexProcessor {
         })?;
         // Every pass writes there and reads what the previous one wrote, so
         // a sandboxed pass keeps its writes; the directory goes at the end.
-        crate::sandbox::allow_output_dirs(std::slice::from_ref(&scratch));
+        ctx.allow_output_dirs(std::slice::from_ref(&scratch));
 
         // Run pdflatex N times into the scratch dir. Nothing is cleaned
         // between runs: the .aux/.toc written by run N is exactly what run

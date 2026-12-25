@@ -10,7 +10,7 @@ use crate::processor::ensure_output_dir;
 use crate::processor::{DiscoverMode, SimpleGenerator, SimpleGeneratorParams};
 
 fn execute_yaml2json(
-    _ctx: &crate::build_context::BuildContext,
+    _ctx: &crate::invocation::Invocation<'_>,
     _config: &StandardConfig,
     product: &Product,
 ) -> Result<()> {

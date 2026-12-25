@@ -267,17 +267,23 @@ products' outputs.
   from `ToolInfo::sandbox_writable` (`sandbox::writable_for`). None is part
   of the cache key. A misspelled `execution_model` or a malformed
   `sandbox_writable` entry is a config error.
-- **Which product is running.** The executor sets a thread-local
-  `sandbox::Spec` (declared outputs, output directories, network,
-  writable directories) around `execute` and `execute_batch`, next to the
-  declared-tools record, and clears it afterwards. No processor runs tools
-  from other threads, so the thread-local is reliable.
+- **Which product is running.** The executor builds one `Invocation`
+  (`src/invocation.rs`) per product or batch and hands it to `execute` /
+  `execute_batch`: the build context plus the `sandbox::Spec` (declared
+  outputs, output directories, network, writable directories), the
+  declared tools and the read-trace spec. Every `run_command*` call takes
+  it, so a command belongs to its product wherever it is run from. Until
+  2026-12 the three were thread-locals set and cleared around `execute`,
+  and a command a processor ran from a thread of its own lost all of them
+  silently.
 - **One spawn point.** `processor::run_command_inner` asks
   `sandbox::prepare` to wrap the command and calls `Run::finish` once the
-  tool exited. Every product tool run goes through it. The four direct
-  `.output()` calls under `src/processor/` (the sphinx, jekyll, generic and
-  zola planners) run during discovery, outside any product, as do version
-  probes, `doctor` and `tool install`; they run natively by design.
+  tool exited. Every product tool run goes through it. The sphinx,
+  jekyll, generic and zola planners run during discovery, outside any
+  product, as do version probes, `doctor` and `tool install`: they go
+  through the same spawn point with `Invocation::outside`, which carries
+  no spec, so they run natively by design (but under the interrupt
+  handling and command timeout like everything else).
 - **Preflight.** `check_required_tools` requires `bwrap` when any enabled
   processor resolves to the sandbox, builtins included (a sandboxed builtin
   runs in a child inside bwrap). `tool install machine` installs `bwrap`

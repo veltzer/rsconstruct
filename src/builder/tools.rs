@@ -31,7 +31,8 @@ pub(super) fn is_system_package_installed(
     let probe = |program: &str, args: &[&str]| -> bool {
         let mut cmd = Command::new(program);
         cmd.args(args);
-        crate::processor::run_command_capture(ctx, &cmd).is_ok_and(|o| o.status.success())
+        crate::processor::run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
+            .is_ok_and(|o| o.status.success())
     };
 
     if which::which("dpkg-query").is_ok() {
@@ -47,7 +48,11 @@ pub(super) fn is_system_package_installed(
         // the ones this hides, because the which() fallback cannot catch them.
         let mut cmd = Command::new("dpkg-query");
         cmd.args(["-W", "-f", "${Status}", pkg]);
-        return crate::processor::run_command_capture(ctx, &cmd).is_ok_and(|o| {
+        return crate::processor::run_command_capture(
+            &crate::invocation::Invocation::outside(ctx),
+            &cmd,
+        )
+        .is_ok_and(|o| {
             o.status.success() && dpkg_status_means_installed(&String::from_utf8_lossy(&o.stdout))
         });
     }

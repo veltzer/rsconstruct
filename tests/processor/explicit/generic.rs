@@ -376,3 +376,39 @@ output_dirs = ["linked"]
         Path::new("a.txt")
     );
 }
+
+/// A stanza that reads a file inside another stanza's `output_dirs` runs
+/// after it. Only declared output files used to order products, so the
+/// reader had no edge to the stanza that fills the directory and, being
+/// discovered first, ran before the file existed.
+#[test]
+fn generic_consumer_of_a_file_in_an_output_dir_runs_after_its_owner() {
+    let temp_dir = setup(
+        r#"[processor.explicit.generic.a_reader]
+command = "./read.sh"
+inputs = ["outdir/result.txt"]
+output_files = ["copy.txt"]
+
+[processor.explicit.generic.z_writer]
+command = "./gen.sh"
+inputs = ["a.txt"]
+output_dirs = ["outdir"]
+sandbox_writable = ["runs.log"]
+"#,
+    );
+    let root = temp_dir.path();
+    write_file(
+        root,
+        "read.sh",
+        "#!/bin/bash\nset -e\ncp outdir/result.txt copy.txt\n",
+    );
+    make_executable(&root.join("read.sh"));
+
+    let result = run_rsconstruct_json_with_env(root, &["build", "-j1"], &[("NO_COLOR", "1")]);
+    assert!(result.exit_success, "build failed: {result:?}");
+    assert_eq!(
+        fs::read_to_string(root.join("copy.txt")).unwrap(),
+        argv_recorded(root),
+        "the reader saw what the writer produced"
+    );
+}

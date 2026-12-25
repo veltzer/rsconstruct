@@ -13,9 +13,12 @@ use crate::{checksum, color, json_output, webcache};
 /// `cache clear`: delete the cache, keeping the installed tools.
 fn clear() -> Result<()> {
     // Delete .rsconstruct directly — must work even if the database
-    // is corrupted and Builder::new() would fail. Its tools/ stays:
-    // the project's installed tools are not cache.
-    crate::tool_store::clear_state_dir(std::path::Path::new(".rsconstruct"))?;
+    // is corrupted and Builder::new() would fail. Its tools/ and the
+    // record of the last build's outputs stay: neither is cache.
+    crate::tool_store::clear_state_dir(
+        std::path::Path::new(".rsconstruct"),
+        crate::tool_store::Clear::Cache,
+    )?;
     if json_output::is_json_mode() {
         println!("{}", serde_json::json!({ "cleared": true }));
     } else {

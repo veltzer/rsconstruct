@@ -11,7 +11,7 @@ use crate::processor::{check_command_output, ensure_output_dir, run_command_capt
 use crate::processor::{DiscoverMode, SimpleGenerator, SimpleGeneratorParams};
 
 fn execute_objdump(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     config: &StandardConfig,
     product: &Product,
 ) -> Result<()> {

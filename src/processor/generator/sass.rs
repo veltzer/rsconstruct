@@ -10,7 +10,7 @@ use crate::processor::{check_command_output, ensure_output_dir, run_command};
 use crate::processor::{DiscoverMode, SimpleGenerator, SimpleGeneratorParams};
 
 fn execute_sass(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     config: &StandardConfig,
     product: &Product,
 ) -> Result<()> {

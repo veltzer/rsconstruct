@@ -8,15 +8,15 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, fresh_state_dir, install_staged,
-    plan_cache_path, plan_input_checksum, read_plan_cache, remove_dir_if_present,
+    OnceTool, PlannedOutput, add_planned_products, fresh_staging_dir, fresh_state_dir,
+    install_staged, plan_cache_path, plan_input_checksum, read_plan_cache, remove_dir_if_present,
     require_planned_output, resolve_dep_inputs_and_auto, write_plan_cache,
 };
 use crate::config::{StandardConfig, output_config_hash};
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
 use crate::processor::{
-    Processor, anchor_display_dir, check_command_output, log_command, resolve_anchor_path,
+    Processor, anchor_display_dir, check_command_output, resolve_anchor_path, run_command_capture,
     run_in_anchor_dir,
 };
 
@@ -180,6 +180,7 @@ impl JekyllProcessor {
 
     fn plan_site(
         &self,
+        ctx: &crate::build_context::BuildContext,
         config_yml: &Path,
         sources: &[PathBuf],
         extra: &[PathBuf],
@@ -204,7 +205,7 @@ impl JekyllProcessor {
         let raw = if let Some(raw) = read_plan_cache(&cache_path, &key)? {
             raw
         } else {
-            let raw = self.run_planner(anchor_dir, &cache_id)?;
+            let raw = self.run_planner(ctx, anchor_dir, &cache_id)?;
             parse_plan(&raw).with_context(invalid)?;
             write_plan_cache(&cache_path, &key, &raw)?;
             raw
@@ -246,7 +247,12 @@ impl JekyllProcessor {
         Ok(crate::checksum::hash_parts(&refs))
     }
 
-    fn run_planner(&self, anchor_dir: &Path, cache_id: &str) -> Result<String> {
+    fn run_planner(
+        &self,
+        ctx: &crate::build_context::BuildContext,
+        anchor_dir: &Path,
+        cache_id: &str,
+    ) -> Result<String> {
         let scratch = fresh_state_dir(cache_id, ".plan")?;
         let source_arg = if anchor_dir.as_os_str().is_empty() {
             Path::new(".")
@@ -260,15 +266,13 @@ impl JekyllProcessor {
             .arg(&scratch)
             .arg(&self.config.standard.command)
             .args(&self.config.standard.args);
-        log_command(&cmd);
         let what = format!(
             "[{cache_id}] the jekyll planner ({} -e <planner> {} {})",
             self.config.ruby,
             source_arg.display(),
             scratch.display()
         );
-        let output = cmd
-            .output()
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
             .with_context(|| format!("Failed to run {what}"))?;
         remove_dir_if_present(&scratch)?;
         check_command_output(&output, &what)?;
@@ -277,7 +281,7 @@ impl JekyllProcessor {
 
     fn execute_jekyll(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         config_yml: &Path,
         instance_name: &str,
     ) -> Result<()> {
@@ -288,7 +292,7 @@ impl JekyllProcessor {
             .map(|(_, plan)| Arc::clone(plan))
             .with_context(|| format!("[{instance_name}] executed before its plan was loaded"))?;
         let flat = config_yml.to_string_lossy().replace('/', "_");
-        let staging = fresh_state_dir(instance_name, &format!(".{flat}.staging"))?;
+        let staging = fresh_staging_dir(ctx, instance_name, &format!(".{flat}.staging"))?;
         let cwd =
             std::env::current_dir().context("Failed to get current directory for jekyll build")?;
         let staging_abs = cwd.join(&staging);
@@ -395,6 +399,7 @@ impl Processor for JekyllProcessor {
 
     fn discover(
         &self,
+        ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -412,14 +417,14 @@ impl Processor for JekyllProcessor {
             let anchor_dir = crate::processor::parent_dir_or_empty(&config_yml);
             let sibling_files = site_files(file_index, anchor_dir);
             let sources = crate::processor::build_anchor_inputs(&config_yml, &sibling_files, &[]);
-            let plan = self.plan_site(&config_yml, &sources, &extra, instance_name)?;
+            let plan = self.plan_site(ctx, &config_yml, &sources, &extra, instance_name)?;
             all_planned.extend(plan.outputs.clone());
         }
 
         add_planned_products(graph, &all_planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let config_yml = product.primary_input();
         let instance_name = &product.processor;
         let guard = self.run_guard(config_yml);

@@ -95,6 +95,7 @@ impl crate::processor::Processor for MarpImagesProcessor {
     /// the check then fails, and a failure is never cached.
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut crate::graph::BuildGraph,
         file_index: &crate::file_index::FileIndex,
         instance_name: &str,
@@ -139,7 +140,7 @@ impl crate::processor::Processor for MarpImagesProcessor {
         Vec::new()
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         Self::execute_product(product)
     }
 }

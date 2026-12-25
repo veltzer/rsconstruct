@@ -171,7 +171,7 @@ pub fn query_pkg_config_include_paths(
         eprintln!("[{}] Querying pkg-config: {}", tag, format_command(&cmd));
     }
 
-    let output = run_command_capture(ctx, &cmd)
+    let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
         .with_context(|| format!("[{tag}] Failed to run {}", format_command(&cmd)))?;
     if !output.status.success() {
         anyhow::bail!(
@@ -234,7 +234,7 @@ pub fn run_include_path_commands(
             eprintln!("[{tag}] Running include path command: sh -c '{cmd_str}'");
         }
 
-        let output = run_command_capture(ctx, &cmd)
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
             .with_context(|| format!("[{tag}] Failed to run include path command '{cmd_str}'"))?;
         if !output.status.success() {
             anyhow::bail!(

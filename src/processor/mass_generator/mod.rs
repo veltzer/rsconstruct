@@ -236,17 +236,27 @@ pub(super) fn write_plan_cache(path: &Path, key: &str, manifest: &str) -> Result
 // compared with the plan, and the planned files are moved into place.
 // ---------------------------------------------------------------------------
 
-/// An empty, freshly created directory under the state directory for this
-/// instance. Whatever a previous run left there is removed first.
-///
-/// The tool writes into it during the product, so under the sandbox it is
-/// declared as one of the running product's output directories; what the
-/// tool wrote there is then checked against the plan by `install_staged`.
+/// A fresh, empty state directory `state_path(instance_name, suffix)` for
+/// this instance. Whatever a previous run left there is removed first. For
+/// a run outside a product (a planner's scratch directory).
 pub(super) fn fresh_state_dir(instance_name: &str, suffix: &str) -> Result<PathBuf> {
     let dir = state_path(instance_name, suffix);
     remove_dir_if_present(&dir)?;
     std::fs::create_dir_all(&dir).with_context(|| format!("Failed to create {}", dir.display()))?;
-    crate::sandbox::declare_output_dir(&dir);
+    Ok(dir)
+}
+
+/// [`fresh_state_dir`] for a directory the tool writes into during the
+/// product `ctx` runs: under the sandbox it is declared as one of the
+/// product's output directories, and what the tool wrote there is then
+/// checked against the plan by `install_staged`.
+pub(super) fn fresh_staging_dir(
+    ctx: &crate::invocation::Invocation<'_>,
+    instance_name: &str,
+    suffix: &str,
+) -> Result<PathBuf> {
+    let dir = fresh_state_dir(instance_name, suffix)?;
+    ctx.declare_output_dir(&dir);
     Ok(dir)
 }
 

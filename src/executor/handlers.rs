@@ -258,7 +258,7 @@ impl Executor<'_> {
             // The graph is read per path, briefly: the coordinator may need
             // the write lock to re-analyze while a large tree is walked.
             let is_foreign = |path: &std::path::Path| -> bool {
-                matches!(graph.read().path_owner(path), Some(owner) if owner != ctx.id)
+                matches!(graph.read().owner_of(path), Some(owner) if owner != ctx.id)
             };
             object_store
                 .store_tree_descriptor(

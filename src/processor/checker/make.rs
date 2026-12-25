@@ -31,11 +31,7 @@ impl MakeProcessor {
     }
 
     /// Run make in the Makefile's directory
-    fn execute_make(
-        &self,
-        ctx: &crate::build_context::BuildContext,
-        makefile: &Path,
-    ) -> Result<()> {
+    fn execute_make(&self, ctx: &crate::invocation::Invocation<'_>, makefile: &Path) -> Result<()> {
         let mut cmd = Command::new(&self.config.standard.command);
         for arg in &self.config.standard.args {
             cmd.arg(arg);
@@ -69,6 +65,7 @@ impl Processor for MakeProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -91,7 +88,7 @@ impl Processor for MakeProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_make(ctx, product.primary_input())
     }
 }

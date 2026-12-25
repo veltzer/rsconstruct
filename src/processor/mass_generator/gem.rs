@@ -73,7 +73,7 @@ impl GemProcessor {
     }
 
     /// Run bundle install in the Gemfile's directory
-    fn execute_gem(&self, ctx: &crate::build_context::BuildContext, gemfile: &Path) -> Result<()> {
+    fn execute_gem(&self, ctx: &crate::invocation::Invocation<'_>, gemfile: &Path) -> Result<()> {
         let subcommand = "install";
         let mut cmd = Command::new(&self.config.standard.command);
         cmd.arg(subcommand);
@@ -108,6 +108,7 @@ impl Processor for GemProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -158,7 +159,7 @@ impl Processor for GemProcessor {
         add_planned_products(graph, &planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_gem(ctx, product.primary_input())?;
         let stamp = product.primary_output();
         ensure_output_dir(stamp)?;
@@ -254,6 +255,7 @@ mod tests {
         let mut graph = BuildGraph::new();
         processor
             .discover(
+                &crate::build_context::BuildContext::new(),
                 &mut graph,
                 &FileIndex::from_paths(files),
                 "processor.mass_generator.gem",

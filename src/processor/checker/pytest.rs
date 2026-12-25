@@ -43,6 +43,7 @@ impl Processor for PytestProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -71,13 +72,13 @@ impl Processor for PytestProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.checker.execute(ctx, product)
     }
 
     fn execute_batch(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         products: &[&Product],
     ) -> Vec<Result<()>> {
         self.checker.execute_batch(ctx, products)

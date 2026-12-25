@@ -825,7 +825,9 @@ for n in sys.argv[1:]:
 ";
     let mut cmd = std::process::Command::new(crate::python_env::interpreter());
     cmd.arg("-c").arg(SCRIPT).args(names);
-    let Ok(out) = crate::processor::run_command_capture(ctx, &cmd) else {
+    let Ok(out) =
+        crate::processor::run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
+    else {
         return BTreeMap::new();
     };
     String::from_utf8_lossy(&out.stdout)
@@ -839,7 +841,9 @@ for n in sys.argv[1:]:
 fn installed_deb_version(ctx: &BuildContext, package: &str) -> Option<String> {
     let mut cmd = std::process::Command::new("dpkg-query");
     cmd.args(["-W", "-f", "${Version}", package]);
-    let out = crate::processor::run_command_capture(ctx, &cmd).ok()?;
+    let out =
+        crate::processor::run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
+            .ok()?;
     let version = String::from_utf8_lossy(&out.stdout).trim().to_string();
     (out.status.success() && !version.is_empty()).then_some(version)
 }
@@ -952,8 +956,8 @@ pub fn verify(ctx: &BuildContext, wanted: &Wanted, coverage: Coverage) -> Result
 
 /// Identify a single tool for cache-keying purposes.
 ///
-/// A tool outside the project (a system binary, a tool linked from the tool
-/// store) is identified by the resolved binary's `(path, size, mtime)` — no
+/// A tool of the machine (a system binary, the interpreter a venv links
+/// to) is identified by the resolved binary's `(path, size, mtime)` — no
 /// `--version` subprocess and, critically, no read of the file's bytes.
 ///
 /// Content-hashing the binary was the obvious choice and measured terribly:
@@ -976,6 +980,20 @@ pub fn verify(ctx: &BuildContext, wanted: &Wanted, coverage: Coverage) -> Result
 /// identified by its path in the project and its content, like any input
 /// file and through the same mtime cache, so only a file whose stamp moved
 /// is read: the two big ones, ruff and pyrefly, hash in 0.1s together.
+///
+/// A tool installed into the project's tool directory
+/// (`.rsconstruct/tools`, see `tool_store`) is identified by the package
+/// it belongs to: its install method, name and version — for a `binary`
+/// recipe the SHA-256 of the executable — which is what rsconstruct.lock
+/// pins and what the directory it is installed into is named after. That
+/// identity is the same on every machine that installed the lock, so a
+/// remote cache entry one of them stored is a hit for the others. Such a
+/// tool used to fall under `(path, size, mtime)`, where the path is
+/// absolute and the mtime is the moment that machine installed it: no two
+/// machines, and no two CI runners, ever agreed on a key for a product
+/// with a locked tool. A gem's entry in `bin` is a launcher rsconstruct
+/// writes, naming the package directory it runs; it is identified by its
+/// content.
 ///
 /// A Python console script in the venv (`.venv/bin/pytest`) is a few lines
 /// that import the package, the same for every release of it. What such a
@@ -1007,20 +1025,45 @@ fn tool_identity(ctx: &BuildContext, tool: &str) -> Option<String> {
 /// `tools`, the project's installed tools.
 const STATE_DIR: &str = ".rsconstruct";
 
-/// The path in the project at `root` of the file `path` resolves to
-/// (symlinks followed), or None when that file is not the project's.
-/// `.venv/bin/python` is a symlink to the system interpreter and so is not,
-/// and neither are the links in `.rsconstruct/tools`, whether they lead to
-/// the machine-wide tool store or to a package kept under `.rsconstruct`:
-/// those are installed tools, big and with an mtime that stays put.
-fn path_in_project(path: &Path, root: &Path) -> Option<PathBuf> {
-    let resolved = fs::canonicalize(path).ok()?;
-    let root = fs::canonicalize(root).ok()?;
-    let in_project = resolved.strip_prefix(&root).ok()?;
-    if in_project.starts_with(STATE_DIR) {
-        return None;
+/// Where the file `path` resolves to (symlinks followed) lies, as far as
+/// identifying a tool goes.
+enum ToolPlace {
+    /// A file of the project, by its path in it: a script, a venv tool.
+    Project(PathBuf),
+    /// A file of a package in the project's tool directory
+    /// (`.rsconstruct/tools/pkgs/<method>/<name>@<version>/…`), as
+    /// `<method>/<name>@<version>/<path in the package>`.
+    Package(String),
+    /// A launcher rsconstruct wrote into the tool directory's `bin` (a
+    /// gem's), by its path in the project.
+    Launcher(PathBuf),
+    /// Anything else: a system binary, the interpreter a venv links to.
+    Machine,
+}
+
+/// Classify the file `path` resolves to, for the project at `root`.
+/// `.venv/bin/python` is a symlink to the system interpreter and so is the
+/// machine's, not the project's.
+fn tool_place(path: &Path, root: &Path) -> ToolPlace {
+    let (Ok(resolved), Ok(root)) = (fs::canonicalize(path), fs::canonicalize(root)) else {
+        return ToolPlace::Machine;
+    };
+    let Ok(in_project) = resolved.strip_prefix(&root) else {
+        return ToolPlace::Machine;
+    };
+    if !in_project.starts_with(STATE_DIR) {
+        return ToolPlace::Project(in_project.to_path_buf());
     }
-    Some(in_project.to_path_buf())
+    let Ok(in_tools) = in_project.strip_prefix(crate::tool_store::REPO_TOOLS_DIR) else {
+        return ToolPlace::Machine;
+    };
+    if let Some(package) = crate::tool_store::package_path(in_tools) {
+        return ToolPlace::Package(package);
+    }
+    if crate::tool_store::is_launcher(in_tools) {
+        return ToolPlace::Launcher(in_project.to_path_buf());
+    }
+    ToolPlace::Machine
 }
 
 /// For a tool file under a `node_modules` directory, the file that changes
@@ -1078,22 +1121,31 @@ fn identity_at(
             path.display()
         ));
     };
-    if let Some(rel) = path_in_project(path, root) {
-        use std::fmt::Write as _;
-        let identity = checksum(&rel).and_then(|content| {
-            let mut identity = format!("{tool}@{}:content:{content}", rel.display());
-            if let Some(manifest) = node_install_record(&rel, root) {
-                let _ = write!(identity, ":node:{}", checksum(&manifest)?);
-            }
-            Ok(identity)
-        });
-        return match identity {
-            Ok(identity) => Some(identity),
-            Err(e) => {
-                unusable("read", &format!("{e:#}"));
-                None
-            }
-        };
+    let read_failed = |identity: Result<String>| match identity {
+        Ok(identity) => Some(identity),
+        Err(e) => {
+            unusable("read", &format!("{e:#}"));
+            None
+        }
+    };
+    match tool_place(path, root) {
+        ToolPlace::Project(rel) => {
+            use std::fmt::Write as _;
+            return read_failed(checksum(&rel).and_then(|content| {
+                let mut identity = format!("{tool}@{}:content:{content}", rel.display());
+                if let Some(manifest) = node_install_record(&rel, root) {
+                    let _ = write!(identity, ":node:{}", checksum(&manifest)?);
+                }
+                Ok(identity)
+            }));
+        }
+        ToolPlace::Package(package) => return Some(format!("{tool}@package:{package}")),
+        ToolPlace::Launcher(rel) => {
+            return read_failed(
+                checksum(&rel).map(|content| format!("{tool}@launcher:content:{content}")),
+            );
+        }
+        ToolPlace::Machine => {}
     }
     let meta = match fs::metadata(path) {
         Ok(m) => m,
@@ -1290,8 +1342,8 @@ mod tests {
     }
 
     /// The venv's `python` is a symlink to the system interpreter, which no
-    /// sync rewrites: it keeps the `(path, size, mtime)` identity, and so
-    /// does a tool installed under `.rsconstruct`. Neither is read.
+    /// sync rewrites: it keeps the `(path, size, mtime)` identity and is
+    /// not read.
     #[test]
     fn tools_outside_the_project_keep_the_mtime_identity() {
         let (tmp, _, _) = project_with_tools();
@@ -1301,20 +1353,86 @@ mod tests {
         fs::write(&system, "interpreter").unwrap();
         let link = root.join(".venv/bin/python");
         std::os::unix::fs::symlink(&system, &link).unwrap();
-        let stored = root.join(".rsconstruct/tools/pkgs/binary/rumdl");
-        fs::create_dir_all(stored.parent().unwrap()).unwrap();
-        fs::write(&stored, "binary").unwrap();
-        let unread = |tool: &str, path: &Path| {
-            identity_at(tool, path, root, &|in_project| {
+        let unread = || {
+            identity_at("python", &link, root, &|in_project| {
                 panic!("{} must not be read", in_project.display())
             })
             .unwrap()
         };
-        for (tool, path, target) in [("python", &link, &system), ("rumdl", &stored, &stored)] {
-            let before = unread(tool, path);
-            age(target);
-            assert_ne!(unread(tool, path), before);
-        }
+        let before = unread();
+        age(&system);
+        assert_ne!(unread(), before);
+    }
+
+    /// A tool installed from rsconstruct.lock is the same tool on every
+    /// machine: two projects in different places, installed at different
+    /// times, give it one identity, and another version gives another.
+    #[test]
+    fn locked_tool_is_identified_by_its_package_on_every_machine() {
+        let install = |version: &str| {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let tools = tmp.path().join(".rsconstruct/tools");
+            let exe = tools.join(format!("pkgs/cargo/taplo-cli@{version}/bin/taplo"));
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(&exe, "binary").unwrap();
+            fs::create_dir_all(tools.join("bin.gen-1-0")).unwrap();
+            std::os::unix::fs::symlink("bin.gen-1-0", tools.join("bin")).unwrap();
+            std::os::unix::fs::symlink(
+                format!("../pkgs/cargo/taplo-cli@{version}/bin/taplo"),
+                tools.join("bin.gen-1-0/taplo"),
+            )
+            .unwrap();
+            tmp
+        };
+        let unread = |project: &tempfile::TempDir| {
+            let root = project.path();
+            identity_at(
+                "taplo",
+                &root.join(".rsconstruct/tools/bin/taplo"),
+                root,
+                &|in_project| panic!("{} must not be read", in_project.display()),
+            )
+            .unwrap()
+        };
+        let here = install("0.9.3");
+        let there = install("0.9.3");
+        age(&there
+            .path()
+            .join(".rsconstruct/tools/pkgs/cargo/taplo-cli@0.9.3/bin/taplo"));
+        assert_eq!(
+            unread(&here),
+            "taplo@package:cargo/taplo-cli@0.9.3/bin/taplo"
+        );
+        assert_eq!(unread(&here), unread(&there));
+        assert_ne!(unread(&here), unread(&install("0.9.4")));
+    }
+
+    /// A gem's `bin` entry is a launcher naming the package it runs: the
+    /// same text wherever and whenever it was written, other text for
+    /// another version.
+    #[test]
+    fn gem_launcher_is_identified_by_content() {
+        let install = |version: &str| {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let generation = tmp.path().join(".rsconstruct/tools/bin.gen-7-0");
+            fs::create_dir_all(&generation).unwrap();
+            fs::write(generation.join("mdl"), format!("run mdl@{version}")).unwrap();
+            tmp
+        };
+        let identify = |project: &tempfile::TempDir| {
+            let root = project.path();
+            identity(
+                "mdl",
+                &root.join(".rsconstruct/tools/bin.gen-7-0/mdl"),
+                root,
+            )
+        };
+        let here = install("0.13.0");
+        let there = install("0.13.0");
+        age(&there.path().join(".rsconstruct/tools/bin.gen-7-0/mdl"));
+        assert!(identify(&here).starts_with("mdl@launcher:content:"));
+        assert_eq!(identify(&here), identify(&there));
+        assert_ne!(identify(&here), identify(&install("0.14.0")));
     }
 
     fn sample_lock() -> ToolLock {

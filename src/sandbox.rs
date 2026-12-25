@@ -14,20 +14,20 @@
 //! - on failure, everything the tool wrote is discarded, so a failed product
 //!   leaves no partial outputs behind.
 //!
-//! The executor records which product is running in a thread-local
-//! ([`set_spec`]); `processor::run_command_inner` asks [`prepare`] to wrap
-//! the command and calls [`Run::finish`] afterwards. Commands run outside a
-//! product (discovery planners, version probes, `tool install`) see no spec
-//! and run natively.
+//! The executor gives each product's
+//! [`Invocation`](crate::invocation::Invocation) a [`Slot`] holding its
+//! spec; `processor::run_command_inner` asks [`prepare`] to wrap the
+//! command and calls [`Run::finish`] afterwards. Commands run outside a
+//! product (discovery planners, version probes, `tool install`) carry an
+//! invocation with no spec and run natively.
 
 use anyhow::{Context, Result};
-use std::cell::RefCell;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::config::{ExecutionModel, StandardConfig};
 
@@ -135,97 +135,80 @@ impl Writable {
     }
 }
 
-thread_local! {
-    static SPEC: RefCell<Option<Spec>> = const { RefCell::new(None) };
-}
+/// The sandbox of one invocation: the spec its commands run under, or
+/// nothing when the product runs natively or no product is running. Held
+/// by the [`Invocation`](crate::invocation::Invocation), which is where a
+/// processor reaches the methods below.
+///
+/// A lock, not a plain value: a processor adds to the spec while it
+/// executes (see the methods), a settled run updates it, and a processor
+/// may run its commands from several threads.
+pub struct Slot(Mutex<Option<Spec>>);
 
-/// Record the product (or batch) about to run on this thread, or clear it
-/// with `None`. Set and cleared by the executor around `execute` /
-/// `execute_batch`, next to the declared-tools record.
-pub fn set_spec(spec: Option<Spec>) {
-    SPEC.with(|s| *s.borrow_mut() = spec);
-}
+impl Slot {
+    pub const fn new(spec: Option<Spec>) -> Self {
+        Self(Mutex::new(spec))
+    }
 
-/// Add `dir` to the output directories of the product running on this
-/// thread, if it runs sandboxed. For the private directories rsconstruct
-/// itself gives a tool to write into during a product — a mass
-/// generator's staging and doctrees directories under `.rsconstruct/` —
-/// whose contents rsconstruct checks against its own plan afterwards. A
-/// no-op natively and outside a product.
-pub fn declare_output_dir(dir: &Path) {
-    SPEC.with(|s| {
-        if let Some(spec) = s.borrow_mut().as_mut() {
+    fn spec(&self) -> std::sync::MutexGuard<'_, Option<Spec>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether the invocation runs sandboxed.
+    pub fn is_sandboxed(&self) -> bool {
+        self.spec().is_some()
+    }
+
+    fn current(&self) -> Option<Spec> {
+        self.spec().clone()
+    }
+
+    /// See [`Invocation::declare_output_dir`](crate::invocation::Invocation::declare_output_dir).
+    pub fn declare_output_dir(&self, dir: &Path) {
+        if let Some(spec) = self.spec().as_mut() {
             spec.output_dirs.push(dir.to_path_buf());
         }
-    });
-}
+    }
 
-/// Declare `paths` as outputs of the product running on this thread and
-/// have the sandbox remove the previous copies inside its overlay before
-/// the tool starts, if it runs sandboxed. For a tool that writes the files
-/// of many products in one run (a mass generator's planned outputs): the
-/// run is one product's, but it rewrites them all. Returns false natively
-/// or outside a product, where the caller removes the old copies itself.
-pub fn declare_replaced_outputs(paths: &[&Path]) -> bool {
-    SPEC.with(|s| {
-        let mut spec = s.borrow_mut();
-        let Some(spec) = spec.as_mut() else {
-            return false;
-        };
-        for path in paths {
-            spec.outputs.push(path.to_path_buf());
-            spec.stale.push(path.to_path_buf());
-        }
-        true
-    })
-}
+    /// See [`Invocation::declare_replaced_outputs`](crate::invocation::Invocation::declare_replaced_outputs).
+    pub fn declare_replaced_outputs(&self, paths: &[&Path]) -> bool {
+        self.spec().as_mut().is_some_and(|spec| {
+            for path in paths {
+                spec.outputs.push(path.to_path_buf());
+                spec.stale.push(path.to_path_buf());
+            }
+            true
+        })
+    }
 
-/// Set in the environment of every sandboxed run, so everything it starts,
-/// however deep, knows it is inside bwrap.
-const INSIDE_ENV: &str = "RSCONSTRUCT_IN_SANDBOX";
-
-/// Whether the product running on this thread runs inside bwrap: it runs
-/// sandboxed, or this whole process does (an rsconstruct started by a
-/// sandboxed tool, such as a test run by a sandboxed `cargo nextest`, runs
-/// its own products natively but still inside the outer bwrap). A processor
-/// whose tool runs Chromium asks this to turn Chromium's own sandbox off,
-/// which cannot start inside bwrap; natively it stays on. See
-/// docs/src/internal/sandbox-chromium.md.
-pub fn active() -> bool {
-    SPEC.with(|s| s.borrow().is_some()) || std::env::var_os(INSIDE_ENV).is_some()
-}
-
-fn current_spec() -> Option<Spec> {
-    SPEC.with(|s| s.borrow().clone())
-}
-
-/// Let the product running on this thread, when it runs sandboxed, write
-/// anything beneath `dirs`. A mass generator calls this with its
-/// `output_dirs`: it checks what its tool wrote there against its plan
-/// itself (an error, or a warning with `loose_manifest`), with a message
-/// that says which files are off the plan, so the sandbox leaves those
-/// directories to that check. pdflatex calls it with the scratch directory
-/// its passes share and it removes afterwards. Natively it does nothing.
-pub fn allow_output_dirs(dirs: &[PathBuf]) {
-    SPEC.with(|s| {
-        if let Some(spec) = s.borrow_mut().as_mut() {
+    /// See [`Invocation::allow_output_dirs`](crate::invocation::Invocation::allow_output_dirs).
+    pub fn allow_output_dirs(&self, dirs: &[PathBuf]) {
+        if let Some(spec) = self.spec().as_mut() {
             for dir in dirs {
                 if !spec.output_dirs.contains(dir) {
                     spec.output_dirs.push(dir.clone());
                 }
             }
         }
-    });
-}
+    }
 
-/// Forget the stale outputs of the product running on this thread: a run
-/// that removed them was applied, so they are gone from the tree.
-fn clear_stale() {
-    SPEC.with(|s| {
-        if let Some(spec) = s.borrow_mut().as_mut() {
+    /// Forget the stale outputs: a run that removed them was applied, so
+    /// they are gone from the tree.
+    fn clear_stale(&self) {
+        if let Some(spec) = self.spec().as_mut() {
             spec.stale.clear();
         }
-    });
+    }
+}
+
+/// Set in the environment of every sandboxed run, so everything it starts,
+/// however deep, knows it is inside bwrap.
+const INSIDE_ENV: &str = "RSCONSTRUCT_IN_SANDBOX";
+
+/// Whether this whole process runs inside bwrap: it was started, however
+/// deep, by a sandboxed run.
+pub fn inside_outer_sandbox() -> bool {
+    std::env::var_os(INSIDE_ENV).is_some()
 }
 
 /// The shell script a sandboxed command runs before the tool, with its
@@ -538,7 +521,7 @@ const RESULTS_MARKER: &str = "\u{1e}rsconstruct-sandbox-results\u{1e}";
 /// would natively; one result per product, in order. The executor has set
 /// the sandbox spec for these products, so the command below runs wrapped.
 pub fn execute_builtin(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     setup: &BuiltinSetup,
     instance: &str,
     products: &[&crate::graph::Product],
@@ -563,7 +546,7 @@ pub fn execute_builtin(
 /// child printed, read its results (`None` for a product that succeeded,
 /// its error otherwise).
 fn run_builtin_job(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     setup: &BuiltinSetup,
     instance: &str,
     products: &[&crate::graph::Product],
@@ -698,6 +681,7 @@ pub fn sandbox_run(ctx: &crate::build_context::BuildContext) -> Result<()> {
         setup.warn_symlinks,
     )?;
     processor.discover(
+        ctx,
         &mut crate::graph::BuildGraph::new(),
         &file_index,
         &job.instance.instance,
@@ -721,9 +705,16 @@ pub fn sandbox_run(ctx: &crate::build_context::BuildContext) -> Result<()> {
             .name("sandbox-run".to_string())
             .stack_size(setup.worker_stack_mib * 1024 * 1024)
             .spawn_scoped(scope, || {
-                crate::processor::set_declared_tools(Some(processor.required_tools()));
-                let results = if job.batch {
-                    processor.execute_batch(ctx, &refs)
+                // Not sandboxed again: this whole process is inside the
+                // sandbox its parent wrapped it in.
+                let invocation = crate::invocation::Invocation::of_product(
+                    ctx,
+                    Some(processor.required_tools()),
+                    None,
+                    None,
+                );
+                if job.batch {
+                    processor.execute_batch(&invocation, &refs)
                 } else {
                     // One guard per product: a panic on one file is that
                     // file's failure, and the rest of the child's share
@@ -738,14 +729,12 @@ pub fn sandbox_run(ctx: &crate::build_context::BuildContext) -> Result<()> {
                                     );
                                     format!("[{}] {file}", job.instance.instance)
                                 },
-                                || processor.execute(ctx, p),
+                                || processor.execute(&invocation, p),
                             )
                             .and_then(|r| r)
                         })
                         .collect()
-                };
-                crate::processor::set_declared_tools(None);
-                results
+                }
             })
             .context("Failed to start the sandboxed run's worker thread")?
             .join()
@@ -778,14 +767,16 @@ pub struct Run {
     spec: Spec,
     /// `spec.writable`, parsed.
     writable: Vec<Writable>,
+    /// The invocation's sandbox, told once this run's changes are applied.
+    slot: Arc<Slot>,
 }
 
-/// Wrap `cmd` for the product running on this thread, or return `None`
-/// when no product is running or its processor runs natively.
-pub fn prepare(cmd: &Command) -> Result<Option<Run>> {
+/// Wrap `cmd` for the invocation whose sandbox is `slot`, or return `None`
+/// when it runs natively.
+pub fn prepare(slot: &Arc<Slot>, cmd: &Command) -> Result<Option<Run>> {
     static NEXT_RUN: AtomicU64 = AtomicU64::new(0);
 
-    let Some(mut spec) = current_spec() else {
+    let Some(mut spec) = slot.current() else {
         return Ok(None);
     };
     let root =
@@ -881,6 +872,7 @@ pub fn prepare(cmd: &Command) -> Result<Option<Run>> {
         upper,
         spec,
         writable,
+        slot: Arc::clone(slot),
     }))
 }
 
@@ -970,7 +962,7 @@ impl Run {
         };
         let (error, undone) = match applied {
             Ok(()) => {
-                clear_stale();
+                self.slot.clear_stale();
                 return remove_run_dir(&self.dir);
             }
             Err(failure) => failure,
@@ -1479,6 +1471,7 @@ mod tests {
                 stale: Vec::new(),
             },
             writable: Vec::new(),
+            slot: Arc::new(Slot::new(None)),
         }
     }
 
@@ -1610,17 +1603,16 @@ mod tests {
     /// the running product, and only while a sandboxed product runs.
     #[test]
     fn declared_output_dirs_join_the_running_spec() {
-        declare_output_dir(Path::new(".rsconstruct/mass_generator/x.staging"));
+        let native = Slot::new(None);
+        native.declare_output_dir(Path::new(".rsconstruct/mass_generator/x.staging"));
         assert!(
-            current_spec().is_none(),
-            "no product running: nothing to join"
+            native.current().is_none(),
+            "no sandboxed product running: nothing to join"
         );
-        set_spec(Some(run_with(&[], &[]).spec));
-        declare_output_dir(Path::new(".rsconstruct/mass_generator/x.staging"));
-        let spec = current_spec().unwrap();
-        set_spec(None);
+        let sandboxed = Slot::new(Some(run_with(&[], &[]).spec));
+        sandboxed.declare_output_dir(Path::new(".rsconstruct/mass_generator/x.staging"));
         assert_eq!(
-            spec.output_dirs,
+            sandboxed.current().unwrap().output_dirs,
             [PathBuf::from(".rsconstruct/mass_generator/x.staging")]
         );
     }
@@ -1742,11 +1734,10 @@ mod tests {
             fs::create_dir_all(&run.upper).unwrap();
             let mut spec = run.spec.clone();
             spec.stale = vec![PathBuf::from("out/old")];
-            set_spec(Some(spec));
+            let slot = Arc::new(Slot::new(Some(spec)));
+            run.slot = Arc::clone(&slot);
             run.finish(succeeded).unwrap();
-            let left = current_spec().unwrap().stale;
-            set_spec(None);
-            left
+            slot.current().unwrap().stale
         };
         assert_eq!(settle(false), [PathBuf::from("out/old")]);
         let none: Vec<PathBuf> = Vec::new();
@@ -1757,12 +1748,10 @@ mod tests {
     /// their removal to the overlay; natively there is nothing to declare.
     #[test]
     fn replaced_outputs_are_declared_and_removed_in_the_overlay() {
-        set_spec(None);
-        assert!(!declare_replaced_outputs(&[Path::new("_site/a.html")]));
-        set_spec(Some(run_with(&["_site/a.html"], &[]).spec));
-        assert!(declare_replaced_outputs(&[Path::new("_site/b.html")]));
-        let spec = current_spec().unwrap();
-        set_spec(None);
+        assert!(!Slot::new(None).declare_replaced_outputs(&[Path::new("_site/a.html")]));
+        let slot = Slot::new(Some(run_with(&["_site/a.html"], &[]).spec));
+        assert!(slot.declare_replaced_outputs(&[Path::new("_site/b.html")]));
+        let spec = slot.current().unwrap();
         assert!(spec.outputs.contains(&PathBuf::from("_site/b.html")));
         assert_eq!(spec.stale, [PathBuf::from("_site/b.html")]);
     }

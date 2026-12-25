@@ -288,6 +288,7 @@ impl Processor for ZspellProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -330,7 +331,7 @@ impl Processor for ZspellProcessor {
         )
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.words.execute_with_flush(
             product,
             self.config.auto_add_words,
@@ -341,7 +342,7 @@ impl Processor for ZspellProcessor {
 
     fn execute_batch(
         &self,
-        _ctx: &crate::build_context::BuildContext,
+        _ctx: &crate::invocation::Invocation<'_>,
         products: &[&Product],
     ) -> Vec<Result<()>> {
         self.words.execute_batch_with_flush(

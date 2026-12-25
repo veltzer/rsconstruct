@@ -27,21 +27,27 @@ pub struct TeraConfig {
     pub standard: StandardConfig,
 }
 
-/// Wrapper around a `&BuildContext` reference that can be stored in Tera function structs.
+/// Wrapper around a `&Invocation` reference that can be stored in Tera function structs.
 /// Tera's `Function` trait requires `Send + Sync + 'static`, so we cannot use a borrow.
 /// Safety: the pointer is only dereferenced during `render_template`, which holds the
-/// original `&BuildContext` reference for the entire duration of the Tera render call.
+/// original `&Invocation` reference for the entire duration of the Tera render call.
 #[derive(Clone, Copy)]
-struct CtxPtr(*const crate::build_context::BuildContext);
+struct CtxPtr(*const crate::invocation::Invocation<'static>);
 
-// SAFETY: BuildContext is Sync + Send; the pointer is only live while render_template runs.
+// SAFETY: Invocation is Sync + Send; the pointer is only live while render_template runs.
 unsafe impl Send for CtxPtr {}
 // SAFETY: as for Send above; the pointee is only ever read.
 unsafe impl Sync for CtxPtr {}
 
 impl CtxPtr {
-    const fn get(&self) -> &crate::build_context::BuildContext {
-        // SAFETY: caller guarantees the BuildContext outlives all uses of CtxPtr.
+    /// The pointer to `ctx`, with its lifetime erased: Tera stores its
+    /// functions as `'static` values.
+    const fn new(ctx: &crate::invocation::Invocation<'_>) -> Self {
+        Self(std::ptr::from_ref(ctx).cast())
+    }
+
+    const fn get(&self) -> &crate::invocation::Invocation<'_> {
+        // SAFETY: caller guarantees the Invocation outlives all uses of CtxPtr.
         unsafe { &*self.0 }
     }
 }
@@ -125,7 +131,7 @@ fn reachable_templates(
 /// sourced from the file index at discover time, so ignored trees
 /// (`node_modules`, vendored code) never contribute templates.
 fn render_template(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     item: &TemplateItem,
     includable: &HashSet<String>,
 ) -> Result<()> {
@@ -142,7 +148,7 @@ fn render_template(
     let mut tera = Tera::default();
 
     // Register template functions
-    let ctx_ptr = CtxPtr(std::ptr::from_ref(ctx));
+    let ctx_ptr = CtxPtr::new(ctx);
     tera.register_function("load_python", LoadPythonFunction { ctx: ctx_ptr });
     tera.register_function("load_lua", LoadLuaFunction);
     tera.register_function("load_toml", LoadTomlFunction);
@@ -232,6 +238,7 @@ impl Processor for TeraProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -258,7 +265,7 @@ impl Processor for TeraProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let item = TemplateItem::new(
             product.primary_input().to_path_buf(),
             product.primary_output().to_path_buf(),
@@ -746,7 +753,7 @@ fn lookup_dotted<'a>(root: &'a Value, key: &str) -> Option<&'a Value> {
 
 /// Load configuration from a Python file
 fn load_python_config(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     python_file: &Path,
 ) -> Result<Map<String, Value>> {
     // Resolve the path relative to current working directory

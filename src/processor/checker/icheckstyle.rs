@@ -144,7 +144,7 @@ impl crate::processor::Processor for IcheckstyleProcessor {
     /// batch to share, and a batch runs its files one after another on a
     /// single worker, so files are checked in parallel as separate
     /// products instead (`supports_batch: false`).
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.check_file(product.primary_input())
     }
 }

@@ -78,6 +78,7 @@ impl crate::processor::Processor for DuplicateFilesProcessor {
     /// by the executor, so pairs of duplicates could never be compared.
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -105,7 +106,7 @@ impl crate::processor::Processor for DuplicateFilesProcessor {
     /// Compares the scanned files only: the dependencies `discover` added
     /// are left out, and a path is compared once even if it reached the
     /// product twice.
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let dependencies = self.dependency_inputs()?;
         let mut files: Vec<&Path> = Vec::with_capacity(product.inputs.len());
         for input in &product.inputs {

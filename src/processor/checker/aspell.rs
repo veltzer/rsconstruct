@@ -76,7 +76,7 @@ impl AspellProcessor {
             .collect())
     }
 
-    fn check_file(&self, ctx: &crate::build_context::BuildContext, file: &Path) -> Result<()> {
+    fn check_file(&self, ctx: &crate::invocation::Invocation<'_>, file: &Path) -> Result<()> {
         let content = std::fs::read_to_string(file)
             .with_context(|| format!("Failed to read file: {}", file.display()))?;
 
@@ -156,6 +156,7 @@ impl Processor for AspellProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -182,7 +183,7 @@ impl Processor for AspellProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.words.execute_with_flush(
             product,
             self.config.auto_add_words,
@@ -193,7 +194,7 @@ impl Processor for AspellProcessor {
 
     fn execute_batch(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         products: &[&Product],
     ) -> Vec<Result<()>> {
         self.words.execute_batch_with_flush(

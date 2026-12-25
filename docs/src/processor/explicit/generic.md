@@ -40,6 +40,11 @@ The processor resolves all `inputs` (literal paths) and `input_globs` (glob
 patterns) into a flat file list. It creates a single product with these files
 as inputs and the declared `output_files` and `output_dirs` as outputs.
 
+An `inputs` entry may name a file that does not exist yet when a product
+will write it: a file another processor declares as an output, or a file
+inside a directory another stanza declares in `output_dirs`. Either way the
+stanza runs after the product that owns the file.
+
 Rsconstruct uses this information for:
 
 - **Rebuild detection**: if any input changes, the product is rebuilt

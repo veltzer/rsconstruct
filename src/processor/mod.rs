@@ -5,7 +5,6 @@ mod mass_generator;
 
 use anyhow::{Context, Result};
 use serde::Serialize;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::Write;
@@ -19,6 +18,7 @@ use crate::config::{
 };
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
+use crate::invocation::Invocation;
 
 /// Processor name constants for the handful of processors referenced by name
 /// in core code. The authoritative plugin registry is
@@ -87,47 +87,6 @@ pub fn with_declared_tools(builtin: Vec<String>, standard: &StandardConfig) -> V
     tools
 }
 
-// Thread-local holding the current processor's declared tools.
-// Set before execute()/execute_batch() and cleared after.
-// Used by the check in run_command_inner() to catch undeclared tool usage.
-//
-// One always-compiled implementation, no `#[cfg]` fork: the previous
-// `#[cfg(not(debug_assertions))]` no-op stubs were dead code `cargo test`
-// could never compile, which is the exact failure mode the project's no-cfg
-// rule names. The bookkeeping is a thread_local swap per product execution —
-// noise next to a process spawn. Only the *panic* stays debug-gated (via
-// `debug_assert!` at the check site).
-thread_local! {
-    static DECLARED_TOOLS: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
-}
-
-/// Set the declared tools for the current thread.
-pub fn set_declared_tools(tools: Option<Vec<String>>) {
-    DECLARED_TOOLS.with(|dt| {
-        *dt.borrow_mut() = tools;
-    });
-}
-
-/// Temporarily suspend the declared-tools check for user-specified commands.
-/// Returns a guard that restores the previous value when dropped.
-pub fn suspend_tool_check() -> ToolCheckGuard {
-    let prev = DECLARED_TOOLS.with(|dt| dt.borrow_mut().take());
-    ToolCheckGuard { prev }
-}
-
-/// RAII guard that restores the declared tools when dropped.
-pub struct ToolCheckGuard {
-    prev: Option<Vec<String>>,
-}
-
-impl Drop for ToolCheckGuard {
-    fn drop(&mut self) {
-        DECLARED_TOOLS.with(|dt| {
-            *dt.borrow_mut() = self.prev.take();
-        });
-    }
-}
-
 /// Format a `Command` as a shell-like string for display.
 pub fn format_command(cmd: &Command) -> String {
     let program = cmd.get_program().to_string_lossy();
@@ -161,21 +120,20 @@ pub fn log_command(cmd: &Command) {
 }
 
 /// In debug builds, check that the program about to run is one the running
-/// processor declared as a tool.
-fn debug_assert_tool_declared(cmd: &Command) {
-    DECLARED_TOOLS.with(|dt| {
-        if let Some(ref tools) = *dt.borrow() {
-            let program = cmd.get_program().to_string_lossy();
-            let basename = program.rsplit('/').next().unwrap_or(&program);
-            debug_assert!(
-                tools.iter().any(|t| {
-                    let t_basename = t.rsplit('/').next().unwrap_or(t);
-                    t_basename == basename
-                }),
-                "Processor executed undeclared tool '{basename}'. Declared: {tools:?}",
-            );
-        }
-    });
+/// processor declared as a tool. Always compiled, no `#[cfg]` fork: only
+/// the *panic* is debug-gated, by `debug_assert!`.
+fn debug_assert_tool_declared(ctx: &Invocation<'_>, cmd: &Command) {
+    if let Some(tools) = ctx.declared_tools() {
+        let program = cmd.get_program().to_string_lossy();
+        let basename = program.rsplit('/').next().unwrap_or(&program);
+        debug_assert!(
+            tools.iter().any(|t| {
+                let t_basename = t.rsplit('/').next().unwrap_or(t);
+                t_basename == basename
+            }),
+            "Processor executed undeclared tool '{basename}'. Declared: {tools:?}",
+        );
+    }
 }
 
 /// Wire the child's standard streams: output inherited or captured, stdin
@@ -240,7 +198,7 @@ fn spawn_failure(program: &std::ffi::OsStr, args: &[std::ffi::OsString]) -> Stri
 ///   soon as the child fills the pipe buffer, so the write is driven by the
 ///   same async runtime that drains stdout/stderr.
 fn run_command_inner(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     cmd: &Command,
     inherit_stdio: bool,
     timeout: Option<Duration>,
@@ -248,7 +206,7 @@ fn run_command_inner(
 ) -> Result<Output> {
     log_command(cmd);
 
-    debug_assert_tool_declared(cmd);
+    debug_assert_tool_declared(ctx, cmd);
 
     if ctx.is_interrupted() {
         return Err(crate::exit_code::interrupted());
@@ -257,11 +215,11 @@ fn run_command_inner(
     // Under the sandbox execution model the command runs wrapped in bwrap;
     // the run is settled (declared outputs applied, the rest refused or
     // discarded) once the tool has exited.
-    let sandbox = crate::sandbox::prepare(cmd)?;
+    let sandbox = crate::sandbox::prepare(ctx.sandbox(), cmd)?;
     let cmd = sandbox.as_ref().map_or(cmd, |run| &run.command);
     // With the undeclared-reads report on, strace goes outermost: it
     // follows the tool into bwrap and logs what it opens there.
-    let trace = crate::read_trace::prepare(cmd)?;
+    let trace = crate::read_trace::prepare(ctx.read_trace(), cmd)?;
     let cmd = trace.as_ref().map_or(cmd, |t| &t.command);
 
     let program = cmd.get_program().to_os_string();
@@ -376,13 +334,13 @@ fn run_command_inner(
 /// Run a command under the build-wide `[build] command_timeout_secs` limit
 /// (none by default). A processor with its own timeout uses
 /// `run_command_with_timeout` instead, so its explicit value wins.
-pub fn run_command(ctx: &crate::build_context::BuildContext, cmd: &Command) -> Result<Output> {
+pub fn run_command(ctx: &Invocation<'_>, cmd: &Command) -> Result<Output> {
     let show = crate::runtime_flags::show_output();
     run_command_inner(ctx, cmd, show, ctx.command_timeout(), None)
 }
 
 pub fn run_command_with_timeout(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     cmd: &Command,
     timeout: Duration,
 ) -> Result<Output> {
@@ -390,10 +348,7 @@ pub fn run_command_with_timeout(
     run_command_inner(ctx, cmd, show, Some(timeout), None)
 }
 
-pub fn run_command_capture(
-    ctx: &crate::build_context::BuildContext,
-    cmd: &Command,
-) -> Result<Output> {
+pub fn run_command_capture(ctx: &Invocation<'_>, cmd: &Command) -> Result<Output> {
     run_command_inner(ctx, cmd, false, ctx.command_timeout(), None)
 }
 
@@ -404,7 +359,7 @@ pub fn run_command_capture(
 /// hand-roll a spawn, which is how they used to lose interrupt handling,
 /// `kill_on_drop`, `log_command` and the declared-tools debug check.
 pub fn run_command_with_stdin(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     cmd: &Command,
     stdin_data: &[u8],
 ) -> Result<Output> {
@@ -438,7 +393,7 @@ pub fn dot_to_svg(ctx: &crate::build_context::BuildContext, dot_content: &str) -
     use std::process::Command;
     let mut cmd = Command::new("dot");
     cmd.arg("-Tsvg");
-    let output = run_command_with_stdin(ctx, &cmd, dot_content.as_bytes())
+    let output = run_command_with_stdin(&Invocation::outside(ctx), &cmd, dot_content.as_bytes())
         .context("Failed to run Graphviz 'dot'. Install Graphviz to use SVG format")?;
     check_command_output(&output, "dot")?;
     String::from_utf8(output.stdout).context("Graphviz 'dot' produced non-UTF-8 SVG output")
@@ -808,11 +763,7 @@ pub fn checker_auto_detect(scan: &crate::config::StandardConfig, file_index: &Fi
 /// Run a command in the parent directory of an anchor file (e.g., Makefile, Cargo.toml).
 /// Sets `current_dir` to the parent directory (unless it's the project root).
 /// Returns a display-friendly directory name for error messages.
-pub fn run_in_anchor_dir(
-    ctx: &crate::build_context::BuildContext,
-    cmd: &mut Command,
-    anchor: &Path,
-) -> Result<Output> {
+pub fn run_in_anchor_dir(ctx: &Invocation<'_>, cmd: &mut Command, anchor: &Path) -> Result<Output> {
     let anchor_dir = anchor
         .parent()
         .context("Anchor file has no parent directory")?;
@@ -844,7 +795,7 @@ pub fn anchor_display_dir(anchor: &Path) -> &str {
 /// which the invocation is split into multiple calls; it is sourced from
 /// `build.max_arg_len` in rsconstruct.toml.
 pub fn run_checker(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     tool: &str,
     subcommand: Option<&str>,
     args: &[String],
@@ -901,7 +852,7 @@ fn checker_chunk_ranges(
 }
 
 fn run_checker_once(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     tool: &str,
     subcommand: Option<&str>,
     args: &[String],
@@ -937,12 +888,12 @@ pub fn file_operand(file: &Path) -> std::borrow::Cow<'_, Path> {
 /// runs once over all files, so its exit status necessarily applies to the
 /// whole chunk.
 pub fn execute_checker_batch<F>(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     products: &[&Product],
     batch_fn: F,
 ) -> Vec<Result<()>>
 where
-    F: Fn(&crate::build_context::BuildContext, &[&Path]) -> Result<()>,
+    F: Fn(&Invocation<'_>, &[&Path]) -> Result<()>,
 {
     let input_paths: Vec<&Path> = products.iter().map(|p| p.primary_input()).collect();
 
@@ -961,12 +912,12 @@ where
 }
 
 pub fn execute_generator_batch<F>(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &Invocation<'_>,
     products: &[&Product],
     batch_fn: F,
 ) -> Vec<Result<()>>
 where
-    F: Fn(&crate::build_context::BuildContext, &[(&Path, &Path)]) -> Result<()>,
+    F: Fn(&Invocation<'_>, &[(&Path, &Path)]) -> Result<()>,
 {
     let pairs: Vec<(&Path, &Path)> = products
         .iter()
@@ -1139,7 +1090,7 @@ impl ProcessorBase {
 /// ```ignore
 /// impl Processor for MyGenerator {
 ///     fn scan_config(&self) -> &StandardConfig { &self.config.standard }
-///     fn discover(&self, graph: &mut BuildGraph, file_index: &FileIndex, instance_name: &str) -> Result<()> {
+///     fn discover(&self, _ctx: &crate::build_context::BuildContext, graph: &mut BuildGraph, file_index: &FileIndex, instance_name: &str) -> Result<()> {
 ///         graph.add_product(inputs, outputs, instance_name, ...)?;  // non-empty outputs
 ///     }
 ///     fn execute(&self, ctx: &BuildContext, product: &Product) -> Result<()> { ... }
@@ -1207,6 +1158,7 @@ pub trait Processor: Sync + Send {
     /// restored the stale verdicts anyway.
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -1257,15 +1209,16 @@ pub trait Processor: Sync + Send {
     /// Discover products for clean operation (outputs only, skip expensive dependency scanning).
     fn discover_for_clean(
         &self,
+        ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
     ) -> Result<()> {
-        self.discover(graph, file_index, instance_name)
+        self.discover(ctx, graph, file_index, instance_name)
     }
 
     /// Execute a single product
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()>;
+    fn execute(&self, ctx: &Invocation<'_>, product: &Product) -> Result<()>;
 
     /// Clean outputs for a product: remove each declared output file and
     /// return how many were removed. A checker declares no outputs, so this
@@ -1290,11 +1243,7 @@ pub trait Processor: Sync + Send {
     /// Execute multiple products in one invocation.
     /// Only called when the plugin's `supports_batch` flag is true AND the
     /// user config has `batch = true`.
-    fn execute_batch(
-        &self,
-        ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
+    fn execute_batch(&self, ctx: &Invocation<'_>, products: &[&Product]) -> Vec<Result<()>> {
         products.iter().map(|p| self.execute(ctx, p)).collect()
     }
 
@@ -1330,7 +1279,7 @@ impl SimpleChecker {
         Self { config, params }
     }
 
-    fn check_files(&self, ctx: &crate::build_context::BuildContext, files: &[&Path]) -> Result<()> {
+    fn check_files(&self, ctx: &Invocation<'_>, files: &[&Path]) -> Result<()> {
         let tool = self
             .config
             .standard
@@ -1388,6 +1337,7 @@ impl Processor for SimpleChecker {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -1406,15 +1356,11 @@ impl Processor for SimpleChecker {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &Invocation<'_>, product: &Product) -> Result<()> {
         self.check_files(ctx, &[product.primary_input()])
     }
 
-    fn execute_batch(
-        &self,
-        ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
+    fn execute_batch(&self, ctx: &Invocation<'_>, products: &[&Product]) -> Vec<Result<()>> {
         execute_checker_batch(ctx, products, |ctx, files| self.check_files(ctx, files))
     }
 }
@@ -1453,7 +1399,7 @@ pub struct SimpleGeneratorParams<C> {
     /// every scanned source. Runs after the `src_*` scan fields, per file.
     pub source_filter: Option<fn(&C, &Path) -> bool>,
     pub discover_mode: DiscoverMode,
-    pub execute_fn: fn(&crate::build_context::BuildContext, &C, &Product) -> Result<()>,
+    pub execute_fn: fn(&Invocation<'_>, &C, &Product) -> Result<()>,
     pub is_builtin: bool,
 }
 
@@ -1518,6 +1464,7 @@ where
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -1545,7 +1492,7 @@ where
         }
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &Invocation<'_>, product: &Product) -> Result<()> {
         (self.params.execute_fn)(ctx, &self.config, product)
     }
 }
@@ -1586,7 +1533,12 @@ mod tests {
     ) -> Vec<(PathBuf, String)> {
         let mut graph = BuildGraph::new();
         processor
-            .discover(&mut graph, &FileIndex::from_paths(files.to_vec()), name)
+            .discover(
+                &crate::build_context::BuildContext::new(),
+                &mut graph,
+                &FileIndex::from_paths(files.to_vec()),
+                name,
+            )
             .unwrap_or_else(|e| panic!("{name}: discover failed: {e:#}"));
         let mut found: Vec<(PathBuf, String)> = graph
             .products()
@@ -1900,7 +1852,8 @@ mod tests {
     /// failure must fan out to every product in it — and a success must not.
     #[test]
     fn checker_batch_failure_fans_out_to_all_products() {
-        let ctx = crate::build_context::BuildContext::new();
+        let build = crate::build_context::BuildContext::new();
+        let ctx = Invocation::outside(&build);
         let mut g = crate::graph::BuildGraph::new();
         for name in ["a.py", "b.py", "c.py"] {
             g.add_product(vec![PathBuf::from(name)], vec![], "check", None)
@@ -1932,7 +1885,8 @@ mod tests {
     #[test]
     fn stdin_and_output_are_pumped_concurrently() {
         crate::runtime_flags::init_for_test();
-        let ctx = crate::build_context::BuildContext::new();
+        let build = crate::build_context::BuildContext::new();
+        let ctx = Invocation::outside(&build);
         let payload = "x".repeat(1024 * 1024);
 
         let mut cmd = Command::new("cat");
@@ -1957,7 +1911,8 @@ mod tests {
     #[test]
     fn failing_child_that_ignored_stdin_reports_its_own_failure() {
         crate::runtime_flags::init_for_test();
-        let ctx = crate::build_context::BuildContext::new();
+        let build = crate::build_context::BuildContext::new();
+        let ctx = Invocation::outside(&build);
         let payload = "y".repeat(1024 * 1024);
 
         let cmd = Command::new("false");

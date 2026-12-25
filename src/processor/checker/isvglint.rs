@@ -132,7 +132,7 @@ impl crate::processor::Processor for IsvglintProcessor {
         Vec::new()
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
 }

@@ -291,6 +291,7 @@ impl crate::processor::Processor for IluacheckProcessor {
     /// are resolved across all files checked together.
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -308,7 +309,7 @@ impl crate::processor::Processor for IluacheckProcessor {
         Ok(())
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let deps = self.config.dep_inputs()?;
         let files: Vec<&Path> = product
             .inputs

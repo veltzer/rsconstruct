@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, fresh_state_dir, install_staged,
+    OnceTool, PlannedOutput, add_planned_products, fresh_staging_dir, install_staged,
     relative_slash_path, require_planned_output,
 };
 use crate::config::{StandardConfig, output_config_hash, resolve_extra_inputs};
@@ -312,7 +312,7 @@ impl CcProcessor {
     /// flags of the source's language (see `compile_flags`).
     /// All paths are relative to the project root.
     fn compile_object(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         manifest: &CcManifest,
         source: &Path,
         obj: &Path,
@@ -333,7 +333,7 @@ impl CcProcessor {
 
     /// Build a static library from object files.
     fn build_static_lib(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         lib_path: &Path,
         objects: &[PathBuf],
     ) -> Result<()> {
@@ -370,7 +370,7 @@ impl CcProcessor {
     /// Build a shared library from object files.
     /// `has_cxx` selects the C++ driver, which C++ objects need at link time.
     fn build_shared_lib(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         manifest: &CcManifest,
         lib_path: &Path,
         objects: &[PathBuf],
@@ -402,7 +402,7 @@ impl CcProcessor {
     /// is C++, which C++ objects need at link time. `ldflags` are the
     /// manifest's, then the program's.
     fn link_program(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         compiler: &str,
         exe_path: &Path,
         objects: &[PathBuf],
@@ -438,7 +438,7 @@ impl CcProcessor {
     /// the `cxxflags` (manifest's, then the program's); otherwise the
     /// `cflags`. Include dirs follow as for a separate compile.
     fn single_invocation_program(
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         manifest: &CcManifest,
         exe_path: &Path,
         sources: &[PathBuf],
@@ -581,7 +581,7 @@ impl CcProcessor {
     /// the plan, and move the planned files into `output_dir`.
     fn execute_build(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         yaml_path: &Path,
         instance_name: &str,
     ) -> Result<()> {
@@ -589,7 +589,7 @@ impl CcProcessor {
         let (output_dir, _outputs, planned_relative) = self.plan_manifest(yaml_path, &manifest);
         let anchor_dir = crate::processor::parent_dir_or_empty(yaml_path);
         let flat = yaml_path.to_string_lossy().replace('/', "_");
-        let staging = fresh_state_dir(instance_name, &format!(".{flat}.staging"))?;
+        let staging = fresh_staging_dir(ctx, instance_name, &format!(".{flat}.staging"))?;
         let obj_dir = staging.join("obj");
         let lib_dir = staging.join("lib");
         let bin_dir = staging.join("bin");
@@ -708,6 +708,7 @@ impl Processor for CcProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -745,7 +746,7 @@ impl Processor for CcProcessor {
         add_planned_products(graph, &all_planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let yaml_path = product.primary_input();
         let display_dir = anchor_display_dir(yaml_path);
         let instance_name = &product.processor;

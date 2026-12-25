@@ -155,15 +155,46 @@ pub fn block_size(metadata: &std::fs::Metadata) -> u64 {
     metadata.blksize()
 }
 
-/// Register a SIGINT stream. Must be called inside a tokio runtime.
+/// The signals that ask rsconstruct to stop: Ctrl+C (SIGINT), a plain
+/// `kill` or a supervisor shutting down (SIGTERM), and a closed terminal
+/// (SIGHUP).
+pub struct StopSignals {
+    interrupt: tokio::signal::unix::Signal,
+    terminate: tokio::signal::unix::Signal,
+    hangup: tokio::signal::unix::Signal,
+}
+
+impl StopSignals {
+    /// Wait for the next of the signals.
+    pub async fn recv(&mut self) {
+        tokio::select! {
+            _ = self.interrupt.recv() => {}
+            _ = self.terminate.recv() => {}
+            _ = self.hangup.recv() => {}
+        }
+    }
+}
+
+/// Register the stop signals. Must be called inside a tokio runtime.
+///
+/// All three are handled, not only SIGINT: every tool runs in a process
+/// group of its own (see [`own_process_group`]), so nothing but rsconstruct
+/// itself can stop it. With SIGTERM and SIGHUP left at their default
+/// disposition, `kill`, a CI job being canceled or a closed terminal
+/// ended rsconstruct at once and left its compilers and linters running.
 ///
 /// Registration happens at call time — unlike `tokio::signal::ctrl_c()`,
 /// which registers only when its future is first polled — so the caller can
 /// signal "handler installed" deterministically and close the startup window
 /// where a Ctrl+C would hit the default disposition and kill the process
 /// with no cleanup.
-pub fn interrupt_signal() -> std::io::Result<tokio::signal::unix::Signal> {
-    tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+pub fn stop_signals() -> std::io::Result<StopSignals> {
+    use tokio::signal::unix::{SignalKind, signal};
+    Ok(StopSignals {
+        interrupt: signal(SignalKind::interrupt())?,
+        terminate: signal(SignalKind::terminate())?,
+        hangup: signal(SignalKind::hangup())?,
+    })
 }
 
 /// Make the child `cmd` starts the leader of a new process group, so that

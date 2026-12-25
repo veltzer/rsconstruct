@@ -115,6 +115,7 @@ impl crate::processor::Processor for ItidyProcessor {
     /// an edit to it invalidates cached passes without a `dep_inputs` entry.
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut crate::graph::BuildGraph,
         file_index: &crate::file_index::FileIndex,
         instance_name: &str,
@@ -149,7 +150,7 @@ impl crate::processor::Processor for ItidyProcessor {
         Vec::new()
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
 }

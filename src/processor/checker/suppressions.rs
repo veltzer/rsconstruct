@@ -419,7 +419,7 @@ impl crate::processor::Processor for SuppressionsProcessor {
         Vec::new()
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         Self::check_file(product.primary_input())
     }
 }

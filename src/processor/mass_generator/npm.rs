@@ -52,7 +52,7 @@ impl NpmProcessor {
     /// Run npm install in the package.json's directory
     fn execute_npm(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         package_json: &Path,
     ) -> Result<()> {
         let subcommand = "install";
@@ -87,6 +87,7 @@ impl Processor for NpmProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -114,7 +115,7 @@ impl Processor for NpmProcessor {
         add_planned_products(graph, &planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_npm(ctx, product.primary_input())?;
         let stamp = product.primary_output();
         ensure_output_dir(stamp)?;
@@ -211,7 +212,12 @@ mod tests {
         .expect("npm is registered");
         let mut graph = BuildGraph::new();
         processor
-            .discover(&mut graph, &index, "processor.mass_generator.npm")
+            .discover(
+                &crate::build_context::BuildContext::new(),
+                &mut graph,
+                &index,
+                "processor.mass_generator.npm",
+            )
             .unwrap();
         assert_eq!(graph.products().len(), 2, "one stamp per package.json");
         let root = graph

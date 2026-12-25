@@ -8,8 +8,8 @@ that led here follows the implementation notes.
 
 ## How the report works
 
-- **Where.** Like the sandbox, the report hangs off the product running on
-  the thread. The executor records a spec (`read_trace::set_spec`) next to
+- **Where.** Like the sandbox, the report is part of the product's
+  `Invocation`. The executor puts a `read_trace::Spec` there next to
   the sandbox spec, holding the product's declared inputs and outputs, its
   output directories, and the places its tools keep their own state (the
   same `sandbox_writable` entries the sandbox uses). `run_command_inner`

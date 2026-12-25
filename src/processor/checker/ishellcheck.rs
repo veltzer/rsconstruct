@@ -214,6 +214,7 @@ impl crate::processor::Processor for IshellcheckProcessor {
     /// engine also reads outside the project (`$HOME`) are not tracked.
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut crate::graph::BuildGraph,
         file_index: &crate::file_index::FileIndex,
         instance_name: &str,
@@ -253,7 +254,7 @@ impl crate::processor::Processor for IshellcheckProcessor {
         Vec::new()
     }
 
-    fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.check_file(product.primary_input())
     }
 }

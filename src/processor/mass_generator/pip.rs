@@ -82,7 +82,7 @@ impl PipProcessor {
     /// Run pip install -r requirements.txt in the file's directory
     fn execute_pip(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         requirements_txt: &Path,
     ) -> Result<()> {
         let mut cmd = Command::new(&self.config.standard.command);
@@ -133,6 +133,7 @@ impl Processor for PipProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -165,7 +166,7 @@ impl Processor for PipProcessor {
         add_planned_products(graph, &planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_pip(ctx, product.primary_input())?;
         let stamp = product.primary_output();
         ensure_output_dir(stamp)?;

@@ -160,7 +160,7 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
     // Initial build
     println!("{}", color::bold("Running initial build..."));
     if let Err(e) = builder.build(ctx, opts, Vec::new()) {
-        println!("{}", color::red(&format!("Initial build error: {e}")));
+        println!("{}", color::red(&format!("Initial build error: {e:#}")));
     }
     ignored = ignored.with_build_outputs();
     drop(builder);
@@ -228,13 +228,13 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
         ctx.clear_session_caches();
         match Builder::new_with_overrides(ctx, &opts.iset, &opts.pset) {
             Err(e) => {
-                println!("{}", color::red(&format!("Config error: {e}")));
+                println!("{}", color::red(&format!("Config error: {e:#}")));
             }
             Ok(mut builder) => {
                 let new_paths = builder.watch_paths();
                 ignored = IgnoredDirs::new(&root, builder.output_dir());
                 if let Err(e) = builder.build(ctx, opts, Vec::new()) {
-                    println!("{}", color::red(&format!("Build error: {e}")));
+                    println!("{}", color::red(&format!("Build error: {e:#}")));
                 }
                 ignored = ignored.with_build_outputs();
 

@@ -20,15 +20,16 @@ use std::process::Command;
 use std::sync::Arc;
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_state_dir, install_staged,
-    plan_cache_path, read_plan_cache, remove_dir_if_present, require_planned_output,
-    write_plan_cache,
+    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_staging_dir, fresh_state_dir,
+    install_staged, plan_cache_path, read_plan_cache, remove_dir_if_present,
+    require_planned_output, write_plan_cache,
 };
 use crate::config::{StandardConfig, checksum_fields_of, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
 use crate::graph::{BuildGraph, Product};
 use crate::processor::{
-    Processor, ProcessorBase, check_command_output, format_command, log_command, run_command,
+    Processor, ProcessorBase, check_command_output, format_command, run_command,
+    run_command_capture,
 };
 
 /// The plan format the planner prints; any other version is rejected.
@@ -244,7 +245,11 @@ impl SphinxProcessor {
     /// The plan, computed once per process (discovery runs several passes):
     /// from the plan cache when nothing it was computed from changed,
     /// otherwise by running the planner.
-    fn plan(&self, instance_name: &str) -> Result<Arc<Plan>> {
+    fn plan(
+        &self,
+        ctx: &crate::build_context::BuildContext,
+        instance_name: &str,
+    ) -> Result<Arc<Plan>> {
         let mut guard = self.plan.lock();
         if let Some(plan) = guard.as_ref() {
             return Ok(Arc::clone(plan));
@@ -267,7 +272,7 @@ impl SphinxProcessor {
         let raw = if let Some(raw) = read_plan_cache(&cache_path, &key)? {
             raw
         } else {
-            let raw = self.run_planner(instance_name)?;
+            let raw = self.run_planner(ctx, instance_name)?;
             // Validate before caching: an invalid plan must fail now and
             // again next time, never be replayed as cached.
             parse_plan(&raw).with_context(invalid)?;
@@ -325,23 +330,25 @@ impl SphinxProcessor {
     }
 
     /// Run the planner in a fresh scratch directory and return what it
-    /// printed. Discovery has no `BuildContext`, so this is a plain spawn.
-    fn run_planner(&self, instance_name: &str) -> Result<String> {
+    /// printed. It runs outside any product (during discovery).
+    fn run_planner(
+        &self,
+        ctx: &crate::build_context::BuildContext,
+        instance_name: &str,
+    ) -> Result<String> {
         let scratch = fresh_state_dir(instance_name, ".plan")?;
         let mut cmd = Command::new(&self.config.python);
         cmd.arg("-c")
             .arg(PLAN_SCRIPT)
             .arg(&self.config.root)
             .arg(&scratch);
-        log_command(&cmd);
         let what = format!(
             "[{instance_name}] the sphinx planner ({} -c <planner> {} {})",
             self.config.python,
             self.config.root,
             scratch.display()
         );
-        let output = cmd
-            .output()
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
             .with_context(|| format!("Failed to run {what}"))?;
         remove_dir_if_present(&scratch)?;
         check_command_output(&output, &what)?;
@@ -351,17 +358,13 @@ impl SphinxProcessor {
     /// One `sphinx-build` into a fresh staging directory, with a fresh
     /// doctree directory kept out of the output, then the plan check and
     /// the move of the planned files into place.
-    fn run_tool(
-        &self,
-        ctx: &crate::build_context::BuildContext,
-        instance_name: &str,
-    ) -> Result<()> {
+    fn run_tool(&self, ctx: &crate::invocation::Invocation<'_>, instance_name: &str) -> Result<()> {
         let plan =
             self.plan.lock().clone().with_context(|| {
                 format!("[{instance_name}] executed before its plan was loaded")
             })?;
-        let staging = fresh_state_dir(instance_name, ".staging")?;
-        let doctrees = fresh_state_dir(instance_name, ".doctrees")?;
+        let staging = fresh_staging_dir(ctx, instance_name, ".staging")?;
+        let doctrees = fresh_staging_dir(ctx, instance_name, ".doctrees")?;
 
         let mut cmd = Command::new(&self.config.standard.command);
         cmd.args(["-b", "html", "-E", "-a", "-d"]).arg(&doctrees);
@@ -450,17 +453,18 @@ impl Processor for SphinxProcessor {
 
     fn discover(
         &self,
+        ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         _file_index: &FileIndex,
         instance_name: &str,
     ) -> Result<()> {
-        let plan = self.plan(instance_name)?;
+        let plan = self.plan(ctx, instance_name)?;
         let config_hash = output_config_hash(&self.config, &checksum_fields_of(instance_name));
         let extra = resolve_extra_inputs(&self.config.standard.dep_inputs)?;
         add_planned_products(graph, &plan.outputs, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let instance_name = &product.processor;
         self.tool_run.run(&self.config.standard.command, || {
             self.run_tool(ctx, instance_name)

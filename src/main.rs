@@ -19,6 +19,7 @@ mod exit_code;
 mod file_index;
 mod graph;
 mod graph_render;
+mod invocation;
 mod json_output;
 mod numeric;
 mod object_store;
@@ -136,7 +137,8 @@ fn init_runtime_flags(cli: &cli::Cli) {
     });
 }
 
-/// Install the Ctrl+C handler, and return once it is in place.
+/// Install the handler for Ctrl+C, SIGTERM and SIGHUP, and return once it
+/// is in place.
 fn install_interrupt_handler(ctx: &Arc<build_context::BuildContext>) {
     {
         let ctx_for_signal = Arc::clone(ctx);
@@ -147,7 +149,7 @@ fn install_interrupt_handler(ctx: &Arc<build_context::BuildContext>) {
                 .build()
                 .expect(errors::SIGNAL_HANDLER_RUNTIME);
             rt.block_on(async {
-                let mut interrupt = platform::interrupt_signal().expect(errors::SIGNAL_LISTEN);
+                let mut interrupt = platform::stop_signals().expect(errors::SIGNAL_LISTEN);
                 // Handler installed — let run() proceed. Before this rendezvous
                 // a Ctrl+C would hit the default disposition and kill the
                 // process instantly, bypassing interrupt() and every Drop.

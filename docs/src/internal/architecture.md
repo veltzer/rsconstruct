@@ -112,6 +112,15 @@ stopped by the kernel, and a build step has nobody to ask anyway.
 Routing through it is also what gives a call site `log_command()`
 (`--show-child-processes`) and, in debug builds, the declared-tools
 assertion that a processor only runs tools its `required_tools()` names.
+
+Each of these functions takes an `Invocation` (`src/invocation.rs`): the
+build context plus what the running product declares — its tools, its
+sandbox spec, its read-trace spec. `execute` and `execute_batch` are handed
+one and pass it on. A command that belongs to no product (a planner run by
+`discover`, which is handed the `BuildContext`; a version probe; `git` for
+the orphan check) says so with `Invocation::outside(ctx)`. There is no
+ambient per-product state: the three used to be thread-locals, and a
+command run from another thread dropped out of the sandbox unnoticed.
 Hand-rolled spawns silently opt out of all four, which is why they are held
 to exactly two exceptions:
 
@@ -131,13 +140,17 @@ stdin first deadlocks as soon as the child fills its output pipe — this is
 why the aspell checker used to carry a hand-rolled spawn with a writer
 thread.
 
-The Ctrl+C handler — a dedicated thread in `main.rs` awaiting
-`tokio::signal::ctrl_c()` — calls `BuildContext::interrupt()`, which sets an
+The stop-signal handler — a dedicated thread in `main.rs` awaiting
+`platform::stop_signals()`: SIGINT (Ctrl+C), SIGTERM and SIGHUP — calls
+`BuildContext::interrupt()`, which sets an
 `AtomicBool` and broadcasts on the watch channel. Every waiting subprocess
 wakes immediately (there is no polling interval) and its child is killed on
 drop. The executor also consults `is_interrupted()` between products and
-levels to stop scheduling new work. A second Ctrl+C force-exits with
-status 130.
+levels to stop scheduling new work. A second signal force-exits with
+status 130. SIGTERM and SIGHUP are handled like Ctrl+C because every tool
+runs in its own process group: left at their default disposition, a plain
+`kill`, a canceled CI job or a closed terminal ended rsconstruct and left
+its tools running.
 
 ## File indexing
 
@@ -201,8 +214,12 @@ cached in `deps.redb` for incremental builds.
 
 ### Phase 4: Tool version hashing
 
-For each processor, the identity of its required tools (each resolved
-binary's path, size and mtime) is hashed into the product's config hash.
+For each processor, the identity of its required tools is hashed into the
+product's config hash: the resolved binary's path, size and mtime for a
+tool of the machine, the content for a file of the project, and the package
+(`<method>/<name>@<version>`) for a tool installed from `rsconstruct.lock`
+into `.rsconstruct/tools`, which is the same on every machine (see
+`tool_lock::tool_identity`).
 This ensures that upgrading a tool (e.g., `ruff` 0.4 → 0.5) triggers
 rebuilds even if source files haven't changed. Which release gets installed
 is decided separately, by `rsconstruct.lock` (see `docs/src/tool-lock.md`).

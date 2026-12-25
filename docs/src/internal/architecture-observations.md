@@ -221,7 +221,8 @@ provenance lives on the config side, not the runtime processor side.
 Remaining process-wide state is all immutable or correctly scoped:
 
 - `RuntimeFlags` — immutable after startup, doesn't vary between contexts.
-- `DECLARED_TOOLS` — `thread_local!`, debug-only.
+- (`DECLARED_TOOLS`, a `thread_local!`, was removed in 2026-12: declared
+  tools travel in the `Invocation` handed to `execute`.)
 - Compiled regexes — `LazyLock<Regex>`, stateless.
 
 **Load-bearing:** resolved. Multiple `BuildContext` instances can now run

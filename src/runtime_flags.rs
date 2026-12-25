@@ -127,14 +127,34 @@ pub fn color_enabled() -> bool {
     FLAGS.get().is_some_and(|f| f.color_enabled)
 }
 
+/// `(json_mode, quiet)` of `flags`, or neither when the flags were never
+/// set: output is human-readable and on until told otherwise.
+fn output_mode(flags: Option<&RuntimeFlags>) -> (bool, bool) {
+    flags.map_or((false, false), |f| (f.output.json_mode, f.output.quiet))
+}
+
 /// Non-panicking read of `quiet`, safe to call before `init()` — used by the
 /// final exit-status line in `main()`, which can run even when CLI parsing
 /// failed before flags were set up.
 pub fn quiet_or_default() -> bool {
-    FLAGS.get().is_some_and(|f| f.output.quiet)
+    output_mode(FLAGS.get()).1
 }
 
 /// Non-panicking read of `json_mode`. Same rationale as `quiet_or_default`.
 pub fn json_mode_or_default() -> bool {
-    FLAGS.get().is_some_and(|f| f.output.json_mode)
+    output_mode(FLAGS.get()).0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Before `init` the non-panicking accessors report neither json nor
+    /// quiet, so human output is on. Asked of the value, not of the
+    /// process-wide flags: unit tests share those, and the ones that call
+    /// `init_for_test` set `quiet`.
+    #[test]
+    fn unset_flags_mean_human_output() {
+        assert_eq!(output_mode(None), (false, false));
+    }
 }

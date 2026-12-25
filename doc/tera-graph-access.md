@@ -106,8 +106,9 @@ graph today. We can either:
   installs it on `BuildContext`. Tera reads it.
 
 A3 is the smallest-blast-radius change and matches how
-`set_declared_tools` already works (a thread-local lookup with a
-documented lifetime). Recommend A3.
+`set_declared_tools` worked when this was written (a thread-local lookup
+with a documented lifetime; since 2026-12 that state travels in the
+`Invocation` handed to `execute`). Recommend A3.
 
 ### Option B — new Tera functions backed by graph queries
 

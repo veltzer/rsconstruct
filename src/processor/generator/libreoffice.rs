@@ -11,7 +11,7 @@ use crate::processor::{check_command_output, run_command};
 use crate::processor::{DiscoverMode, SimpleGenerator, SimpleGeneratorParams};
 
 fn execute_libreoffice(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     config: &StandardConfig,
     product: &Product,
 ) -> Result<()> {

@@ -1,3 +1,6 @@
+SIGHUP
+SIGINT
+SIGTERM
 aarch
 abi
 accessors

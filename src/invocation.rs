@@ -1,0 +1,185 @@
+//! What a command is run for: the build it belongs to and, when a product
+//! (or a batch of them) is executing, what that product declares.
+//!
+//! An [`Invocation`] is handed to `Processor::execute` / `execute_batch`
+//! and from there to every `run_command*` call, which reads three things
+//! from it: the tools the processor declared (checked in debug builds), the
+//! sandbox spec the command is wrapped by, and the read-trace spec it is
+//! watched under. It dereferences to the [`BuildContext`], so everything
+//! that takes the build context takes an invocation as well.
+//!
+//! Until 2026-12 those three lived in three thread-locals, set and cleared
+//! by hand around `execute` at each executor site. Nothing tied a command
+//! to them but the thread it happened to run on: a processor that ran a
+//! command from a thread of its own lost the sandbox, the trace and the
+//! tool check without a word. Carried as a value, the invocation goes
+//! wherever the processor takes it, and a command run without one says so
+//! in its source ([`Invocation::outside`]).
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use crate::build_context::BuildContext;
+
+/// The build a command runs in and the product it runs for.
+pub struct Invocation<'a> {
+    build: &'a BuildContext,
+    /// The tools the running processor declared; `None` when nothing is
+    /// checked (outside a product, in a sandboxed child's parent, or for a
+    /// command the user wrote — see [`unchecked`](Self::unchecked)).
+    tools: Option<Vec<String>>,
+    /// The sandbox the product's commands run in. Shared, not copied, by
+    /// [`unchecked`](Self::unchecked): a processor adds to it while it
+    /// executes and a settled run updates it.
+    sandbox: Arc<crate::sandbox::Slot>,
+    read_trace: Option<Arc<crate::read_trace::Spec>>,
+}
+
+impl<'a> Invocation<'a> {
+    /// A command that belongs to no product: a planner run during
+    /// discovery, a tool probe, an install. It runs natively, untraced and
+    /// with no tool check, but under the build's interrupt handling and
+    /// command timeout like any other.
+    pub fn outside(build: &'a BuildContext) -> Self {
+        Self::of_product(build, None, None, None)
+    }
+
+    /// The invocation of a product (or batch) of a processor that declared
+    /// `tools`, sandboxed by `sandbox` and traced by `read_trace` where
+    /// those are given.
+    pub fn of_product(
+        build: &'a BuildContext,
+        tools: Option<Vec<String>>,
+        sandbox: Option<crate::sandbox::Spec>,
+        read_trace: Option<crate::read_trace::Spec>,
+    ) -> Self {
+        Self {
+            build,
+            tools,
+            sandbox: Arc::new(crate::sandbox::Slot::new(sandbox)),
+            read_trace: read_trace.map(Arc::new),
+        }
+    }
+
+    /// This invocation without the declared-tools check, for a command the
+    /// user wrote (a source file's shell directive): it may name any
+    /// program. Still the same product, in the same sandbox.
+    pub fn unchecked(&self) -> Self {
+        Self {
+            build: self.build,
+            tools: None,
+            sandbox: Arc::clone(&self.sandbox),
+            read_trace: self.read_trace.clone(),
+        }
+    }
+
+    /// The tools the running processor declared, when they are checked.
+    pub fn declared_tools(&self) -> Option<&[String]> {
+        self.tools.as_deref()
+    }
+
+    /// The sandbox this invocation's commands run in.
+    pub(crate) const fn sandbox(&self) -> &Arc<crate::sandbox::Slot> {
+        &self.sandbox
+    }
+
+    /// The read-trace spec this invocation's commands are watched under.
+    pub(crate) fn read_trace(&self) -> Option<&crate::read_trace::Spec> {
+        self.read_trace.as_deref()
+    }
+
+    /// Whether the product runs inside bwrap: it runs sandboxed, or this
+    /// whole process does (an rsconstruct started by a sandboxed tool, such
+    /// as a test run by a sandboxed `cargo nextest`, runs its own products
+    /// natively but still inside the outer bwrap). A processor whose tool
+    /// runs Chromium asks this to turn Chromium's own sandbox off, which
+    /// cannot start inside bwrap; natively it stays on. See
+    /// docs/src/internal/sandbox-chromium.md.
+    pub fn in_sandbox(&self) -> bool {
+        self.sandbox.is_sandboxed() || crate::sandbox::inside_outer_sandbox()
+    }
+
+    /// Add `dir` to the product's output directories, if it runs sandboxed.
+    /// For the private directories rsconstruct itself gives a tool to write
+    /// into during a product — a mass generator's staging and doctrees
+    /// directories under `.rsconstruct/` — whose contents rsconstruct
+    /// checks against its own plan afterwards. A no-op natively.
+    pub fn declare_output_dir(&self, dir: &Path) {
+        self.sandbox.declare_output_dir(dir);
+    }
+
+    /// Let the product, when it runs sandboxed, write anything beneath
+    /// `dirs`. A mass generator calls this with its `output_dirs`: it
+    /// checks what its tool wrote there against its plan itself (an error,
+    /// or a warning with `loose_manifest`), with a message that says which
+    /// files are off the plan, so the sandbox leaves those directories to
+    /// that check. pdflatex calls it with the scratch directory its passes
+    /// share and it removes afterwards. Natively it does nothing.
+    pub fn allow_output_dirs(&self, dirs: &[PathBuf]) {
+        self.sandbox.allow_output_dirs(dirs);
+    }
+
+    /// Declare `paths` as outputs of the product and have the sandbox
+    /// remove the previous copies inside its overlay before the tool
+    /// starts, if it runs sandboxed. For a tool that writes the files of
+    /// many products in one run (a mass generator's planned outputs): the
+    /// run is one product's, but it rewrites them all. Returns false
+    /// natively, where the caller removes the old copies itself.
+    pub fn declare_replaced_outputs(&self, paths: &[&Path]) -> bool {
+        self.sandbox.declare_replaced_outputs(paths)
+    }
+}
+
+impl std::ops::Deref for Invocation<'_> {
+    type Target = BuildContext;
+
+    fn deref(&self) -> &BuildContext {
+        self.build
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// The declared-tools check goes with the invocation onto a thread the
+    /// processor starts itself. Kept in thread-locals it stayed behind on
+    /// the worker thread, and such a command ran unchecked and unsandboxed.
+    #[test]
+    fn a_command_on_another_thread_is_still_the_products() {
+        crate::runtime_flags::init_for_test();
+        let build = BuildContext::new();
+        let invocation = Invocation::of_product(&build, Some(vec!["true".into()]), None, None);
+        let run = |program: &'static str| {
+            std::thread::scope(|scope| {
+                scope
+                    .spawn(|| {
+                        crate::processor::run_command_capture(&invocation, &Command::new(program))
+                            .map(|output| output.status.success())
+                    })
+                    .join()
+            })
+        };
+        assert!(matches!(run("true"), Ok(Ok(true))));
+        assert!(
+            run("false").is_err(),
+            "an undeclared tool must trip the check on any thread"
+        );
+    }
+
+    /// A command the user wrote may name any program; one outside a
+    /// product is not checked at all.
+    #[test]
+    fn unchecked_and_outside_invocations_run_any_program() {
+        crate::runtime_flags::init_for_test();
+        let build = BuildContext::new();
+        let invocation = Invocation::of_product(&build, Some(vec!["true".into()]), None, None);
+        for ctx in [invocation.unchecked(), Invocation::outside(&build)] {
+            let output =
+                crate::processor::run_command_capture(&ctx, &Command::new("false")).unwrap();
+            assert!(!output.status.success());
+            assert!(!ctx.declare_replaced_outputs(&[Path::new("a")]));
+        }
+    }
+}

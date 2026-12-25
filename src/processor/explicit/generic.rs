@@ -125,6 +125,7 @@ impl Processor for ExplicitProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -163,7 +164,7 @@ impl Processor for ExplicitProcessor {
         Ok(())
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         // Ensure output file directories exist
         for output in &product.outputs {
             ensure_output_dir(output)?;

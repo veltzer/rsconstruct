@@ -195,6 +195,37 @@ pub fn installed_versions(root: &Path) -> BTreeMap<(String, String), Vec<String>
     found
 }
 
+/// For a path in the project's tool directory that lies inside a package
+/// (`pkgs/<method>/<name>@<version>/<rest>`), that package and the path in
+/// it, as `<method>/<name>@<version>/<rest>`: the same string wherever the
+/// project is and whenever the package was installed.
+pub fn package_path(in_tools: &Path) -> Option<String> {
+    let in_pkgs = in_tools.strip_prefix(PKGS_DIR).ok()?;
+    let mut parts = in_pkgs.components();
+    let method = parts.next()?.as_os_str().to_str()?;
+    let key = parts.next()?.as_os_str().to_str()?;
+    parse_key(method, key)?;
+    let rest = parts.as_path();
+    if rest.as_os_str().is_empty() {
+        return None;
+    }
+    Some(format!("{method}/{key}/{}", rest.display()))
+}
+
+/// Whether a path in the project's tool directory is an entry of a
+/// generation of `bin/`: a file there is a launcher written by
+/// [`rebuild_bin`] (the symlinks resolve into a package instead).
+pub fn is_launcher(in_tools: &Path) -> bool {
+    let mut parts = in_tools.components();
+    let in_generation = parts.next().is_some_and(|first| {
+        first
+            .as_os_str()
+            .to_string_lossy()
+            .starts_with(GENERATION_PREFIX)
+    });
+    in_generation && parts.next().is_some() && parts.next().is_none()
+}
+
 /// The project's copy of tool `name`, when its tool directory has one.
 /// Resolved against the working directory, which is the project root.
 pub fn repo_tool(name: &str) -> Option<PathBuf> {
@@ -580,10 +611,9 @@ fn rebuild_bin(root: &Path, packages: &BTreeSet<Package>) -> Result<()> {
             let entry = tmp.join(&exe);
             if pkg.method == "gem" {
                 // An unchanged launcher is carried over as the same file,
-                // mtime included: a tool's identity in cache keys is its
-                // path, size and mtime, and a launcher written afresh on
-                // every sync invalidated every product of every gem tool
-                // each time anything was installed.
+                // mtime included, so the mtime cache does not read it again
+                // (its identity in cache keys is its content, see
+                // `tool_lock::tool_identity`).
                 let launcher = gem_launcher(&package, &exe);
                 let current = tools.join(BIN_DIR).join(&exe);
                 if fs::read(&current).is_ok_and(|old| old == launcher.as_bytes()) {
@@ -661,30 +691,97 @@ fn gem_launcher(package: &Path, exe: &str) -> String {
     )
 }
 
-/// Remove the `.rsconstruct` state directory `dir`, except for its `tools/`:
-/// what `cache clear` and `clean all` do. The tools are not a cache of
-/// anything the build produced, and a build right after a clear needs them.
-/// Returns whether anything was removed.
+/// How much of the state directory [`clear_state_dir`] removes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Clear {
+    /// `cache clear`: everything a build can compute again. The record of
+    /// the outputs the last full build wrote (`orphans::RECORD_FILE`)
+    /// stays: without it, outputs whose product has since gone are never
+    /// recognized as orphans and stay on disk for good.
+    Cache,
+    /// `clean all`: the whole reset, the record included (the outputs it
+    /// lists are removed by the same command).
+    Everything,
+}
+
+/// Whether the entry `name` of the state directory survives a clear: the
+/// installed tools always (they are not a cache of anything the build
+/// produced, and a build right after a clear needs them), the output
+/// record under [`Clear::Cache`].
+fn survives_clear(name: &std::ffi::OsStr, clear: Clear) -> bool {
+    name == TOOLS_DIR_NAME
+        || (clear == Clear::Cache
+            && Path::new(crate::orphans::RECORD_FILE)
+                .file_name()
+                .is_some_and(|record| record == name))
+}
+
+/// Take the lock redb holds on each database in `dir`, so that the
+/// directory is cleared only when no other rsconstruct process is using
+/// it. The files are locked, not opened as databases: clearing must work
+/// on a corrupted one. The returned files hold the locks until dropped.
+fn lock_databases(dir: &Path) -> Result<Vec<fs::File>> {
+    let entries =
+        fs::read_dir(dir).with_context(|| format!("Failed to read directory {}", dir.display()))?;
+    let mut locked = Vec::new();
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("Failed to read directory {}", dir.display()))?
+            .path();
+        if path.extension().is_none_or(|ext| ext != "redb") || !path.is_file() {
+            continue;
+        }
+        let file =
+            fs::File::open(&path).with_context(|| format!("Failed to open {}", path.display()))?;
+        match file.try_lock() {
+            Ok(()) => locked.push(file),
+            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
+                "Another rsconstruct process is using {}: not clearing {} under it.\n\
+                 Wait for it to finish, or check for stale processes.",
+                path.display(),
+                dir.display()
+            ),
+            Err(fs::TryLockError::Error(e)) => {
+                return Err(e).with_context(|| format!("Failed to lock {}", path.display()));
+            }
+        }
+    }
+    Ok(locked)
+}
+
+/// Remove the `.rsconstruct` state directory `dir`, except for its `tools/`
+/// and, for `cache clear`, the record of the last build's outputs (see
+/// [`Clear`]). Returns whether anything was removed.
+///
+/// `cache clear` is refused while another rsconstruct process has a
+/// database in `dir` open: it used to delete the cache from under a running
+/// build, which then failed on, or wrote into, a directory that was half
+/// gone.
 ///
 /// The sandbox directory goes first, through the sandbox's own removal: a
 /// build killed mid-run leaves overlayfs `work/work` directories with mode
 /// 000 in it, which a plain `remove_dir_all` cannot delete.
-pub fn clear_state_dir(dir: &Path) -> Result<bool> {
+pub fn clear_state_dir(dir: &Path, clear: Clear) -> Result<bool> {
     if !dir.exists() {
         return Ok(false);
     }
+    // `clean all` runs with a `Builder`, which has the cache database open
+    // and so holds its lock already; taking it again here would only
+    // collide with ourselves.
+    let _databases = match clear {
+        Clear::Cache => lock_databases(dir)?,
+        Clear::Everything => Vec::new(),
+    };
     let sandbox = dir.join(crate::sandbox::SANDBOX_DIR_NAME);
     let mut removed = sandbox.exists();
     crate::sandbox::remove_sandbox_dir(&sandbox)?;
-    if !dir.join(TOOLS_DIR_NAME).exists() {
-        fs::remove_dir_all(dir).with_context(|| format!("Failed to remove {}", dir.display()))?;
-        return Ok(true);
-    }
     let entries =
         fs::read_dir(dir).with_context(|| format!("Failed to read directory {}", dir.display()))?;
+    let mut kept = false;
     for entry in entries {
         let entry = entry.with_context(|| format!("Failed to read directory {}", dir.display()))?;
-        if entry.file_name() == TOOLS_DIR_NAME {
+        if survives_clear(&entry.file_name(), clear) {
+            kept = true;
             continue;
         }
         let path = entry.path();
@@ -695,6 +792,10 @@ pub fn clear_state_dir(dir: &Path) -> Result<bool> {
             fs::remove_file(&path)
         };
         result.with_context(|| format!("Failed to remove {}", path.display()))?;
+        removed = true;
+    }
+    if !kept {
+        fs::remove_dir(dir).with_context(|| format!("Failed to remove {}", dir.display()))?;
         removed = true;
     }
     Ok(removed)
@@ -1004,18 +1105,49 @@ mod tests {
         fs::create_dir_all(state.join("tools/bin")).unwrap();
         fs::create_dir_all(state.join("objects")).unwrap();
         fs::write(state.join("mtime.redb"), "").unwrap();
-        assert!(clear_state_dir(&state).unwrap());
+        assert!(clear_state_dir(&state, Clear::Everything).unwrap());
         let left: Vec<String> = fs::read_dir(&state)
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(left, vec!["tools"]);
 
+        // The record of the last build's outputs is not cache: `cache
+        // clear` keeps it, the whole reset does not.
+        fs::write(state.join("outputs.json"), "{}").unwrap();
+        fs::write(state.join("mtime.redb"), "").unwrap();
+        assert!(clear_state_dir(&state, Clear::Cache).unwrap());
+        assert!(state.join("outputs.json").is_file());
+        assert!(!state.join("mtime.redb").exists());
+        assert!(clear_state_dir(&state, Clear::Everything).unwrap());
+        assert!(!state.join("outputs.json").exists());
+
         let bare = tmp.path().join("bare");
         fs::create_dir_all(bare.join("objects")).unwrap();
-        assert!(clear_state_dir(&bare).unwrap());
+        assert!(clear_state_dir(&bare, Clear::Everything).unwrap());
         assert!(!bare.exists());
-        assert!(!clear_state_dir(&bare).unwrap());
+        assert!(!clear_state_dir(&bare, Clear::Everything).unwrap());
+    }
+
+    /// A clear does not delete the cache from under a process that has it
+    /// open, and goes through once that process is done.
+    #[test]
+    fn clear_state_dir_refuses_a_cache_in_use() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let state = tmp.path().join(".rsconstruct");
+        fs::create_dir_all(state.join("objects")).unwrap();
+        let db = crate::db::open(&state.join("mtime.redb"), "test").unwrap();
+        let err = clear_state_dir(&state, Clear::Cache)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("Another rsconstruct process is using"),
+            "{err}"
+        );
+        assert!(state.join("objects").is_dir(), "nothing was removed");
+        drop(db);
+        assert!(clear_state_dir(&state, Clear::Cache).unwrap());
+        assert!(!state.exists());
     }
 
     /// A run a killed build left in the sandbox has a mode-000 overlayfs
@@ -1034,7 +1166,7 @@ mod tests {
                 .join("4242-0/work/work");
             fs::create_dir_all(&work).unwrap();
             crate::platform::set_permissions_mode(&work, 0o000).unwrap();
-            assert!(clear_state_dir(&state).unwrap());
+            assert!(clear_state_dir(&state, Clear::Cache).unwrap());
             if with_tools {
                 assert!(!state.join(crate::sandbox::SANDBOX_DIR_NAME).exists());
                 assert!(state.join("tools").is_dir());

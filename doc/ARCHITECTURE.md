@@ -101,7 +101,8 @@ src/
   analyzers/           DepAnalyzer trait, Analysis; cpp, icpp, markdown, python, sass, tera
 
   file_index.rs        FileIndex: the one filesystem walk (ignore crate), virtual files
-  graph.rs             Product, BuildGraph (dedup, dependency edges, topo sort, validation)
+  graph.rs             Product, BuildGraph (dedup, ownership via owner_of, dependency edges, topo sort, validation)
+  invocation.rs        Invocation: the BuildContext plus what the running product declares (tools, sandbox, read trace)
   graph_render.rs      DOT / Mermaid / JSON / text / SVG renderers
   cache_key.rs         CacheKey: the only place cache-key components are composed
   checksum.rs          SHA-256 of files, mtime pre-check cache, combined input checksum
@@ -157,7 +158,8 @@ rsconstruct.toml       this repo's build; rsconstruct.lock pins its tools
 ## How a build runs
 
 Entry: `main.rs::run()` parses the CLI, initializes `runtime_flags`, creates
-the `BuildContext`, installs the Ctrl+C handler, then dispatches on
+the `BuildContext`, installs the stop-signal handler (SIGINT, SIGTERM,
+SIGHUP), then dispatches on
 `Commands`. For `build`:
 
 1. **`Builder::new_with_overrides`** (`builder/mod.rs`).
@@ -303,7 +305,12 @@ All child processes go through `run_command`, `run_command_capture`,
 `processor/mod.rs`. That one inner function provides interrupt handling
 (tokio `select!` against the watch channel, `kill_on_drop`), command
 logging, the debug assertion that a processor runs only tools it declared,
-sandbox wrapping and read tracing. Two documented exceptions spawn by hand:
+sandbox wrapping and read tracing. Each takes an `Invocation`
+(`invocation.rs`), which is what `execute` / `execute_batch` are handed and
+which carries the product's tools, sandbox spec and read-trace spec; there
+is no ambient per-product state. A command outside any product (a planner
+in `discover`, which is handed the `BuildContext`; a probe) passes
+`Invocation::outside(ctx)`. Two documented exceptions spawn by hand:
 tool installation (needs the terminal) and opening a viewer (must outlive
 rsconstruct). No shell is ever used
 (`docs/src/internal/no-shell-policy.md`). Downloads go through
@@ -374,7 +381,10 @@ Detail: `docs/src/internal/sandbox.md`, `sandbox-chromium.md`,
   hash_tool_versions` is on: path, size and mtime of the resolved binary,
   except for a tool inside the project (a script of the project, a tool
   in `./.venv`), whose mtime is new on every checkout or `uv sync` and
-  which is identified by its content (`tool_lock::tool_identity`).
+  which is identified by its content, and a tool installed from
+  `rsconstruct.lock` into `.rsconstruct/tools`, which is identified by its
+  package (`cargo/taplo-cli@0.9.3/bin/taplo`) so that machines sharing a
+  remote cache agree on the key (`tool_lock::tool_identity`).
 
 Detail: `docs/src/tool-lock.md`, `docs/src/internal/download-policy.md`.
 

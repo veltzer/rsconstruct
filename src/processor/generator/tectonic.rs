@@ -42,6 +42,7 @@ impl Processor for TectonicProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -58,7 +59,7 @@ impl Processor for TectonicProcessor {
         super::discover_single_format(graph, file_index, &params, "pdf", &[])
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let input = product.primary_input();
         let final_output = product.primary_output();
         let input_stem = input
@@ -80,7 +81,7 @@ impl Processor for TectonicProcessor {
                 scratch.display()
             )
         })?;
-        crate::sandbox::allow_output_dirs(std::slice::from_ref(&scratch));
+        ctx.allow_output_dirs(std::slice::from_ref(&scratch));
 
         let mut cmd = Command::new(&self.config.command);
         // The PDF's creation date and ID come from the clock otherwise, so

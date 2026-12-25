@@ -52,13 +52,13 @@ impl IyamlschemaProcessor {
 
     fn execute_product(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         product: &Product,
     ) -> Result<()> {
         self.check_files(ctx, &[product.primary_input()])
     }
 
-    fn check_files(&self, ctx: &crate::build_context::BuildContext, files: &[&Path]) -> Result<()> {
+    fn check_files(&self, ctx: &crate::invocation::Invocation<'_>, files: &[&Path]) -> Result<()> {
         let mut errors = Vec::new();
 
         for file in files {
@@ -74,7 +74,7 @@ impl IyamlschemaProcessor {
         }
     }
 
-    fn validate_file(&self, ctx: &crate::build_context::BuildContext, path: &Path) -> Result<()> {
+    fn validate_file(&self, ctx: &crate::invocation::Invocation<'_>, path: &Path) -> Result<()> {
         let ttl_secs = ctx.webcache_ttl_secs();
         let contents = std::fs::read_to_string(path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
@@ -229,6 +229,7 @@ impl crate::processor::Processor for IyamlschemaProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut crate::graph::BuildGraph,
         file_index: &crate::file_index::FileIndex,
         instance_name: &str,
@@ -247,7 +248,7 @@ impl crate::processor::Processor for IyamlschemaProcessor {
         )
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         self.execute_product(ctx, product)
     }
 }

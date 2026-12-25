@@ -386,7 +386,7 @@ Manage the build cache.
 | `remove-stale` | Yes |
 
 ```bash
-rsconstruct cache clear         # Clear the entire cache (.rsconstruct/ except the installed tools in .rsconstruct/tools/)
+rsconstruct cache clear         # Clear the entire cache (.rsconstruct/ except the installed tools and the record of the last build's outputs); refused while another rsconstruct is using it
 rsconstruct cache compact       # Shrink every .rsconstruct/*.redb database to the space its entries use
 rsconstruct cache size          # Show cache size
 rsconstruct cache trim          # Remove unreferenced objects

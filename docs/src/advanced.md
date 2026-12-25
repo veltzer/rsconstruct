@@ -186,7 +186,7 @@ All processors support `dep_inputs`.
 
 ## Graceful interrupt
 
-Pressing Ctrl+C during a build stops execution promptly:
+Pressing Ctrl+C during a build stops execution promptly. SIGTERM (a plain `kill`, a canceled CI job) and SIGHUP (a closed terminal) are handled the same way, so the tools the build started never outlive it:
 
 - **Subprocess termination** — All external processes (compilers, linters, etc.) are spawned with a poll loop that checks for interrupts every 50ms. When Ctrl+C is detected, the running child process is killed immediately rather than waiting for it to finish. This keeps response time under 50ms regardless of how long the subprocess would otherwise run.
 - **Progress preservation** — Products that completed successfully before the interrupt are cached. The next build resumes from where it left off rather than starting over.

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_state_dir, install_staged,
+    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_staging_dir, install_staged,
     relative_slash_path, require_planned_output,
 };
 use crate::config::{StandardConfig, output_config_hash, resolve_extra_inputs};
@@ -280,13 +280,13 @@ impl MdbookProcessor {
     /// and move the planned files into `output_dir`.
     fn execute_mdbook(
         &self,
-        ctx: &crate::build_context::BuildContext,
+        ctx: &crate::invocation::Invocation<'_>,
         book_toml: &Path,
         instance_name: &str,
     ) -> Result<()> {
         let plan = self.plan_book(book_toml)?;
         let flat = book_toml.to_string_lossy().replace('/', "_");
-        let staging = fresh_state_dir(instance_name, &format!(".{flat}.staging"))?;
+        let staging = fresh_staging_dir(ctx, instance_name, &format!(".{flat}.staging"))?;
         let cwd =
             std::env::current_dir().context("Failed to get current directory for mdbook build")?;
         let staging_abs = cwd.join(&staging);
@@ -404,6 +404,7 @@ impl Processor for MdbookProcessor {
 
     fn discover(
         &self,
+        _ctx: &crate::build_context::BuildContext,
         graph: &mut BuildGraph,
         file_index: &FileIndex,
         instance_name: &str,
@@ -425,7 +426,7 @@ impl Processor for MdbookProcessor {
         add_planned_products(graph, &all_planned, instance_name, &config_hash, &extra)
     }
 
-    fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
+    fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
         let book_toml = product.primary_input();
         let instance_name = &product.processor;
         let guard = self.run_guard(book_toml);

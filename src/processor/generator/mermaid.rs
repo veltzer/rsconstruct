@@ -13,7 +13,7 @@ use crate::processor::{check_command_output, ensure_output_dir, run_command};
 use crate::processor::{DiscoverMode, SimpleGenerator, SimpleGeneratorParams};
 
 fn execute_mermaid(
-    ctx: &crate::build_context::BuildContext,
+    ctx: &crate::invocation::Invocation<'_>,
     config: &StandardConfig,
     product: &Product,
 ) -> Result<()> {
@@ -32,7 +32,7 @@ fn execute_mermaid(
     // sandboxed run hands mmdc a puppeteer config that turns it off; bwrap
     // confines the run instead. Natively it stays on. A user who passes
     // their own config in `args` owns that choice.
-    let no_sandbox_config = if crate::sandbox::active() && !passes_puppeteer_config(&config.args) {
+    let no_sandbox_config = if ctx.in_sandbox() && !passes_puppeteer_config(&config.args) {
         let path = no_sandbox_config_path();
         fs::write(&path, NO_SANDBOX_PUPPETEER_CONFIG)
             .with_context(|| format!("Failed to write puppeteer config {}", path.display()))?;

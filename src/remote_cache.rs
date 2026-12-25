@@ -172,7 +172,7 @@ impl RemoteCache for S3Backend {
             "--key",
             &self.s3_key(key),
         ]);
-        let output = run_command_capture(ctx, &cmd)?;
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)?;
         match s3_outcome(
             output.status.success(),
             &String::from_utf8_lossy(&output.stderr),
@@ -197,7 +197,7 @@ impl RemoteCache for S3Backend {
             &self.s3_uri(key),
             "--only-show-errors",
         ]);
-        let output = run_command_capture(ctx, &cmd)?;
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)?;
         check_command_output(&output, "S3 upload")
     }
 
@@ -208,7 +208,7 @@ impl RemoteCache for S3Backend {
     ) -> Result<Option<Vec<u8>>> {
         let mut cmd = Command::new("aws");
         cmd.args(["s3", "cp", &self.s3_uri(key), "-"]);
-        let output = run_command_capture(ctx, &cmd)?;
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)?;
         match s3_outcome(
             output.status.success(),
             &String::from_utf8_lossy(&output.stderr),
@@ -250,7 +250,7 @@ impl RemoteCache for HttpBackend {
             "--head",
             &self.full_url(key),
         ]);
-        let output = run_command_capture(ctx, &cmd)?;
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)?;
         if !output.status.success() {
             // Transport failure (DNS, connection refused, timeout) must be
             // an error, not "absent" — collapsing them silently degrades
@@ -288,7 +288,7 @@ impl RemoteCache for HttpBackend {
             &format!("@{}", src.display()),
             &self.full_url(key),
         ]);
-        let output = run_command_capture(ctx, &cmd)?;
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)?;
         check_command_output(&output, "HTTP upload")
     }
 
@@ -307,7 +307,7 @@ impl RemoteCache for HttpBackend {
         cmd.args(["-s", "-o"])
             .arg(&tmp)
             .args(["-w", "%{http_code}", &url]);
-        let output = run_command_capture(ctx, &cmd);
+        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd);
         let result = (|| {
             let output = output?;
             if !output.status.success() {

@@ -22,7 +22,7 @@ upgraded, and nothing else. A product's key used to be:
 1. the content of its input files (for the Python checkers: the source
    file, plus the `dep_auto` config files such as `pyproject.toml`);
 2. the processor's config fields;
-3. the identity (path, size, mtime) of the processor's tool executables
+3. the identity of the processor's tool executables (see `tool_lock::tool_identity`)
    (`tool_lock::processor_tool_hashes`), resolved with `./.venv/bin` first
    on PATH.
 
