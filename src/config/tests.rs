@@ -1711,3 +1711,97 @@ fn path_fields_lose_their_leading_dot_slash() {
     assert_eq!(strings("src_dirs"), ["src", "lib", ".", "plain"]);
     assert_eq!(strings("src_files"), ["x.py"]);
 }
+
+/// A processor's own path fields are normalized too, found through its
+/// `FieldSpec`s: `source_dir = "./marp/courses"` matched no indexed
+/// `marp/...` file, so pdfunite declared no product and the build was green.
+/// A command is not a path: `./check.sh` runs that file, `check.sh` would be
+/// searched on `PATH`.
+#[test]
+fn processor_path_fields_lose_their_leading_dot_slash() {
+    let mut config = crate::config::Config::default();
+    config.processor = crate::config::ProcessorConfig::from_toml(
+        &toml::from_str::<toml::Value>(
+            "[generator.pdfunite]\nsource_dir = \"./marp/courses\"\nsource_output_dir = \"./out/marp\"\n\
+             [generator.tags]\ntags_dir = \"./tags\"\n\
+             [checker.script]\ncommand = \"./check.sh\"\n",
+        )
+        .unwrap(),
+    );
+    config.normalize_paths();
+    let field = |pname: &str, field: &str| -> String {
+        let inst = config
+            .processor
+            .instances
+            .iter()
+            .find(|i| i.pname == pname)
+            .unwrap_or_else(|| panic!("no instance of {pname}"));
+        inst.config_toml.as_table().unwrap()[field]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        field("processor.generator.pdfunite", "source_dir"),
+        "marp/courses"
+    );
+    assert_eq!(
+        field("processor.generator.pdfunite", "source_output_dir"),
+        "out/marp"
+    );
+    assert_eq!(field("processor.generator.tags", "tags_dir"), "tags");
+    assert_eq!(field("processor.checker.script", "command"), "./check.sh");
+}
+
+/// Every string field whose description calls it a file or a directory is
+/// typed as a path, so it is normalized. Executables are exempt (see above).
+#[test]
+fn fields_documented_as_paths_are_typed_as_paths() {
+    let mut untyped = Vec::new();
+    for plugin in crate::config::registry_entries() {
+        for spec in plugin.fields {
+            let doc = spec.doc.to_lowercase();
+            let names_a_path = doc.starts_with("directory ")
+                || doc.starts_with("path to ")
+                || doc.starts_with("path of ")
+                || doc.starts_with("directories ");
+            let executable = doc.contains("executable");
+            if names_a_path
+                && !executable
+                && matches!(
+                    spec.ty,
+                    crate::config::FieldType::String | crate::config::FieldType::StringArray
+                )
+            {
+                untyped.push(format!("{}.{}", plugin.pname(), spec.name));
+            }
+        }
+    }
+    assert!(
+        untyped.is_empty(),
+        "path fields typed as plain strings (use FieldType::Path / PathArray): {untyped:?}"
+    );
+}
+
+/// A builtin processor does its work in rsconstruct's own code, so a batch
+/// has no tool start-up to share: its `execute_batch` can only be a loop
+/// over the files on one worker, and with the default `batch_size` (no
+/// limit) that loop was every file of the project on one core. Eighteen
+/// in-process checkers batched like that until 2026-12-25. A builtin that
+/// does have something to share across a batch is listed here with what.
+#[test]
+fn builtin_processors_do_not_batch() {
+    // zspell: with `auto_add_words`, the words collected over the batch are
+    // written to the words file once, after the last file.
+    const SHARES_ACROSS_A_BATCH: &[&str] = &["processor.checker.zspell"];
+    let batching: Vec<String> = all_plugins()
+        .filter(|p| p.is_builtin() && p.supports_batch)
+        .map(crate::registries::ProcessorPlugin::pname)
+        .filter(|pname| !SHARES_ACROSS_A_BATCH.contains(&pname.as_str()))
+        .collect();
+    assert!(
+        batching.is_empty(),
+        "builtin processors with supports_batch: true (set it to false and drop execute_batch, \
+         so files are checked in parallel as separate products): {batching:?}"
+    );
+}

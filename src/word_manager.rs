@@ -114,7 +114,15 @@ impl WordManager {
     ) -> Vec<Result<()>> {
         let mut results: Vec<Result<()>> = products
             .iter()
-            .map(|p| check_fn(p.primary_input()))
+            .map(|p| {
+                // Guarded per file: the executor's guard is around the
+                // whole batch, and would fail every file for one panic.
+                crate::errors::guard_panic(
+                    || format!("[{processor_name}] {}", p.primary_input().display()),
+                    || check_fn(p.primary_input()),
+                )
+                .and_then(|r| r)
+            })
             .collect();
 
         if auto_add_words && let Err(e) = self.flush() {
@@ -133,6 +141,33 @@ impl WordManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A panic while checking one file of a batch is that file's failure;
+    /// the files around it keep their own results.
+    #[test]
+    fn a_panic_in_a_batch_fails_only_its_own_file() {
+        let mgr = WordManager::new(HashSet::new(), "words.txt".to_string(), None);
+        let mut graph = crate::graph::BuildGraph::new();
+        for name in ["good1.md", "bad.md", "good2.md"] {
+            graph
+                .add_product(vec![name.into()], vec![], "zspell", None)
+                .unwrap();
+        }
+        let products: Vec<&Product> = graph.products().iter().collect();
+        let results = mgr.execute_batch_with_flush(
+            &products,
+            false,
+            |file| {
+                assert!(!file.ends_with("bad.md"), "internal error: bad offset");
+                Ok(())
+            },
+            "zspell",
+        );
+        assert!(results[0].is_ok());
+        assert!(results[2].is_ok());
+        let err = format!("{:#}", results[1].as_ref().unwrap_err());
+        assert_eq!(err, "[zspell] bad.md panicked: internal error: bad offset");
+    }
 
     /// `flush()` runs after every product; an already-flushed word must never be
     /// appended again, and flushed words become known for later files.

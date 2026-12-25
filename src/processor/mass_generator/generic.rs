@@ -541,7 +541,7 @@ inventory::submit! {
             crate::config::FieldSpec { name: "predict_args", ty: crate::config::FieldType::StringArray,
                 affects_output: true, required: false,
                 doc: "Arguments passed to predict_command" },
-            crate::config::FieldSpec { name: "output_dirs", ty: crate::config::FieldType::StringArray,
+            crate::config::FieldSpec { name: "output_dirs", ty: crate::config::FieldType::PathArray,
                 affects_output: true, required: true,
                 doc: "Directories the tool writes into; every manifest path must fall inside one" },
             crate::config::FieldSpec { name: "loose_manifest", ty: crate::config::FieldType::Bool,

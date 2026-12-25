@@ -153,13 +153,13 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "iperlcritic",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<IperlcriticConfig>,
         fields: &[
-            crate::config::FieldSpec { name: "profile", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "profile", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "The Perl::Critic profile, as perlcritic --profile; relative to the project root (.perlcriticrc; a missing file means Perl::Critic's defaults)" },
         ],

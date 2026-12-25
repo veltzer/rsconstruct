@@ -725,7 +725,24 @@ pub fn sandbox_run(ctx: &crate::build_context::BuildContext) -> Result<()> {
                 let results = if job.batch {
                     processor.execute_batch(ctx, &refs)
                 } else {
-                    refs.iter().map(|p| processor.execute(ctx, p)).collect()
+                    // One guard per product: a panic on one file is that
+                    // file's failure, and the rest of the child's share
+                    // still runs.
+                    refs.iter()
+                        .map(|p| {
+                            crate::errors::guard_panic(
+                                || {
+                                    let file = p.inputs.first().map_or_else(
+                                        || "a product with no inputs".to_string(),
+                                        |i| i.display().to_string(),
+                                    );
+                                    format!("[{}] {file}", job.instance.instance)
+                                },
+                                || processor.execute(ctx, p),
+                            )
+                            .and_then(|r| r)
+                        })
+                        .collect()
                 };
                 crate::processor::set_declared_tools(None);
                 results

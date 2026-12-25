@@ -238,23 +238,6 @@ impl WorkQueue {
     }
 }
 
-/// Run one processor call, turning a panic into an error for its products.
-///
-/// The builtin checkers parse arbitrary user files; an "internal error"
-/// `panic!` in one of them used to unwind the worker, and the thread scope
-/// re-raised it on exit, so one bad file failed the whole build instead of
-/// its own product. `what` names the call in the error.
-fn guard_panic<T>(what: impl FnOnce() -> String, call: impl FnOnce() -> T) -> Result<T> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|payload| {
-        let message = payload
-            .downcast_ref::<&str>()
-            .map(|s| (*s).to_string())
-            .or_else(|| payload.downcast_ref::<String>().cloned())
-            .unwrap_or_else(|| "a panic with no message".to_string());
-        anyhow::anyhow!("{} panicked: {message}", what())
-    })
-}
-
 /// Reports a unit's products as finished to the coordinator when dropped —
 /// including when the unit panicked, so the coordinator is never left
 /// waiting for products that will not report.
@@ -745,6 +728,9 @@ impl Executor<'_> {
             .cloned()
             .collect();
         let mut tracker = ReadyTracker::new(&graph.read(), &held, &whole_run);
+        // Every product that built or was restored so far, for
+        // `settle_run`.
+        let mut rewritten: HashSet<usize> = HashSet::new();
         loop {
             let stopping = self.should_stop(shared);
             if !stopping {
@@ -770,7 +756,9 @@ impl Executor<'_> {
                     // which may make more products ready.
                     let g = graph.read();
                     for &id in wave.iter().filter(|id| !queued.contains(id)) {
-                        tracker.finish(&g, id);
+                        if let Some(members) = tracker.finish(&g, id) {
+                            self.settle_run(&g, &members, shared, &mut rewritten);
+                        }
                     }
                     drop(g);
                     queue.push(units);
@@ -821,13 +809,16 @@ impl Executor<'_> {
             }
             let g = graph.read();
             for id in done {
-                tracker.finish(&g, id);
+                if let Some(members) = tracker.finish(&g, id) {
+                    self.settle_run(&g, &members, shared, &mut rewritten);
+                }
             }
             drop(g);
 
             // Re-analysis of what the finished products regenerated, before
             // anything they feed is dispatched.
             let changed = std::mem::take(&mut *shared.changed.lock());
+            rewritten.extend(changed.iter().copied());
             if let Some(refresh) = refresh.as_deref_mut()
                 && !changed.is_empty()
             {
@@ -842,6 +833,50 @@ impl Executor<'_> {
                 drop(g);
             }
         }
+    }
+
+    /// Settle a mass generator run whose last product just finished
+    /// (`members` are all its products), before anything that waited for it
+    /// is dispatched.
+    ///
+    /// The one tool run rewrites every file of the instance, the files of
+    /// its clean products too, but only a product that built evicts its
+    /// outputs from the in-session checksums (`handle_success`): a clean
+    /// product is settled as a skip. The consumers of a clean product's file
+    /// were therefore held back until the run was over (`ReadyTracker`) and
+    /// then served the checksum taken before it, so a file the tool had
+    /// written differently (a feed's timestamp, a sitemap) either left its
+    /// consumer skipped on stale content or failed it with "inputs changed
+    /// while it ran". So when any product of the run built or was restored,
+    /// the outputs of all of them are evicted, and all of them count as
+    /// rewritten for the re-analysis that follows.
+    ///
+    /// `rewritten` holds the products already taken off `shared.changed`;
+    /// those still on it are added here.
+    fn settle_run(
+        &self,
+        graph: &BuildGraph,
+        members: &[usize],
+        shared: &SharedState,
+        rewritten: &mut HashSet<usize>,
+    ) {
+        let mut changed = shared.changed.lock();
+        rewritten.extend(changed.iter().copied());
+        if !members.iter().any(|id| rewritten.contains(id)) {
+            return;
+        }
+        let mut paths: Vec<PathBuf> = Vec::new();
+        let mut dirs: Vec<Arc<PathBuf>> = Vec::new();
+        for &id in members {
+            let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
+            paths.extend(product.outputs.iter().cloned());
+            dirs.extend(product.output_dirs.iter().cloned());
+            if rewritten.insert(id) {
+                changed.push(id);
+            }
+        }
+        drop(changed);
+        crate::checksum::forget_in_session(self.build_ctx, &paths, &dirs);
     }
 
     /// Turn a prepared wave into units: each batch group's products that
@@ -1198,7 +1233,7 @@ impl Executor<'_> {
         for attempt in 1..=max_attempts {
             let refs: Vec<&crate::graph::Product> =
                 pending.iter().map(|&i| product_refs[i]).collect();
-            let results = match guard_panic(
+            let results = match errors::guard_panic(
                 || format!("[{proc_name}] batch of {} products", refs.len()),
                 || self.execute_products(proc_name, processor, &refs),
             ) {
@@ -1520,7 +1555,7 @@ impl Executor<'_> {
                     &[item],
                 ));
                 for attempt in 1..=max_attempts {
-                    let outcome = guard_panic(
+                    let outcome = errors::guard_panic(
                         || format!("[{}] {}", product.processor, self.product_display(product)),
                         || self.execute_product(&product.processor, processor.as_ref(), product),
                     )
@@ -1778,26 +1813,6 @@ impl Executor<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A panicking processor call becomes an error naming the call and the
-    /// panic message; a normal return passes through untouched.
-    #[test]
-    fn guard_panic_turns_a_panic_into_an_error() {
-        assert_eq!(guard_panic(|| "call".to_string(), || 7).unwrap(), 7);
-        let err = guard_panic(
-            || "[p] a.lua".to_string(),
-            || -> i32 { panic!("internal error: bad offset") },
-        )
-        .unwrap_err();
-        assert_eq!(
-            format!("{err:#}"),
-            "[p] a.lua panicked: internal error: bad offset"
-        );
-        let n = 3;
-        let err =
-            guard_panic(|| "x".to_string(), || -> i32 { panic!("failed at {n}") }).unwrap_err();
-        assert_eq!(format!("{err:#}"), "x panicked: failed at 3");
-    }
 
     /// `0` means the whole group in one chunk; an explicit size wins.
     #[test]

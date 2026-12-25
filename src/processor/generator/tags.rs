@@ -2226,10 +2226,10 @@ inventory::submit! {
         processor_type: crate::processor::ProcessorType::Generator,
         create: plugin_create,
         fields: &[
-            crate::config::FieldSpec { name: "output", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "output", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Output tags database file path" },
-            crate::config::FieldSpec { name: "tags_dir", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "tags_dir", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Directory containing tag list files" },
             crate::config::FieldSpec { name: "required_fields", ty: crate::config::FieldType::StringArray,

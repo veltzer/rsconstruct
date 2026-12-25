@@ -179,7 +179,7 @@ inventory::submit! {
         processor_type: crate::processor::ProcessorType::MassGenerator,
         create: plugin_create,
         fields: &[
-            crate::config::FieldSpec { name: "gem_home", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "gem_home", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Directory where gems are installed" },
         ],

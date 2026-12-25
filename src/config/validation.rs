@@ -80,9 +80,17 @@ pub(super) fn describe_issues(issues: &[ConfigIssue], sources: &SourceFiles) -> 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldType {
     String,
+    /// A string naming a file or directory relative to the project root.
+    /// Normalized on load (`Config::normalize_paths`): a leading `./` is
+    /// dropped, so the value compares equal to the paths of the file index.
+    /// Not for a command: `./tool` runs the file, `tool` searches `PATH`.
+    Path,
     Bool,
     Integer,
     StringArray,
+    /// An array of project-relative paths (or globs), normalized like
+    /// [`FieldType::Path`].
+    PathArray,
     /// Array of tables (e.g., `[[processor.cc_single_file.compilers]]`)
     TableArray,
     /// Inline table (e.g., `tags.field_types` = { author = "string" })
@@ -95,10 +103,10 @@ pub enum FieldType {
 impl FieldType {
     pub(super) const fn label(self) -> &'static str {
         match self {
-            Self::String => "a string",
+            Self::String | Self::Path => "a string",
             Self::Bool => "a boolean",
             Self::Integer => "an integer",
-            Self::StringArray => "an array of strings",
+            Self::StringArray | Self::PathArray => "an array of strings",
             Self::TableArray => "an array of tables",
             Self::Table => "a table",
             Self::Array => "an array",
@@ -108,10 +116,10 @@ impl FieldType {
     /// Check whether a TOML value matches this expected type.
     pub(super) fn matches(self, value: &toml::Value) -> bool {
         match self {
-            Self::String => value.is_str(),
+            Self::String | Self::Path => value.is_str(),
             Self::Bool => value.as_bool().is_some(),
             Self::Integer => value.is_integer(),
-            Self::StringArray => value
+            Self::StringArray | Self::PathArray => value
                 .as_array()
                 .is_some_and(|arr| arr.iter().all(toml::Value::is_str)),
             Self::TableArray => value
@@ -120,6 +128,11 @@ impl FieldType {
             Self::Table => value.is_table(),
             Self::Array => value.is_array(),
         }
+    }
+
+    /// Whether the field holds project-relative paths.
+    pub(super) const fn is_path(self) -> bool {
+        matches!(self, Self::Path | Self::PathArray)
     }
 
     pub(super) const fn describe_value(value: &toml::Value) -> &'static str {
@@ -146,14 +159,13 @@ pub(super) fn expected_field_type(processor: &str, field: &str) -> Option<FieldT
         // StandardConfig — declared by almost every processor, so it is
         // validated generically rather than repeated in every
         // processor-specific arm below).
-        "src_dirs"
-        | "src_extensions"
+        "src_dirs" | "src_exclude_paths" | "src_files" | "dep_inputs" => {
+            return Some(FieldType::PathArray);
+        }
+        "src_extensions"
         | "src_exclude_dirs"
         | "src_exclude_files"
-        | "src_exclude_paths"
-        | "src_files"
         | "args"
-        | "dep_inputs"
         | "dep_auto"
         | "required_tools"
         | super::SANDBOX_WRITABLE
@@ -167,7 +179,8 @@ pub(super) fn expected_field_type(processor: &str, field: &str) -> Option<FieldT
         | super::BATCH_BY_DIR => return Some(FieldType::Bool),
         // `command` and `output_dir` are near-universal StandardConfig
         // fields, validated generically like `formats` above.
-        super::ENABLED_IF_DIR_EXISTS | super::EXECUTION_MODEL | "command" | "output_dir" => {
+        super::ENABLED_IF_DIR_EXISTS | "output_dir" => return Some(FieldType::Path),
+        super::EXECUTION_MODEL | "command" => {
             return Some(FieldType::String);
         }
         _ => {}

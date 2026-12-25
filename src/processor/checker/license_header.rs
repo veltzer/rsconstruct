@@ -186,14 +186,6 @@ impl crate::processor::Processor for LicenseHeaderProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_files(&[file]))
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -218,14 +210,14 @@ inventory::submit! {
                 affects_output: true, required: false,
                 doc: "Skip a leading #! line before looking for the header" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".py", ".rs", ".js", ".ts", ".c", ".cc", ".h", ".hh", ".java", ".rb", ".go", ".sh", ".bash"], src_exclude_dirs: &[] }),
         defaults: None,
         defconfig_json: crate::registries::default_config_json::<LicenseHeaderConfig>,
         keywords: &["checker", "license", "header", "copyright"],
         description: "Verify source files contain required license headers",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

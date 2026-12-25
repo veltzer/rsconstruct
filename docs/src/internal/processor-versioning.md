@@ -140,6 +140,21 @@ Do NOT bump for:
 
 When in doubt, bump. A bump is cheap (rebuild all products of one processor once); a missed bump is a correctness bug.
 
+### Engines: the bump is checked
+
+An in-process engine (`src/engines/<tool>/`) is where the rule above failed in practice. Its front end runs no tool, so no tool hash follows the engine's code, and a fix that made an engine stricter never re-checked the files that had already passed: every engine front end but one was still at `version: 1` on 2026-12-25, after dozens of verdict-changing fixes.
+
+The test `engine_sources_match_the_recorded_versions` (in `src/engines/mod.rs`) closes that gap without giving up the manual version. `src/engines/fingerprints.toml` records, for each processor that uses an engine, its plugin `version` and a hash of the front end plus the engine's sources. When the sources change the test fails until the change has been judged:
+
+- it can alter the verdict on some file: bump `version` in the front end, then write the record;
+- it cannot (a refactor, a comment, a test): write the record as is.
+
+```sh
+RSCONSTRUCT_BLESS_ENGINES=1 cargo test engine_sources_match_the_recorded_versions
+```
+
+The hash never enters a cache key, so formatting and comment changes cost a developer one command and cost users nothing. The record lists which processors use which engine by itself, from the `engines::<name>` paths in the processor's file.
+
 ## Implementation outline
 
 1. Add a required `version: u32` field to `ProcessorPlugin` (no default — every processor must declare it).

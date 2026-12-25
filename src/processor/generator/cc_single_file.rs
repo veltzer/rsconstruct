@@ -731,7 +731,7 @@ inventory::submit! {
             crate::config::FieldSpec { name: "compilers", ty: crate::config::FieldType::TableArray,
                 affects_output: true, required: false,
                 doc: "Named compiler profiles (overrides cc/cxx when set)" },
-            crate::config::FieldSpec { name: "include_paths", ty: crate::config::FieldType::StringArray,
+            crate::config::FieldSpec { name: "include_paths", ty: crate::config::FieldType::PathArray,
                 affects_output: true, required: false,
                 doc: "Additional header search directories" },
         ],

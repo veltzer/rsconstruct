@@ -29,6 +29,30 @@ pub fn ctx_opt<T>(r: Option<T>, msg: &str) -> anyhow::Result<T> {
     r.ok_or_else(|| anyhow::anyhow!("{} at {}:{}", msg, loc.file(), loc.line()))
 }
 
+/// Run one processor call, turning a panic into an error for its products.
+///
+/// The builtin checkers parse arbitrary user files; an "internal error"
+/// `panic!` in one of them used to unwind the worker, and the thread scope
+/// re-raised it on exit, so one bad file failed the whole build instead of
+/// its own product. `what` names the call in the error.
+///
+/// The guard goes around one file's work, not around a loop over files: a
+/// guard around the loop gave every file of a batch (or of a sandboxed
+/// child) the error of the one that panicked.
+pub fn guard_panic<T>(
+    what: impl FnOnce() -> String,
+    call: impl FnOnce() -> T,
+) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|payload| {
+        let message = payload
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| payload.downcast_ref::<String>().cloned())
+            .unwrap_or_else(|| "a panic with no message".to_string());
+        anyhow::anyhow!("{} panicked: {message}", what())
+    })
+}
+
 /// Centralized catalog of `.expect()` messages for internal errors.
 ///
 /// Every `expect()` in production code should reference a constant from this
@@ -60,3 +84,28 @@ pub const TOKIO_RUNTIME: &str = "internal error: failed to create tokio runtime"
 pub const SIGNAL_HANDLER_RUNTIME: &str = "internal error: failed to create signal handler runtime";
 pub const SIGNAL_LISTEN: &str = "internal error: failed to listen for Ctrl+C";
 pub const SYSTEM_CLOCK: &str = "internal error: system clock before UNIX epoch";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A panicking processor call becomes an error naming the call and the
+    /// panic message; a normal return passes through untouched.
+    #[test]
+    fn guard_panic_turns_a_panic_into_an_error() {
+        assert_eq!(guard_panic(|| "call".to_string(), || 7).unwrap(), 7);
+        let err = guard_panic(
+            || "[p] a.lua".to_string(),
+            || -> i32 { panic!("internal error: bad offset") },
+        )
+        .unwrap_err();
+        assert_eq!(
+            format!("{err:#}"),
+            "[p] a.lua panicked: internal error: bad offset"
+        );
+        let n = 3;
+        let err =
+            guard_panic(|| "x".to_string(), || -> i32 { panic!("failed at {n}") }).unwrap_err();
+        assert_eq!(format!("{err:#}"), "x panicked: failed at 3");
+    }
+}

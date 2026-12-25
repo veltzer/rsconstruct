@@ -84,7 +84,7 @@ Switching a repo from svglint: `[processor.checker.svglint]` → `[processor.che
 
 ## Batch support
 
-Files are checked individually within a batch, so one bad file fails only its own product.
+Not used: checking in-process has no start-up cost for a batch to share, so files are checked in parallel as separate products.
 
 ## Clean behavior
 

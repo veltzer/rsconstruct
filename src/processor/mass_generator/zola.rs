@@ -1588,10 +1588,10 @@ inventory::submit! {
         processor_type: crate::processor::ProcessorType::MassGenerator,
         create: plugin_create,
         fields: &[
-            crate::config::FieldSpec { name: "root", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "root", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "The zola site directory, relative to the project root (empty = project root)" },
-            crate::config::FieldSpec { name: "output_dir", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "output_dir", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Where the site is written; empty means the site config's output_dir" },
             crate::config::FieldSpec { name: "loose_manifest", ty: crate::config::FieldType::Bool,

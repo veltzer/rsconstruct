@@ -250,16 +250,6 @@ impl crate::processor::Processor for IyamlschemaProcessor {
     fn execute(&self, ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(ctx, product)
     }
-
-    fn execute_batch(
-        &self,
-        ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| {
-            self.check_files(ctx, &[file])
-        })
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -276,7 +266,7 @@ inventory::submit! {
                 affects_output: true, required: false,
                 doc: "Require YAML keys to appear in the order defined by the schema" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".yml", ".yaml"], src_exclude_dirs: &[] }),
         // It fetches the schemas each file names, from rsconstruct's own
         // code, so a sandboxed run needs the network with no tool to say so.
@@ -285,7 +275,7 @@ inventory::submit! {
         keywords: &["yaml", "yml", "schema", "validator"],
         description: "Validate YAML files against JSON schemas (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

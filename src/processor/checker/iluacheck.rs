@@ -329,13 +329,13 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "iluacheck",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<IluacheckConfig>,
         fields: &[
-            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "The configuration file, looked up from the project root upwards, as --config (.luacheckrc); empty for --no-config" },
             crate::config::FieldSpec { name: "std", ty: crate::config::FieldType::String,

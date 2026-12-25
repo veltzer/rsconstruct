@@ -422,14 +422,6 @@ impl crate::processor::Processor for SuppressionsProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         Self::check_file(product.primary_input())
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, Self::check_file)
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -443,7 +435,7 @@ inventory::submit! {
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<crate::config::CheckerConfig>,
         fields: &[],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData {
             src_extensions: &[
                 ".py", ".sh", ".bash", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".java",
@@ -456,7 +448,7 @@ inventory::submit! {
         keywords: &["checker", "lint", "suppression", "noqa", "policy"],
         description: "Check that every lint suppression names a rule and gives a reason",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

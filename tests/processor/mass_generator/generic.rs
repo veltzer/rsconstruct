@@ -37,6 +37,9 @@ case "$1" in
     # Misbehaviour switches, so tests can make the tool break its own plan.
     [ -f .write_extra ] && echo stray > _site/extra.html
     [ -f .skip_b ] && rm -f _site/b.html
+    # A file whose bytes differ on every run although its sources do not
+    # (a feed's timestamp): the number of runs so far.
+    [ -f .stamp_b ] && wc -l < runs.log >> _site/b.html
     exit 0
     ;;
   *)
@@ -519,6 +522,49 @@ fn generic_outputs_feed_downstream_processors() {
     assert_eq!(
         fs::read_to_string(root.join("report.txt")).unwrap(),
         "<h1>a</h1>\npage a, revised\ntitle = \"Demo\"\n"
+    );
+}
+
+/// One tool run rewrites every file of the instance, the files of its clean
+/// products too. A consumer of a clean product's file must see the bytes the
+/// run wrote, not the checksum taken before it: here `b.html` carries the
+/// run count, `b.md` never changes, and the report copying `b.html` used to
+/// be skipped on the second build with the first run's content.
+#[test]
+fn generic_consumer_of_a_clean_product_sees_what_the_run_rewrote() {
+    let temp_dir = setup_site_project(CONFIG);
+    let root = temp_dir.path();
+    write_file(root, ".stamp_b", "");
+    write_file(
+        root,
+        "report.sh",
+        "#!/bin/bash\nset -e\ncp _site/b.html report.txt\n",
+    );
+    make_executable(&root.join("report.sh"));
+    let config = format!(
+        "{CONFIG}\n[processor.explicit.generic.report]\ncommand = \"./report.sh\"\ninputs = [\"_site/b.html\"]\noutput_files = [\"report.txt\"]\n"
+    );
+    write_file(root, "rsconstruct.toml", &config);
+
+    build_ok(root);
+    let first = "<h1>b</h1>\npage b\ntitle = \"Demo\"\n1\n";
+    assert_eq!(fs::read_to_string(root.join("report.txt")).unwrap(), first);
+
+    // Only a's source changes: b's product is clean and is skipped, but
+    // the run rewrites b.html with the new count.
+    write_file(root, "docs/a.md", "page a, revised\n");
+    let result = build_ok(root);
+    assert_eq!(tool_runs(root), 2);
+    let second = "<h1>b</h1>\npage b\ntitle = \"Demo\"\n2\n";
+    assert_eq!(
+        fs::read_to_string(root.join("_site/b.html")).unwrap(),
+        second
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("report.txt")).unwrap(),
+        second,
+        "{:?}",
+        result.products
     );
 }
 

@@ -220,14 +220,6 @@ impl crate::processor::Processor for IcpplintProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_file(file))
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -238,7 +230,7 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "icpplint",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
@@ -253,10 +245,10 @@ inventory::submit! {
             crate::config::FieldSpec { name: "line_length", ty: crate::config::FieldType::Integer,
                 affects_output: true, required: false,
                 doc: "The allowed line length, as --linelength" },
-            crate::config::FieldSpec { name: "root", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "root", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "The directory header guards are derived from, as --root. Empty: unset" },
-            crate::config::FieldSpec { name: "repository", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "repository", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "The repository top directory, as --repository. Empty: the nearest .git, .hg or .svn" },
             crate::config::FieldSpec { name: "headers", ty: crate::config::FieldType::StringArray,
@@ -272,13 +264,13 @@ inventory::submit! {
                 affects_output: true, required: false,
                 doc: "The name of the per-directory configuration file, as --config (CPPLINT.cfg)" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".c", ".cc", ".cpp", ".cxx", ".c++", ".cu", ".h", ".hh", ".hpp", ".hxx", ".h++", ".cuh"], src_exclude_dirs: &[] }),
         defaults: None,
         keywords: &["c", "cpp", "linter", "google", "cpplint", "cc", "h", "hpp", "rust"],
         description: "Lint C/C++ files with cpplint's rules (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

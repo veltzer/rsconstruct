@@ -56,7 +56,9 @@ A processor is one file. Everything that defines it lives in its file under
 `inventory::submit!` of a `ProcessorPlugin` (see
 `src/registries/processor.rs`) carrying the whole schema: `processor_type`,
 `create`, `fields` (one `FieldSpec` per custom config field: name, type,
-whether it affects output, doc), `omit_standard_fields`, `scan_defaults`,
+whether it affects output, doc; a field naming a file or directory of the
+project is typed `FieldType::Path` or `PathArray`, which is what has a
+leading `./` dropped on load, while a command stays a `String`), `omit_standard_fields`, `scan_defaults`,
 `defaults`, and the capability flags. Processors own their tools: each tool
 only this processor runs gets its `ToolInfo` (name, runtime, project and
 machine install, alternatives, preferred target)

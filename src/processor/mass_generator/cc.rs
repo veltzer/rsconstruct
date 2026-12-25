@@ -783,7 +783,7 @@ inventory::submit! {
             crate::config::FieldSpec { name: "ldflags", ty: crate::config::FieldType::StringArray,
                 affects_output: true, required: false,
                 doc: "Default linker flags (overridable per cc.yaml)" },
-            crate::config::FieldSpec { name: "include_dirs", ty: crate::config::FieldType::StringArray,
+            crate::config::FieldSpec { name: "include_dirs", ty: crate::config::FieldType::PathArray,
                 affects_output: true, required: false,
                 doc: "Default header search directories (overridable per cc.yaml)" },
             crate::config::FieldSpec { name: "single_invocation", ty: crate::config::FieldType::Bool,

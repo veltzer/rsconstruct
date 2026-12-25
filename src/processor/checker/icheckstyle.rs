@@ -157,13 +157,13 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "icheckstyle",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<IcheckstyleConfig>,
         fields: &[
-            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "The checkstyle configuration, as checkstyle -c; relative to the project root (checkstyle.xml)" },
         ],

@@ -1224,20 +1224,13 @@ impl Config {
     /// and the build was green; `[build] output_dir = "./build"` never
     /// equalled the walked `build`, so generated files were indexed as
     /// sources; an explicit output `./x` was not the `x` git tracks.
+    ///
+    /// Which fields hold paths comes from the schema: a field typed
+    /// `FieldType::Path` or `PathArray`, in the standard fields or in the
+    /// processor's own `FieldSpec`s. A list of field names used to live
+    /// here, and every path field missing from it (`source_dir`,
+    /// `tags_dir`, a sphinx `root`) kept the silent no-op described above.
     fn normalize_paths(&mut self) {
-        const PATH_FIELDS: [&str; 11] = [
-            "src_dirs",
-            "src_files",
-            "src_exclude_paths",
-            "dep_inputs",
-            "inputs",
-            "input_globs",
-            "output",
-            "output_dir",
-            "output_dirs",
-            "output_files",
-            "source_output_dir",
-        ];
         fn normalized(path: &str) -> Option<String> {
             let mut rest = path;
             while let Some(stripped) = rest.strip_prefix("./") {
@@ -1267,8 +1260,8 @@ impl Config {
             let Some(table) = inst.config_toml.as_table_mut() else {
                 continue;
             };
-            for field in PATH_FIELDS {
-                if let Some(value) = table.get_mut(field) {
+            for (field, value) in table.iter_mut() {
+                if expected_field_type(&inst.pname, field).is_some_and(FieldType::is_path) {
                     normalize_value(value);
                 }
             }

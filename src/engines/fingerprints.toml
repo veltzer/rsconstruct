@@ -1,0 +1,50 @@
+# Written by the test `engine_sources_match_the_recorded_versions`; see
+# src/engines/mod.rs. Do not edit by hand.
+
+["processor.checker.iactionlint"]
+version = 2
+sources = "566cfd4407e0c1de27468bcf3829064c07d1e20b3abafe40defb590d9e44011a"
+
+["processor.checker.icheckpatch"]
+version = 2
+sources = "f54d21e1847e223ff481540a468e2f706e2c1be3a9893297b8b08a24ab5ab7d3"
+
+["processor.checker.icheckstyle"]
+version = 2
+sources = "3c33b06b3d802bff3ef8a6fbc55c4e8992440fbcbf18efba7c887933bfd282a7"
+
+["processor.checker.icpplint"]
+version = 2
+sources = "055b70d454e51bfa82b7171e30841b3a3a9c329095dd0dc4f9937de36840610e"
+
+["processor.checker.idockerfile"]
+version = 2
+sources = "da0a33856346623d882a1dd0f3b19877433ca896a0dcc6be816d6c2203afab0c"
+
+["processor.checker.iluacheck"]
+version = 2
+sources = "3490a7b841cb258ee32448f015d72553125e7346318b5489827b7b29c9f199f7"
+
+["processor.checker.iperlcritic"]
+version = 2
+sources = "837e4d92ed48c68c0ea291a9c57c03be67f78049736adc3bef8167f3d59ec7e7"
+
+["processor.checker.ishellcheck"]
+version = 2
+sources = "c77f402de92e10008d0a917354d033a6de24380facbda2d274b258196b0c7752"
+
+["processor.checker.isvglint"]
+version = 2
+sources = "67fe84fccf2877ecc0c0c6a5888c5d982f97c88785f7e797687d5a83fa16158c"
+
+["processor.checker.itidy"]
+version = 2
+sources = "646d31c148a04f8f3193dc1587d02baedf78557f3cbca6ae91d32d2d5978107d"
+
+["processor.checker.ixmllint"]
+version = 2
+sources = "2c1946b047e1fec17ef40c4f139870af032608fbbb054b4dfe094ca8b310b9eb"
+
+["processor.checker.iyamllint"]
+version = 3
+sources = "108eb0a9c0f79987a9feccf4110589768911915f0a274a1ab93c605b42edff85"

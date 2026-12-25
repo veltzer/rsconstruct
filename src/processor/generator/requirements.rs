@@ -745,7 +745,7 @@ inventory::submit! {
         processor_type: crate::processor::ProcessorType::Generator,
         create: plugin_create,
         fields: &[
-            crate::config::FieldSpec { name: "output", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "output", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Path of the generated requirements.txt file" },
             crate::config::FieldSpec { name: "exclude", ty: crate::config::FieldType::StringArray,
@@ -763,7 +763,7 @@ inventory::submit! {
             crate::config::FieldSpec { name: "extra", ty: crate::config::FieldType::StringArray,
                 affects_output: true, required: false,
                 doc: "Distribution names to always include, e.g. transitive deps undeclared by upstream" },
-            crate::config::FieldSpec { name: "python_paths", ty: crate::config::FieldType::StringArray,
+            crate::config::FieldSpec { name: "python_paths", ty: crate::config::FieldType::PathArray,
                 affects_output: true, required: false,
                 doc: "Project-relative source roots resolved when classifying imports as local" },
         ],

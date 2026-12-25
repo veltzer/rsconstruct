@@ -639,20 +639,28 @@ impl ReadyTracker {
 
     /// Record that a handed-out product finished; its dependents with no
     /// unfinished dependency left become ready. The dependents of a run's
-    /// product wait for the run's last product.
-    fn finish(&mut self, graph: &BuildGraph, id: usize) {
+    /// product wait for the run's last product. Returns the products of the
+    /// run this product was the last of, if it was: the caller settles the
+    /// run as a whole before anything it released is dispatched.
+    fn finish(&mut self, graph: &BuildGraph, id: usize) -> Option<Vec<usize>> {
         debug_assert_eq!(self.state[id], ProductState::Dispatched);
         self.state[id] = ProductState::Done;
         self.in_flight -= 1;
         match self.run[id] {
-            None => self.release(graph, id),
+            None => {
+                self.release(graph, id);
+                None
+            }
             Some(run) => {
                 self.run_left[run] -= 1;
-                if self.run_left[run] == 0 {
-                    for member in std::mem::take(&mut self.run_members[run]) {
-                        self.release(graph, member);
-                    }
+                if self.run_left[run] != 0 {
+                    return None;
                 }
+                let members = std::mem::take(&mut self.run_members[run]);
+                for &member in &members {
+                    self.release(graph, member);
+                }
+                Some(members)
             }
         }
     }

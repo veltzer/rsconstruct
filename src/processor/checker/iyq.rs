@@ -145,14 +145,6 @@ impl crate::processor::Processor for IyqProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_file(file))
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -173,13 +165,13 @@ inventory::submit! {
                 affects_output: true, required: false,
                 doc: "The jq filter evaluated over every YAML document; \".\" only checks that the YAML parses" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".yml", ".yaml"], src_exclude_dirs: &[] }),
         defaults: None,
         keywords: &["yaml", "yml", "jq", "checker", "validator", "rust"],
         description: "Check YAML files with a jq filter (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

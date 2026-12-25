@@ -142,14 +142,6 @@ impl crate::processor::Processor for IxmllintProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_files(&[file]))
-    }
 }
 
 /// The XML Schema namespace, in which `xs:include` lives.
@@ -198,26 +190,26 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "ixmllint",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<IxmllintConfig>,
         fields: &[
-            crate::config::FieldSpec { name: "schema", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "schema", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "XSD schema to validate every file against, like xmllint --schema; relative to the project root. Empty: well-formedness only" },
             crate::config::FieldSpec { name: "strict", ty: crate::config::FieldType::Bool,
                 affects_output: true, required: false,
                 doc: "Fail on namespace errors and parser warnings too (default: they are printed and the file passes, as xmllint exits 0 on them)" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".xml", ".svg"], src_exclude_dirs: &[] }),
         defaults: None,
         keywords: &["xml", "svg", "linter", "validator", "xsd", "xmllint", "rust"],
         description: "Check XML well-formedness and validate against an XSD schema (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

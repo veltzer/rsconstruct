@@ -266,7 +266,7 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "ishellcheck",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
@@ -278,7 +278,7 @@ inventory::submit! {
             crate::config::FieldSpec { name: "external_sources", ty: crate::config::FieldType::Bool,
                 affects_output: true, required: false,
                 doc: "Follow sourced files that are not inputs, as --external-sources" },
-            crate::config::FieldSpec { name: "source_path", ty: crate::config::FieldType::StringArray,
+            crate::config::FieldSpec { name: "source_path", ty: crate::config::FieldType::PathArray,
                 affects_output: true, required: false,
                 doc: "Where to look for sourced files, as --source-path (SCRIPTDIR is the script's directory)" },
             crate::config::FieldSpec { name: "severity", ty: crate::config::FieldType::String,
@@ -293,7 +293,7 @@ inventory::submit! {
             crate::config::FieldSpec { name: "enable", ty: crate::config::FieldType::StringArray,
                 affects_output: true, required: false,
                 doc: "Optional checks to enable, as --enable (all for every one)" },
-            crate::config::FieldSpec { name: "rcfile", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "rcfile", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "A .shellcheckrc to use instead of searching for one, as --rcfile" },
             crate::config::FieldSpec { name: "norc", ty: crate::config::FieldType::Bool,

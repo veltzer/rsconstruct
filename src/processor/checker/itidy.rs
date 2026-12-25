@@ -152,14 +152,6 @@ impl crate::processor::Processor for ItidyProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_file(file))
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -170,26 +162,26 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "itidy",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<ItidyConfig>,
         fields: &[
-            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "A tidy configuration file (name: value lines) read like tidy -config; relative to the project root. Empty: none" },
             crate::config::FieldSpec { name: "options", ty: crate::config::FieldType::StringArray,
                 affects_output: true, required: false,
                 doc: "Further tidy options as \"name: value\" strings, applied after the config file, like --name value arguments" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".html", ".htm"], src_exclude_dirs: &[] }),
         defaults: None,
         keywords: &["html", "validator", "web", "tidy", "rust"],
         description: "Check HTML the way tidy -errors does (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

@@ -80,7 +80,7 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "icheckpatch",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,

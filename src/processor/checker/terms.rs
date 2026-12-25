@@ -169,14 +169,6 @@ impl crate::processor::Processor for TermsProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_files(&[file]))
-    }
 }
 
 // --- Shared logic used by both the processor and the `rsconstruct term fix` command ---
@@ -1139,24 +1131,24 @@ inventory::submit! {
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         fields: &[
-            crate::config::FieldSpec { name: "dir_terms_unambiguous", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "dir_terms_unambiguous", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Directory containing unambiguous term definition files (must be backticked in prose)" },
-            crate::config::FieldSpec { name: "dir_terms_ambiguous", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "dir_terms_ambiguous", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Optional directory of ambiguous terms; build fails if any term overlaps with dir_terms_unambiguous" },
             crate::config::FieldSpec { name: "forbid_backticked_ambiguous", ty: crate::config::FieldType::Bool,
                 affects_output: true, required: false,
                 doc: "If true (default), backticking an ambiguous term is a build error and `term fix` strips those backticks" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".md"], src_exclude_dirs: &[] }),
         defaults: None,
         defconfig_json: crate::registries::default_config_json::<TermsConfig>,
         keywords: &["checker", "terminology", "text", "words"],
         description: "Check that technical terms are backtick-quoted in markdown files",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

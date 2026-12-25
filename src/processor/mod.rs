@@ -933,20 +933,6 @@ pub fn file_operand(file: &Path) -> std::borrow::Cow<'_, Path> {
     }
 }
 
-/// Per-file batch execution for in-process checkers: each product gets its
-/// own result, so under --keep-going one bad file fails only its own product
-/// instead of the whole chunk (the processor contract requires per-file
-/// results from internal processors).
-pub fn execute_checker_batch_per_file<F>(products: &[&Product], check_fn: F) -> Vec<Result<()>>
-where
-    F: Fn(&Path) -> Result<()>,
-{
-    products
-        .iter()
-        .map(|p| check_fn(p.primary_input()))
-        .collect()
-}
-
 /// Single-invocation batch execution for external-tool checkers. The tool
 /// runs once over all files, so its exit status necessarily applies to the
 /// whole chunk.
@@ -1934,26 +1920,6 @@ mod tests {
 
         let passed = execute_checker_batch(&ctx, &products, |_, _| Ok(()));
         assert!(passed.iter().all(Result::is_ok));
-    }
-
-    /// In-process checkers report per file: one bad file must fail only its
-    /// own product — this is what --keep-going correctness rests on.
-    #[test]
-    fn checker_batch_per_file_fails_only_its_own_product() {
-        let mut g = crate::graph::BuildGraph::new();
-        for name in ["good1.py", "bad.py", "good2.py"] {
-            g.add_product(vec![PathBuf::from(name)], vec![], "check", None)
-                .unwrap();
-        }
-        let products: Vec<&crate::graph::Product> = g.products().iter().collect();
-
-        let results = execute_checker_batch_per_file(&products, |path| {
-            anyhow::ensure!(!path.ends_with("bad.py"), "bad file");
-            Ok(())
-        });
-        assert!(results[0].is_ok());
-        assert!(results[1].is_err());
-        assert!(results[2].is_ok());
     }
 
     /// `run_command_with_stdin` must survive a child that writes far more

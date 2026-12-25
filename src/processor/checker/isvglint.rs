@@ -135,14 +135,6 @@ impl crate::processor::Processor for IsvglintProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_file(file))
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -153,7 +145,7 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "isvglint",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
@@ -169,13 +161,13 @@ inventory::submit! {
                 affects_output: true, required: false,
                 doc: "The attr rule: one table per \"rule::selector\" naming allowed, required and forbidden attributes and their values" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &[".svg"], src_exclude_dirs: &[] }),
         defaults: None,
         keywords: &["svg", "linter", "xml", "validator", "rust"],
         description: "Lint SVG files with svglint's rules (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

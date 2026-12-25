@@ -208,7 +208,9 @@ the `BuildContext`, installs the Ctrl+C handler, then dispatches on
    - a batch-capable *checker* is held until all its products are ready,
      then runs as one batch;
    - dependents of a *mass generator* product wait for every product of
-     that instance, because one tool run rewrites all their files.
+     that instance, because one tool run rewrites all their files. When
+     the last one finishes, `settle_run` evicts the session checksums of
+     all the instance's outputs, the clean products' too.
 
    Per product: remove stale outputs, run `execute` or `execute_batch`,
    then store outputs as blobs plus a descriptor. If analyzers scanned a
@@ -285,7 +287,12 @@ excludes), `command`, `args`, `dep_inputs`, `dep_auto`, `output_dir`,
 page and the test file (a short allowlist covers older processors without
 tests; do not add to it).
 Every tunable is a config field with a `FieldSpec`; check with
-`rsconstruct processor defconfig <name>`. Bump the plugin `version` when
+`rsconstruct processor defconfig <name>`. A field holding a project path is
+typed `FieldType::Path` / `PathArray`, so `Config::normalize_paths` drops
+its leading `./`; a command is not a path. A builtin processor sets
+`supports_batch: false` (its files run in parallel as separate products;
+`builtin_processors_do_not_batch`). An engine front end's `version` is
+checked against `src/engines/fingerprints.toml`. Bump the plugin `version` when
 output, discovery or field interpretation changes
 (`docs/src/internal/processor-versioning.md`).
 

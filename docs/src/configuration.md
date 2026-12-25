@@ -312,6 +312,8 @@ The `output_dir` prefix is purely a layout choice — `rsconstruct clean outputs
 
 Each `[processor.TYPE.NAME]` section declares a processor instance. The header is the processor's full name: `TYPE` is its type (`checker`, `generator`, `explicit`, or `mass_generator`) and `NAME` the processor within that type (`[processor.checker.ruff]`, `[processor.generator.cc_single_file]`). A fourth segment names an instance (`[processor.checker.pylint.core]`).
 
+Paths in a processor section are relative to the project root, and a leading `./` is dropped when the config is loaded: `src_dirs = ["./src"]` is `src_dirs = ["src"]`, and `source_dir = "./marp/courses"` is `source_dir = "marp/courses"`. This holds for every field that names a file or a directory of the project, the common ones below and a processor's own. It does not hold for a command: `command = "./check.sh"` runs that file, while `check.sh` would be searched on `PATH`.
+
 Common fields available to all processors:
 
 | Key | Type | Default | Description |

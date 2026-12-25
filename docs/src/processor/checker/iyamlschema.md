@@ -60,7 +60,7 @@ Set `check_ordering = false` to disable this check.
 
 ## Batch Support
 
-Files are validated individually within a batch. Partial failure is handled correctly.
+Not used: checking in-process has no start-up cost for a batch to share, so files are checked in parallel as separate products.
 
 ## Clean behavior
 

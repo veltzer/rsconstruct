@@ -185,14 +185,6 @@ impl crate::processor::Processor for IdockerfileProcessor {
     fn execute(&self, _ctx: &crate::build_context::BuildContext, product: &Product) -> Result<()> {
         self.execute_product(product)
     }
-
-    fn execute_batch(
-        &self,
-        _ctx: &crate::build_context::BuildContext,
-        products: &[&Product],
-    ) -> Vec<Result<()>> {
-        crate::processor::execute_checker_batch_per_file(products, |file| self.check_file(file))
-    }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
@@ -203,13 +195,13 @@ inventory::submit! {
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {
-        version: 1,
+        version: 2,
         name: "idockerfile",
         processor_type: crate::processor::ProcessorType::Checker,
         create: plugin_create,
         defconfig_json: crate::registries::default_config_json::<IdockerfileConfig>,
         fields: &[
-            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "config_file", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "A hadolint configuration file (YAML). Empty: .hadolint.yaml or .hadolint.yml in the project root when present" },
             crate::config::FieldSpec { name: "ignored", ty: crate::config::FieldType::StringArray,
@@ -231,13 +223,13 @@ inventory::submit! {
                 affects_output: true, required: false,
                 doc: "Fail only on findings at least this severe: error, warning, info, style, none. Empty: the config file's, else info" },
         ],
-        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools"],
+        omit_standard_fields: &["command", "formats", "args", "output_dir", "required_tools", "batch"],
         scan_defaults: Some(crate::config::ScanDefaultsData { src_extensions: &["Dockerfile"], src_exclude_dirs: &[] }),
         defaults: Some(crate::config::ProcessorDefaults { dep_auto: &[".hadolint.yaml", ".hadolint.yml"], ..crate::config::ProcessorDefaults::EMPTY }),
         keywords: &["docker", "dockerfile", "linter", "hadolint", "rust"],
         description: "Lint Dockerfiles with hadolint's rules (in-process)",
         implementation: crate::registries::Implementation::Builtin,
-        supports_batch: true,
+        supports_batch: false,
         caches_outputs: true,
         sandboxable: true,
         max_jobs_cap: None,

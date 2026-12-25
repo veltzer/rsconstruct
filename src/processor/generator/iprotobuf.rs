@@ -353,10 +353,10 @@ inventory::submit! {
         processor_type: crate::processor::ProcessorType::Generator,
         create: plugin_create,
         fields: &[
-            crate::config::FieldSpec { name: "include_paths", ty: crate::config::FieldType::StringArray,
+            crate::config::FieldSpec { name: "include_paths", ty: crate::config::FieldType::PathArray,
                 affects_output: true, required: false,
                 doc: "Directories import statements are resolved against. Empty: the src_dirs" },
-            crate::config::FieldSpec { name: "descriptor_set", ty: crate::config::FieldType::String,
+            crate::config::FieldSpec { name: "descriptor_set", ty: crate::config::FieldType::Path,
                 affects_output: true, required: false,
                 doc: "Where to write the compiled FileDescriptorSet (protoc --descriptor_set_out). Empty: not written" },
         ],
