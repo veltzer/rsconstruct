@@ -33,6 +33,10 @@ pub struct Invocation<'a> {
     /// executes and a settled run updates it.
     sandbox: Arc<crate::sandbox::Slot>,
     read_trace: Option<Arc<crate::read_trace::Spec>>,
+    /// The graph being executed, for [`is_declared_output`](Self::is_declared_output).
+    /// Set by the executor; None outside a build's execution (a planner, a
+    /// sandboxed child, a test).
+    graph: Option<&'a parking_lot::RwLock<crate::graph::BuildGraph>>,
 }
 
 impl<'a> Invocation<'a> {
@@ -82,7 +86,32 @@ impl<'a> Invocation<'a> {
             tools,
             sandbox: Arc::new(crate::sandbox::Slot::new(sandbox)),
             read_trace: read_trace.map(Arc::new),
+            graph: None,
         }
+    }
+
+    /// This invocation, as part of executing `graph`.
+    pub const fn in_graph(
+        mut self,
+        graph: &'a parking_lot::RwLock<crate::graph::BuildGraph>,
+    ) -> Self {
+        self.graph = Some(graph);
+        self
+    }
+
+    /// Whether some product of the graph being executed owns `path`: it is
+    /// a declared output file, or it lies under a declared output
+    /// directory (`BuildGraph::owner_of`). A processor that inspects a
+    /// shared output directory after its tool ran (the mass generator's
+    /// plan-vs-build check) asks this to tell a neighbor's file from one
+    /// its tool wrote off-plan.
+    ///
+    /// The graph itself answers, as it is now: this used to be a set copied
+    /// into the build context before execution, a second copy that a graph
+    /// changed mid-build (re-analysis) would have left stale.
+    pub fn is_declared_output(&self, path: &Path) -> bool {
+        self.graph
+            .is_some_and(|graph| graph.read().owner_of(path).is_some())
     }
 
     /// This invocation without the declared-tools check, for a command the
@@ -94,6 +123,7 @@ impl<'a> Invocation<'a> {
             tools: None,
             sandbox: Arc::clone(&self.sandbox),
             read_trace: self.read_trace.clone(),
+            graph: self.graph,
         }
     }
 
@@ -156,6 +186,56 @@ impl std::ops::Deref for Invocation<'_> {
 mod tests {
     use super::*;
     use std::process::Command;
+
+    /// The graph answers who owns a path, as it stands when asked: a
+    /// declared file, anything under a declared output directory, and a
+    /// product added after the invocation was made.
+    #[test]
+    fn declared_outputs_are_asked_of_the_live_graph() {
+        let build = BuildContext::new();
+        let mut g = crate::graph::BuildGraph::new();
+        g.add_product(
+            vec!["a.md".into()],
+            vec!["_site/data/companies.json.gz".into()],
+            "site",
+            None,
+        )
+        .unwrap();
+        g.add_product_with(
+            vec!["logos.src".into()],
+            Vec::new(),
+            "logos",
+            None,
+            None,
+            vec!["_site/logos".into()],
+        )
+        .unwrap();
+        let graph = parking_lot::RwLock::new(g);
+        let ctx = Invocation::of_product(&build, None, None, None).in_graph(&graph);
+        assert!(ctx.is_declared_output(Path::new("_site/data/companies.json.gz")));
+        assert!(ctx.is_declared_output(Path::new("_site/logos/redhat.svg")));
+        assert!(ctx.is_declared_output(Path::new("_site/logos/deep/er.svg")));
+        assert!(!ctx.is_declared_output(Path::new("_site/logos-old/x.svg")));
+        assert!(!ctx.is_declared_output(Path::new("_site/en/index.html")));
+        assert!(
+            ctx.unchecked()
+                .is_declared_output(Path::new("_site/logos/a.svg"))
+        );
+
+        graph
+            .write()
+            .add_product(
+                vec!["en.md".into()],
+                vec!["_site/en/index.html".into()],
+                "late",
+                None,
+            )
+            .unwrap();
+        assert!(ctx.is_declared_output(Path::new("_site/en/index.html")));
+
+        let outside = Invocation::outside(&build);
+        assert!(!outside.is_declared_output(Path::new("_site/logos/a.svg")));
+    }
 
     /// The declared-tools check goes with the invocation onto a thread the
     /// processor starts itself. Kept in thread-locals it stayed behind on

@@ -263,6 +263,48 @@ impl Drop for FinishOnDrop<'_> {
     }
 }
 
+/// Run a batch of `count` products, and when the batch panics, run each
+/// product on its own instead, so that only a product whose own run
+/// panics fails.
+///
+/// A panic in a batch names no product: it happened somewhere in the
+/// processor's code for the whole chunk (reading the tool's report,
+/// usually). Failing every product of the chunk with it, as used to
+/// happen, blamed up to `batch_size` files for one file's trouble and hid
+/// what the others would have reported. Run singly, each product gets its
+/// own result, and the one that makes the processor panic is the one that
+/// fails, with the panic's message and its own name on it.
+///
+/// A batch of one is not run again: its panic is already that product's.
+fn isolate_batch_panic(
+    proc_name: &str,
+    count: usize,
+    batch: impl FnOnce() -> Vec<anyhow::Result<()>>,
+    single: impl Fn(usize) -> anyhow::Result<()>,
+    display: impl Fn(usize) -> String,
+) -> Vec<anyhow::Result<()>> {
+    let panic =
+        match errors::guard_panic(|| format!("[{proc_name}] batch of {count} products"), batch) {
+            Ok(results) => return results,
+            Err(e) => e,
+        };
+    if count == 1 {
+        return vec![Err(panic)];
+    }
+    crate::output::warn(&format!(
+        "{panic:#}; running its {count} products one at a time to find which one"
+    ));
+    (0..count)
+        .map(|index| {
+            errors::guard_panic(
+                || format!("[{proc_name}] {}", display(index)),
+                || single(index),
+            )
+            .and_then(|result| result)
+        })
+        .collect()
+}
+
 /// Remove existing output files before executing a product.
 ///
 /// Cache objects are stored read-only to prevent corruption via hardlinks.
@@ -404,13 +446,6 @@ impl Executor<'_> {
     ) -> Result<BuildStats> {
         let build_start = Instant::now();
         let order = graph.topological_sort()?;
-
-        // Processors that verify a shared output directory after their tool
-        // ran (mass generators) ask the context who owns a path; `execute`
-        // never sees the graph itself.
-        let (declared_files, declared_dirs) = graph.declared_outputs();
-        self.build_ctx
-            .set_declared_outputs(declared_files, declared_dirs);
 
         // Emit JSON build start event
         json_output::emit_build_start(order.len());
@@ -954,19 +989,20 @@ impl Executor<'_> {
     /// run for: the tools its processor declared, the sandbox its commands
     /// run in and the read trace they are watched under. Everything the
     /// processor runs for these products is handed this value.
-    fn invocation(
-        &self,
+    fn invocation<'i>(
+        &'i self,
         proc_name: &str,
         processor: &dyn crate::processor::Processor,
         items: &[&WorkItem],
-        object_store: &ObjectStore,
-    ) -> Invocation<'_> {
+        lctx: &'i LevelContext<'_>,
+    ) -> Invocation<'i> {
         Invocation::of_product(
             self.build_ctx,
             self.declared_tools(proc_name, processor),
-            self.sandbox_spec(proc_name, processor, items, object_store),
+            self.sandbox_spec(proc_name, processor, items, lctx.object_store),
             self.read_trace_spec(proc_name, processor, items),
         )
+        .in_graph(lctx.graph)
     }
 
     /// Execute one product: in this process, or in a sandboxed child for a
@@ -1124,7 +1160,7 @@ impl Executor<'_> {
         lctx: &LevelContext,
     ) -> Vec<anyhow::Result<()>> {
         let products: Vec<&Product> = build.iter().map(|item| &item.product).collect();
-        let invocation = self.invocation(proc_name, processor, covered, lctx.object_store);
+        let invocation = self.invocation(proc_name, processor, covered, lctx);
         let max_attempts = 1 + self.retry;
         let mut attempt = 1;
         loop {
@@ -1543,17 +1579,17 @@ impl Executor<'_> {
         let mut pending: Vec<usize> = (0..chunk.len()).collect();
         // A batched invocation may write the outputs of any product in
         // the chunk; retries re-run a subset, which the union covers.
-        let invocation = self.invocation(proc_name, processor, chunk, lctx.object_store);
+        let invocation = self.invocation(proc_name, processor, chunk, lctx);
         for attempt in 1..=max_attempts {
             let refs: Vec<&crate::graph::Product> =
                 pending.iter().map(|&i| product_refs[i]).collect();
-            let results = match errors::guard_panic(
-                || format!("[{proc_name}] batch of {} products", refs.len()),
+            let results = isolate_batch_panic(
+                proc_name,
+                refs.len(),
                 || self.execute_products(&invocation, proc_name, processor, &refs),
-            ) {
-                Ok(results) => results,
-                Err(e) => refs.iter().map(|_| Err(anyhow::anyhow!("{e:#}"))).collect(),
-            };
+                |index| self.execute_product(&invocation, proc_name, processor, refs[index]),
+                |index| self.product_display(refs[index]),
+            );
 
             // Validate batch returned correct number of results
             assert_eq!(
@@ -1851,12 +1887,8 @@ impl Executor<'_> {
                 let product_start = Instant::now();
                 let mut last_error = None;
                 let max_attempts = 1 + self.retry;
-                let invocation = self.invocation(
-                    &product.processor,
-                    processor.as_ref(),
-                    &[item],
-                    lctx.object_store,
-                );
+                let invocation =
+                    self.invocation(&product.processor, processor.as_ref(), &[item], lctx);
                 for attempt in 1..=max_attempts {
                     let outcome = errors::guard_panic(
                         || format!("[{}] {}", product.processor, self.product_display(product)),
@@ -2167,6 +2199,61 @@ mod tests {
     use super::*;
 
     /// `0` means the whole group in one chunk; an explicit size wins.
+    /// A batch that panics is run again product by product: the one whose
+    /// own run panics fails, with its name, and the others get the result
+    /// they would have had.
+    #[test]
+    fn a_panicking_batch_fails_only_the_product_that_panics() {
+        let results = isolate_batch_panic(
+            "check",
+            3,
+            || panic!("report line 7 is not a diagnostic"),
+            |index| match index {
+                0 => Ok(()),
+                1 => panic!("report line 7 is not a diagnostic"),
+                _ => Err(anyhow::anyhow!("b.py:3: unused import")),
+            },
+            |index| format!("file{index}.py"),
+        );
+        assert!(results[0].is_ok());
+        let panicked = format!("{:#}", results[1].as_ref().unwrap_err());
+        assert!(
+            panicked.contains("[check] file1.py") && panicked.contains("line 7"),
+            "{panicked}"
+        );
+        let failed = format!("{:#}", results[2].as_ref().unwrap_err());
+        assert_eq!(failed, "b.py:3: unused import");
+    }
+
+    /// A batch that does not panic is run once, and a batch of one is not
+    /// run a second time.
+    #[test]
+    fn a_batch_is_rerun_singly_only_after_a_panic_of_several() {
+        let singles = std::cell::Cell::new(0);
+        let count_single = |_: usize| {
+            singles.set(singles.get() + 1);
+            Ok(())
+        };
+        let results = isolate_batch_panic(
+            "check",
+            2,
+            || vec![Ok(()), Err(anyhow::anyhow!("no"))],
+            count_single,
+            |index| index.to_string(),
+        );
+        assert!(results[0].is_ok() && results[1].is_err());
+        let results = isolate_batch_panic(
+            "check",
+            1,
+            || panic!("boom"),
+            count_single,
+            |index| index.to_string(),
+        );
+        assert_eq!(results.len(), 1);
+        assert!(format!("{:#}", results[0].as_ref().unwrap_err()).contains("boom"));
+        assert_eq!(singles.get(), 0);
+    }
+
     #[test]
     fn batch_chunk_size_decision_table() {
         assert_eq!(batch_chunk_size(0, 7), 7, "0 means no limit");

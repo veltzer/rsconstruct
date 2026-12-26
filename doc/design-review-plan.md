@@ -22,21 +22,6 @@ not to do an item stays, with the reason.
 
 ## Follow-ups to the shipped fixes
 
-### Batch panics: external tools are not covered (finding 3)
-
-A panic is now caught per file for builtin checkers. A panic inside the
-batch of an external tool still fails the whole batch and copies the error
-to every product in it.
-
-### `is_declared_output` is a snapshot (finding 6)
-
-The graph now has one `owner_of(path)`. `BuildContext::is_declared_output`
-is still a separate set, filled from the graph before execution. It is
-correct today, but it is a second copy that can go stale if the graph
-changes during a build.
-
-Fix: have the build context ask the graph.
-
 ### `--json` does not cover every command (finding 13)
 
 A build, `watch` and the `clean` commands now report through `--json`. The

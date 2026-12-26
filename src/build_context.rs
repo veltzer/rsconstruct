@@ -1,5 +1,5 @@
 use redb::Database;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, RwLock};
@@ -58,16 +58,6 @@ pub struct BuildContext {
     /// `[build] inputs_changed_during_run == "warn"`: a product whose
     /// inputs changed while its tool ran is warned about, not failed.
     warn_on_inputs_changed: AtomicBool,
-    /// Every path some product of the current graph declares as an output.
-    /// Filled by the executor before the first product runs. A processor
-    /// that inspects a shared output directory after its tool ran (the
-    /// mass generator's plan-vs-build check) needs it to tell a neighbor's
-    /// declared file from a file its tool wrote off-plan — `execute` has no
-    /// other route to the graph.
-    pub(crate) declared_outputs: Mutex<HashSet<PathBuf>>,
-    /// Every product's declared output directories: a path under one of
-    /// them belongs to that product, whatever its name.
-    pub(crate) declared_output_dirs: Mutex<Vec<PathBuf>>,
     /// In-session memo of combined input checksums for large input lists.
     /// See `checksum::combined_input_checksum`.
     pub(crate) combined_memo: Mutex<crate::checksum::CombinedMemo>,
@@ -101,47 +91,9 @@ impl BuildContext {
             sandbox_by_default: AtomicBool::new(false),
             report_undeclared_reads: AtomicBool::new(false),
             warn_on_inputs_changed: AtomicBool::new(false),
-            declared_outputs: Mutex::new(HashSet::new()),
-            declared_output_dirs: Mutex::new(Vec::new()),
             combined_memo: Mutex::new(crate::checksum::CombinedMemo::default()),
             shell_flags: Mutex::new(HashMap::new()),
         }
-    }
-
-    /// Record the declared outputs of every product in the graph about to
-    /// be executed. Replaces any earlier set: a context outlives one graph
-    /// in watch mode.
-    pub(crate) fn set_declared_outputs(&self, paths: HashSet<PathBuf>, dirs: Vec<PathBuf>) {
-        *self
-            .declared_outputs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = paths;
-        *self
-            .declared_output_dirs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = dirs;
-    }
-
-    /// Whether some product of the current graph declares `path` as an output.
-    /// Whether some product owns `path`: it is a declared output file, or it
-    /// lies under a declared output directory. A step that writes a
-    /// directory of files (`output_dirs = ["_site/logos"]`) owns every file
-    /// in it, so a mass generator sharing `_site/` must not report them as
-    /// written off its plan when the two run at the same time.
-    pub fn is_declared_output(&self, path: &std::path::Path) -> bool {
-        if self
-            .declared_outputs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(path)
-        {
-            return true;
-        }
-        self.declared_output_dirs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .any(|dir| path.starts_with(dir))
     }
 
     pub(crate) fn set_execution_model(&self, model: crate::config::ExecutionModel) {
@@ -282,26 +234,6 @@ impl BuildContext {
 
     pub(crate) fn interrupt_receiver(&self) -> watch::Receiver<bool> {
         self.interrupt_rx.clone()
-    }
-}
-
-#[cfg(test)]
-mod declared_output_tests {
-    use super::*;
-    use std::path::Path;
-
-    #[test]
-    fn a_file_under_a_declared_output_dir_is_owned() {
-        let ctx = BuildContext::new();
-        ctx.set_declared_outputs(
-            HashSet::from([PathBuf::from("_site/data/companies.json.gz")]),
-            vec![PathBuf::from("_site/logos")],
-        );
-        assert!(ctx.is_declared_output(Path::new("_site/data/companies.json.gz")));
-        assert!(ctx.is_declared_output(Path::new("_site/logos/redhat.svg")));
-        assert!(ctx.is_declared_output(Path::new("_site/logos/deep/er.svg")));
-        assert!(!ctx.is_declared_output(Path::new("_site/logos-old/x.svg")));
-        assert!(!ctx.is_declared_output(Path::new("_site/en/index.html")));
     }
 }
 

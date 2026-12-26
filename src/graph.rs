@@ -1024,20 +1024,6 @@ impl BuildGraph {
             .find_map(|dir| self.output_dir_to_product.get(dir).copied())
     }
 
-    /// Every declared output file and every declared output directory of
-    /// the graph: what [`owner_of`](Self::owner_of) answers from, for the
-    /// build context a processor asks while it executes (it never sees the
-    /// graph).
-    pub fn declared_outputs(&self) -> (HashSet<PathBuf>, Vec<PathBuf>) {
-        (
-            self.products
-                .iter()
-                .flat_map(|p| p.outputs.iter().cloned())
-                .collect(),
-            self.output_dir_to_product.keys().cloned().collect(),
-        )
-    }
-
     /// Return every product id that lists `path` as an input. O(1) average — backed
     /// by a hashmap index. Returns an empty slice if the path is not an input to
     /// any product.
