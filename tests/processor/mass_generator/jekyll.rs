@@ -101,7 +101,7 @@ fn setup_site_with_generated_page(root: &Path) {
         root,
         "rsconstruct.toml",
         &format!(
-            "[processor.mass_generator.jekyll]\nsrc_dirs = [\".\"]\nruby = \"./fake-ruby.sh\"\ncommand = \"{}\"\nloose_manifest = true\n\n[processor.explicit.generic.extra]\ncommand = \"./gen.sh\"\ninputs = [\"site/extra.src\"]\noutput_files = [\"site/extra.md\"]\n",
+            "[processor.mass_generator.jekyll]\nsrc_dirs = [\".\"]\nruby = \"./fake-ruby.sh\"\ncommand = \"{}\"\nloose_manifest = true\nsandbox_writable = [\"plans.log\"]\n\n[processor.explicit.generic.extra]\ncommand = \"./gen.sh\"\ninputs = [\"site/extra.src\"]\noutput_files = [\"site/extra.md\"]\n",
             jekyll.display()
         ),
     );

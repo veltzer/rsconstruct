@@ -7,7 +7,7 @@ pub use policy::{BuildPolicy, IncrementalPolicy, ProductAction};
 use anyhow::Result;
 use indicatif::ProgressBar;
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -73,10 +73,14 @@ struct HandlerContext<'b> {
 }
 
 /// Prepared work for one wave of products that became ready together,
-/// split into batch and non-batch items.
+/// split into runs, batch groups and non-batch items.
 struct LevelWork {
     batch_groups: HashMap<String, Vec<WorkItem>>,
     non_batch_items: Vec<WorkItem>,
+    /// Per run with work to do (see `Processor::run_of`), its processor
+    /// and every product of it in the wave: the ones to build, and the
+    /// clean ones the tool run writes over.
+    runs: Vec<(String, Vec<WorkItem>)>,
 }
 
 impl LevelWork {
@@ -476,15 +480,14 @@ enum ProductState {
 /// on a checker's products, so holding them cannot hold up anything else,
 /// while a generator's products may feed each other.
 ///
-/// A mass generator's products are tied the other way: one tool run writes
-/// the files of all of them, the clean ones too, so a clean product's file
-/// is unlinked and rewritten while the run is in progress. Its dependents
-/// therefore wait for every product of its instance, not just for it —
-/// otherwise a consumer of a clean file starts the moment that product is
-/// skipped, and reads the file while the run has it removed. An instance
-/// whose products depend on each other, directly or through other
-/// products, keeps per-product release, since waiting for the whole
-/// instance would then be a deadlock.
+/// The products of one *run* are held the same way, for a different
+/// reason: one run of a mass generator's tool writes the files of all of
+/// them (`Processor::run_of`), so the run is one unit of work. It goes out
+/// in one wave, once every product of it is ready, and the executor runs
+/// the tool once for the wave. Unlike a checker's, a run's products have
+/// dependents; holding them is sound only when the runs, taken as single
+/// nodes, still form an acyclic graph, which [`ReadyTracker::check_runs`]
+/// verifies.
 struct ReadyTracker {
     unfinished_deps: Vec<usize>,
     state: Vec<ProductState>,
@@ -493,22 +496,23 @@ struct ReadyTracker {
     ready: BTreeSet<usize>,
     /// Handed out and not yet finished.
     in_flight: usize,
-    /// For a product of a held processor, the index of its group.
+    /// For a product of a held processor or of a run, the index of its
+    /// group.
     group: Vec<Option<usize>>,
     /// Per group, how many of its products still wait on a dependency.
     group_waiting: Vec<usize>,
-    /// For a product of a mass generator, the index of its instance's run.
-    run: Vec<Option<usize>>,
-    /// Per run, how many of its products have not finished.
-    run_left: Vec<usize>,
-    /// Per run, its products.
-    run_members: Vec<Vec<usize>>,
+    /// The groups from this index on are runs.
+    first_run: usize,
 }
 
 impl ReadyTracker {
     /// `held` names the processors whose products go out together, and
-    /// `whole_run` those whose products are released together.
-    fn new(graph: &BuildGraph, held: &HashSet<String>, whole_run: &HashSet<String>) -> Self {
+    /// `run_of` gives the run a product belongs to, if any.
+    fn new(
+        graph: &BuildGraph,
+        held: &HashSet<String>,
+        run_of: &dyn Fn(&crate::graph::Product) -> Option<String>,
+    ) -> Self {
         let count = graph.products().len();
         let mut group_of_processor: HashMap<&str, usize> = HashMap::new();
         let mut group: Vec<Option<usize>> = vec![None; count];
@@ -527,26 +531,18 @@ impl ReadyTracker {
                     .or_insert(next),
             );
         }
-        let mut members_of_processor: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-        for id in 0..count {
+        let first_run = group_of_processor.len();
+        let mut group_of_run: HashMap<(&str, String), usize> = HashMap::new();
+        for (id, slot) in group.iter_mut().enumerate() {
             let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
-            if whole_run.contains(&product.processor) {
-                members_of_processor
-                    .entry(product.processor.as_str())
-                    .or_default()
-                    .push(id);
+            if let Some(key) = run_of(product) {
+                let next = first_run + group_of_run.len();
+                *slot = Some(
+                    *group_of_run
+                        .entry((product.processor.as_str(), key))
+                        .or_insert(next),
+                );
             }
-        }
-        let mut run: Vec<Option<usize>> = vec![None; count];
-        let mut run_members: Vec<Vec<usize>> = Vec::new();
-        for members in members_of_processor.into_values() {
-            if Self::feeds_itself(graph, &members) {
-                continue;
-            }
-            for &id in &members {
-                run[id] = Some(run_members.len());
-            }
-            run_members.push(members);
         }
         let mut tracker = Self {
             unfinished_deps: vec![0; count],
@@ -554,40 +550,88 @@ impl ReadyTracker {
             ready: BTreeSet::new(),
             in_flight: 0,
             group,
-            group_waiting: vec![0; group_of_processor.len()],
-            run,
-            run_left: run_members.iter().map(Vec::len).collect(),
-            run_members,
+            group_waiting: vec![0; first_run + group_of_run.len()],
+            first_run,
         };
         tracker.recount(graph);
         tracker
     }
 
-    /// Whether some product of `members` depends, directly or through
-    /// other products, on another of them.
-    fn feeds_itself(graph: &BuildGraph, members: &[usize]) -> bool {
-        let member: HashSet<usize> = members.iter().copied().collect();
-        let mut seen: HashSet<usize> = HashSet::new();
-        let mut stack: Vec<usize> = members
-            .iter()
-            .flat_map(|&id| graph.get_dependents(id).iter().copied())
-            .collect();
-        while let Some(id) = stack.pop() {
-            if member.contains(&id) {
-                return true;
-            }
-            if seen.insert(id) {
-                stack.extend(graph.get_dependents(id).iter().copied());
-            }
-        }
-        false
+    /// The run `id` belongs to, as a group index.
+    fn run_of(&self, id: usize) -> Option<usize> {
+        self.group[id].filter(|&group| group >= self.first_run)
     }
 
-    /// Whether a product's dependents may count it as finished: it is done,
-    /// and so is every product of its run.
-    fn released(&self, id: usize) -> bool {
-        self.state[id] == ProductState::Done
-            && self.run[id].is_none_or(|run| self.run_left[run] == 0)
+    /// Check that every run can be dispatched as one unit: no product of a
+    /// run is an input of another product of the same run, and the graph
+    /// with each run taken as a single node has no cycle. Either would mean
+    /// the one tool run both feeds and consumes its own products, and the
+    /// hold on its products would never be released.
+    fn check_runs(&self, graph: &BuildGraph) -> Result<()> {
+        let count = self.state.len();
+        let describe = |id: usize| -> String {
+            let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
+            let file = product
+                .outputs
+                .first()
+                .or_else(|| product.inputs.first())
+                .map(|path| path.display().to_string())
+                .unwrap_or_default();
+            format!("[{}] {file}", product.processor)
+        };
+        // A run is node `count + run`; any other product is its own node.
+        let node = |id: usize| self.run_of(id).map_or(id, |run| count + run);
+        let mut waiting_on = vec![0usize; count + self.group_waiting.len()];
+        for id in 0..count {
+            for &dep in graph.get_dependencies(id) {
+                if self.run_of(id).is_some() && self.run_of(id) == self.run_of(dep) {
+                    anyhow::bail!(
+                        "{} is planned from {}, which the same run of its tool writes. \
+                         One run cannot read a file it has yet to write: plan it from the \
+                         files the tool reads",
+                        describe(id),
+                        describe(dep)
+                    );
+                }
+                waiting_on[node(id)] += 1;
+            }
+        }
+        if self.first_run == self.group_waiting.len() {
+            return Ok(());
+        }
+        let mut members: Vec<Vec<usize>> = vec![Vec::new(); self.group_waiting.len()];
+        for id in 0..count {
+            if let Some(run) = self.run_of(id) {
+                members[run].push(id);
+            }
+        }
+        let mut free: Vec<usize> = (0..count).filter(|&id| waiting_on[node(id)] == 0).collect();
+        let mut freed = vec![false; count];
+        while let Some(id) = free.pop() {
+            if std::mem::replace(&mut freed[id], true) {
+                continue;
+            }
+            for &dependent in graph.get_dependents(id) {
+                let n = node(dependent);
+                waiting_on[n] -= 1;
+                if waiting_on[n] == 0 {
+                    // The whole run is free once its last dependency is.
+                    match self.run_of(dependent) {
+                        Some(run) => free.extend(members[run].iter().copied()),
+                        None => free.push(dependent),
+                    }
+                }
+            }
+        }
+        if let Some(stuck) = (0..count).find(|&id| !freed[id] && self.run_of(id).is_some()) {
+            anyhow::bail!(
+                "the run that writes {} depends on its own products through other \
+                 processors, so the tool would have to run before its own inputs exist. \
+                 Break the cycle: one run of a tool writes all of its files at once",
+                describe(stuck)
+            );
+        }
+        Ok(())
     }
 
     /// Recompute every waiting product's count from the graph — after the
@@ -603,7 +647,7 @@ impl ReadyTracker {
             self.unfinished_deps[id] = graph
                 .get_dependencies(id)
                 .iter()
-                .filter(|&&dep| !self.released(dep))
+                .filter(|&&dep| self.state[dep] != ProductState::Done)
                 .count();
             if self.unfinished_deps[id] == 0 {
                 self.ready.insert(id);
@@ -638,35 +682,11 @@ impl ReadyTracker {
     }
 
     /// Record that a handed-out product finished; its dependents with no
-    /// unfinished dependency left become ready. The dependents of a run's
-    /// product wait for the run's last product. Returns the products of the
-    /// run this product was the last of, if it was: the caller settles the
-    /// run as a whole before anything it released is dispatched.
-    fn finish(&mut self, graph: &BuildGraph, id: usize) -> Option<Vec<usize>> {
+    /// unfinished dependency left become ready.
+    fn finish(&mut self, graph: &BuildGraph, id: usize) {
         debug_assert_eq!(self.state[id], ProductState::Dispatched);
         self.state[id] = ProductState::Done;
         self.in_flight -= 1;
-        match self.run[id] {
-            None => {
-                self.release(graph, id);
-                None
-            }
-            Some(run) => {
-                self.run_left[run] -= 1;
-                if self.run_left[run] != 0 {
-                    return None;
-                }
-                let members = std::mem::take(&mut self.run_members[run]);
-                for &member in &members {
-                    self.release(graph, member);
-                }
-                Some(members)
-            }
-        }
-    }
-
-    /// Count a finished product off its dependents.
-    fn release(&mut self, graph: &BuildGraph, id: usize) {
         for &dependent in graph.get_dependents(id) {
             if self.state[dependent] == ProductState::Waiting {
                 self.unfinished_deps[dependent] -= 1;
@@ -684,6 +704,15 @@ impl ReadyTracker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn no_runs(_: &crate::graph::Product) -> Option<String> {
+        None
+    }
+
+    /// Every product of the processor `site` is written by one run.
+    fn site_run(product: &crate::graph::Product) -> Option<String> {
+        (product.processor == "site").then(String::new)
+    }
 
     /// A product is ready the moment its own dependencies finish, whatever
     /// else is still running: in a diamond plus a slow independent chain,
@@ -714,7 +743,7 @@ mod tests {
             .unwrap();
         g.resolve_dependencies();
 
-        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &HashSet::new());
+        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &no_runs);
         assert_eq!(tracker.take_ready(), vec![top, slow]);
         tracker.finish(&g, top);
         assert_eq!(tracker.take_ready(), vec![left, right], "slow still runs");
@@ -746,7 +775,7 @@ mod tests {
             .unwrap();
         g.resolve_dependencies();
 
-        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &HashSet::new());
+        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &no_runs);
         assert_eq!(tracker.unfinished(), vec![first, second]);
         assert_eq!(tracker.take_ready(), vec![first]);
         assert_eq!(tracker.unfinished(), vec![first, second], "dispatched only");
@@ -774,7 +803,7 @@ mod tests {
         g.resolve_dependencies();
 
         // All three are ready while nothing links them.
-        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &HashSet::new());
+        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &no_runs);
         assert_eq!(
             tracker.ready.iter().copied().collect::<Vec<_>>(),
             vec![producer, blocker, consumer]
@@ -971,7 +1000,7 @@ mod tests {
             .unwrap();
         g.resolve_dependencies();
 
-        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &HashSet::new());
+        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &no_runs);
         let mut handed_out: Vec<usize> = Vec::new();
         loop {
             let wave = tracker.take_ready();
@@ -1009,7 +1038,7 @@ mod tests {
         g.resolve_dependencies();
 
         let held: HashSet<String> = ["check".to_string()].into();
-        let mut tracker = ReadyTracker::new(&g, &held, &HashSet::new());
+        let mut tracker = ReadyTracker::new(&g, &held, &no_runs);
         tracker.recount(&g);
         assert_eq!(
             tracker.take_ready(),
@@ -1029,11 +1058,10 @@ mod tests {
         assert_eq!(tracker.in_flight, 0);
     }
 
-    /// A mass generator's products are released together: the consumer of
-    /// `atom` (clean, skipped at once) waits for `page`, whose execution is
-    /// the tool run that rewrites `atom` too.
+    /// The products of a run go out together: `atom` is ready from the
+    /// start but waits for `page`, and the two are one wave.
     #[test]
-    fn ready_tracker_releases_a_mass_generator_run_together() {
+    fn ready_tracker_dispatches_a_run_as_one_wave() {
         let mut g = BuildGraph::new();
         let info = g
             .add_product(
@@ -1069,70 +1097,119 @@ mod tests {
             .unwrap();
         g.resolve_dependencies();
 
-        let whole_run: HashSet<String> = ["site".to_string()].into();
-        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &whole_run);
-        assert_eq!(tracker.take_ready(), vec![info, atom]);
-        tracker.finish(&g, atom);
-        assert_eq!(
-            tracker.take_ready(),
-            Vec::<usize>::new(),
-            "feed waits for the rest of the run"
-        );
-        tracker.finish(&g, info);
-        assert_eq!(tracker.take_ready(), vec![page]);
+        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &site_run);
+        tracker.check_runs(&g).unwrap();
+        assert_eq!(tracker.take_ready(), vec![info], "atom waits for page");
         tracker.recount(&g);
         assert_eq!(
             tracker.take_ready(),
             Vec::<usize>::new(),
             "a recount keeps the wait"
         );
-        tracker.finish(&g, page);
+        tracker.finish(&g, info);
+        assert_eq!(tracker.take_ready(), vec![atom, page]);
+        tracker.finish(&g, atom);
         assert_eq!(tracker.take_ready(), vec![feed]);
+        tracker.finish(&g, page);
         tracker.finish(&g, feed);
         assert_eq!(tracker.in_flight, 0);
     }
 
-    /// An instance whose products feed each other through another product
-    /// is released product by product, or `mid` and `last` would wait on
-    /// each other forever.
+    /// A run whose products feed each other through another product cannot
+    /// be one run of the tool, and is refused by name.
     #[test]
-    fn ready_tracker_does_not_tie_a_run_that_feeds_itself() {
+    fn a_run_that_feeds_itself_is_refused() {
         let mut g = BuildGraph::new();
-        let first = g
-            .add_product(
-                vec!["a.md".into()],
-                vec!["_site/a.html".into()],
-                "site",
-                None,
-            )
-            .unwrap();
-        let mid = g
-            .add_product(
-                vec!["_site/a.html".into()],
-                vec!["index.toml".into()],
-                "index",
-                None,
-            )
-            .unwrap();
-        let last = g
-            .add_product(
-                vec!["index.toml".into()],
-                vec!["_site/b.html".into()],
-                "site",
-                None,
-            )
-            .unwrap();
+        g.add_product(
+            vec!["a.md".into()],
+            vec!["_site/a.html".into()],
+            "site",
+            None,
+        )
+        .unwrap();
+        g.add_product(
+            vec!["_site/a.html".into()],
+            vec!["index.toml".into()],
+            "index",
+            None,
+        )
+        .unwrap();
+        g.add_product(
+            vec!["index.toml".into()],
+            vec!["_site/b.html".into()],
+            "site",
+            None,
+        )
+        .unwrap();
         g.resolve_dependencies();
 
-        let whole_run: HashSet<String> = ["site".to_string()].into();
-        let mut tracker = ReadyTracker::new(&g, &HashSet::new(), &whole_run);
-        assert_eq!(tracker.take_ready(), vec![first]);
-        tracker.finish(&g, first);
-        assert_eq!(tracker.take_ready(), vec![mid]);
-        tracker.finish(&g, mid);
-        assert_eq!(tracker.take_ready(), vec![last]);
-        tracker.finish(&g, last);
-        assert_eq!(tracker.in_flight, 0);
+        let tracker = ReadyTracker::new(&g, &HashSet::new(), &site_run);
+        let err = tracker.check_runs(&g).unwrap_err().to_string();
+        assert!(
+            err.contains("depends on its own products") && err.contains("[site] _site/"),
+            "{err}"
+        );
+    }
+
+    /// A product planned from another file of the same run is refused too.
+    #[test]
+    fn a_run_product_planned_from_its_own_run_is_refused() {
+        let mut g = BuildGraph::new();
+        g.add_product(
+            vec!["a.md".into()],
+            vec!["_site/a.html".into()],
+            "site",
+            None,
+        )
+        .unwrap();
+        g.add_product(
+            vec!["_site/a.html".into()],
+            vec!["_site/b.html".into()],
+            "site",
+            None,
+        )
+        .unwrap();
+        g.resolve_dependencies();
+
+        let tracker = ReadyTracker::new(&g, &HashSet::new(), &site_run);
+        let err = tracker.check_runs(&g).unwrap_err().to_string();
+        assert!(
+            err.contains("[site] _site/b.html is planned from [site] _site/a.html"),
+            "{err}"
+        );
+    }
+
+    /// Two runs that do not feed each other, and a run fed by an ordinary
+    /// product, pass the check.
+    #[test]
+    fn independent_runs_pass_the_check() {
+        let mut g = BuildGraph::new();
+        g.add_product(vec!["x".into()], vec!["gen.md".into()], "gen", None)
+            .unwrap();
+        g.add_product(
+            vec!["gen.md".into()],
+            vec!["_site/a.html".into()],
+            "site",
+            None,
+        )
+        .unwrap();
+        g.add_product(
+            vec!["b.md".into()],
+            vec!["_site/b.html".into()],
+            "site",
+            None,
+        )
+        .unwrap();
+        g.add_product(
+            vec!["_site/b.html".into()],
+            vec!["b.min".into()],
+            "min",
+            None,
+        )
+        .unwrap();
+        g.resolve_dependencies();
+        let tracker = ReadyTracker::new(&g, &HashSet::new(), &site_run);
+        tracker.check_runs(&g).unwrap();
     }
 
     /// Only direct dependencies count as failed here — transitive failure

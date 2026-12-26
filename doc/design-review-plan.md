@@ -15,41 +15,18 @@ not to do an item stays, with the reason.
 
 ## Suggested order
 
-1. The mass generator follow-up. It is the one item that leaves a known
-   wrong result in place.
+1. Move the fleet to the new release. Until then no shipped fix is in use
+   outside this repository.
 2. The other follow-ups. Each is a limit of a fix that shipped.
 3. The opportunities, as time allows.
 
 ## Follow-ups to the shipped fixes
-
-### Mass generators: one run is still not one unit (finding 5)
-
-The shipped fix evicts session checksums for every file a mass generator run
-rewrote. That is the minimal version. Two problems remain:
-
-- A tool that writes different bytes for an unchanged product on every run
-  still makes its consumer rebuild on the next build, and a product can flap
-  between restored and rebuilt.
-- `--retry` does nothing for mass generators.
-
-Fix: model "one action, N products" directly. `OnceTool`,
-`replaces_own_outputs` and `declare_replaced_outputs` all exist to
-compensate for the missing concept and would go away.
 
 ### Batch panics: external tools are not covered (finding 3)
 
 A panic is now caught per file for builtin checkers. A panic inside the
 batch of an external tool still fails the whole batch and copies the error
 to every product in it.
-
-### Planners still run unsandboxed (finding 10)
-
-The generic, sphinx, jekyll and zola planners now run through
-`run_command_capture`, so an interrupt stops them and `command_timeout_secs`
-bounds them. They still run outside the sandbox and outside the declared-tool
-check, because they run during discovery, where no product exists yet.
-
-Fix: give discovery a sandbox of its own, declared by the processor.
 
 ### `is_declared_output` is a snapshot (finding 6)
 

@@ -1199,21 +1199,6 @@ pub trait Processor: Sync + Send {
         Discovery::WholeIndex
     }
 
-    /// Whether this processor replaces its products' stale outputs itself
-    /// when its tool runs.
-    ///
-    /// The executor removes a product's outputs right before it restores or
-    /// rebuilds (a restored output may be a read-only hardlink the tool
-    /// cannot write over). That is wrong for a processor whose single tool
-    /// run writes the outputs of many products — the mass generators: the
-    /// run writes every planned file while executing the first product,
-    /// and removing the next product's outputs at its dispatch would delete
-    /// what the run just wrote. Such a processor must itself clear every
-    /// file before writing it, and returns true.
-    fn replaces_own_outputs(&self) -> bool {
-        false
-    }
-
     /// Discover products for clean operation (outputs only, skip expensive dependency scanning).
     fn discover_for_clean(
         &self,
@@ -1252,6 +1237,28 @@ pub trait Processor: Sync + Send {
     /// Only called when the plugin's `supports_batch` flag is true AND the
     /// user config has `batch = true`.
     fn execute_batch(&self, ctx: &Invocation<'_>, products: &[&Product]) -> Vec<Result<()>> {
+        products.iter().map(|p| self.execute(ctx, p)).collect()
+    }
+
+    /// The tool run that writes `product`, for a processor whose one run
+    /// of its tool writes the outputs of many products (the mass
+    /// generators): a key, the same for every product one run writes and
+    /// different between runs. None, the default, for a processor that
+    /// runs its tool for each product (or batch) on its own.
+    ///
+    /// A run is one unit of work. The executor dispatches its products
+    /// together, once every one of them is ready, and runs the tool at most
+    /// once for them through [`execute_run`](Self::execute_run). The run's
+    /// products whose inputs did not change keep their cached outputs,
+    /// whatever the tool wrote over them.
+    fn run_of(&self, _product: &Product) -> Option<String> {
+        None
+    }
+
+    /// Run the tool once for `products`, all of one run (see
+    /// [`run_of`](Self::run_of)): the products of it that need building.
+    /// One result per product, in order.
+    fn execute_run(&self, ctx: &Invocation<'_>, products: &[&Product]) -> Vec<Result<()>> {
         products.iter().map(|p| self.execute(ctx, p)).collect()
     }
 

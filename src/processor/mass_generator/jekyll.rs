@@ -8,9 +8,9 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, fresh_staging_dir, fresh_state_dir,
-    install_staged, plan_cache_path, plan_input_checksum, read_plan_cache, remove_dir_if_present,
-    require_planned_output, resolve_dep_inputs_and_auto, write_plan_cache,
+    PlannedOutput, add_planned_products, fresh_staging_dir, fresh_state_dir, install_staged,
+    plan_cache_path, plan_input_checksum, read_plan_cache, remove_dir_if_present,
+    resolve_dep_inputs_and_auto, run_results, write_plan_cache,
 };
 use crate::config::{StandardConfig, output_config_hash};
 use crate::file_index::FileIndex;
@@ -57,8 +57,9 @@ end
 
 # The `jekyll build` arguments that decide which files are written. The
 # build gets them all; the plan has to see these, or it predicts a site the
-# build does not produce.
-overrides = {}
+# build does not produce. The disk cache is off, as it is for the build:
+# planning writes nothing into the site.
+overrides = { "disable_disk_cache" => true }
 build_args = ARGV[3..] || []
 until build_args.empty?
   arg = build_args.shift
@@ -145,7 +146,6 @@ pub struct JekyllProcessor {
     /// writing a page into the site — and a site whose inputs changed is
     /// planned again; one whose inputs are the same keeps its plan.
     plans: Mutex<BTreeMap<PathBuf, CachedSitePlan>>,
-    runs: Mutex<BTreeMap<PathBuf, Arc<OnceTool>>>,
 }
 
 /// A site's plan and the sorted inputs it was computed from.
@@ -165,17 +165,7 @@ impl JekyllProcessor {
         Self {
             config,
             plans: Mutex::new(BTreeMap::new()),
-            runs: Mutex::new(BTreeMap::new()),
         }
-    }
-
-    fn run_guard(&self, config_yml: &Path) -> Arc<OnceTool> {
-        let mut guard = self.runs.lock();
-        Arc::clone(
-            guard
-                .entry(config_yml.to_path_buf())
-                .or_insert_with(|| Arc::new(OnceTool::new())),
-        )
     }
 
     fn plan_site(
@@ -247,6 +237,10 @@ impl JekyllProcessor {
         Ok(crate::checksum::hash_parts(&refs))
     }
 
+    /// Run the planner in a fresh scratch directory and return what it
+    /// printed. It runs during discovery, before any product exists, as a
+    /// planner: in the processor's sandbox, writing only its scratch
+    /// directory.
     fn run_planner(
         &self,
         ctx: &crate::build_context::BuildContext,
@@ -272,8 +266,15 @@ impl JekyllProcessor {
             source_arg.display(),
             scratch.display()
         );
-        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
-            .with_context(|| format!("Failed to run {what}"))?;
+        let planner = crate::invocation::Invocation::of_planner(
+            ctx,
+            cache_id,
+            &self.config.standard,
+            self.required_tools(),
+            std::slice::from_ref(&scratch),
+        );
+        let output =
+            run_command_capture(&planner, &cmd).with_context(|| format!("Failed to run {what}"))?;
         remove_dir_if_present(&scratch)?;
         check_command_output(&output, &what)?;
         String::from_utf8(output.stdout).with_context(|| format!("{what} printed non-UTF-8 output"))
@@ -379,10 +380,6 @@ impl Processor for JekyllProcessor {
         crate::processor::ProcessorBase::config_json(&self.config)
     }
 
-    fn replaces_own_outputs(&self) -> bool {
-        true
-    }
-
     fn auto_detect(&self, file_index: &FileIndex) -> bool {
         !file_index.scan(&self.config.standard, true).is_empty()
     }
@@ -425,13 +422,23 @@ impl Processor for JekyllProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let config_yml = product.primary_input();
-        let instance_name = &product.processor;
-        let guard = self.run_guard(config_yml);
-        guard.run(&self.config.standard.command, || {
-            self.execute_jekyll(ctx, config_yml, instance_name)
-        })?;
-        require_planned_output(product, &self.config.standard.command)
+        super::run_alone(self, ctx, product)
+    }
+
+    /// One run per manifest writes every file planned from it.
+    fn run_of(&self, product: &Product) -> Option<String> {
+        Some(product.primary_input().display().to_string())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let first = products[0];
+        let anchor = first.primary_input();
+        let run = self.execute_jekyll(ctx, anchor, &first.processor);
+        run_results(run, products, &self.config.standard.command)
     }
 }
 

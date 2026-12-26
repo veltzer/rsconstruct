@@ -20,9 +20,9 @@ use std::process::Command;
 use std::sync::Arc;
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_staging_dir, fresh_state_dir,
-    install_staged, plan_cache_path, read_plan_cache, remove_dir_if_present,
-    require_planned_output, write_plan_cache,
+    PlannedOutput, add_planned_products, files_under, fresh_staging_dir, fresh_state_dir,
+    install_staged, plan_cache_path, read_plan_cache, remove_dir_if_present, run_results,
+    write_plan_cache,
 };
 use crate::config::{StandardConfig, checksum_fields_of, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
@@ -209,7 +209,6 @@ struct PlanFile {
 pub struct SphinxProcessor {
     config: SphinxConfig,
     plan: Mutex<Option<Arc<Plan>>>,
-    tool_run: OnceTool,
 }
 
 impl SphinxProcessor {
@@ -230,7 +229,6 @@ impl SphinxProcessor {
         Ok(Self {
             config,
             plan: Mutex::new(None),
-            tool_run: OnceTool::new(),
         })
     }
 
@@ -330,7 +328,9 @@ impl SphinxProcessor {
     }
 
     /// Run the planner in a fresh scratch directory and return what it
-    /// printed. It runs outside any product (during discovery).
+    /// printed. It runs during discovery, before any product exists, as a
+    /// planner: in the processor's sandbox, writing only its scratch
+    /// directory.
     fn run_planner(
         &self,
         ctx: &crate::build_context::BuildContext,
@@ -348,8 +348,15 @@ impl SphinxProcessor {
             self.config.root,
             scratch.display()
         );
-        let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
-            .with_context(|| format!("Failed to run {what}"))?;
+        let planner = crate::invocation::Invocation::of_planner(
+            ctx,
+            instance_name,
+            &self.config.standard,
+            self.required_tools(),
+            std::slice::from_ref(&scratch),
+        );
+        let output =
+            run_command_capture(&planner, &cmd).with_context(|| format!("Failed to run {what}"))?;
         remove_dir_if_present(&scratch)?;
         check_command_output(&output, &what)?;
         String::from_utf8(output.stdout).with_context(|| format!("{what} printed non-UTF-8 output"))
@@ -465,17 +472,21 @@ impl Processor for SphinxProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let instance_name = &product.processor;
-        self.tool_run.run(&self.config.standard.command, || {
-            self.run_tool(ctx, instance_name)
-        })?;
-        require_planned_output(product, &self.config.standard.command)
+        super::run_alone(self, ctx, product)
     }
 
-    /// `run_tool` builds into a staging directory and unlinks each planned
-    /// file before moving Sphinx's version into place.
-    fn replaces_own_outputs(&self) -> bool {
-        true
+    /// One run of the tool writes every planned file of the instance.
+    fn run_of(&self, _product: &Product) -> Option<String> {
+        Some(String::new())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let run = self.run_tool(ctx, &products[0].processor);
+        run_results(run, products, &self.config.standard.command)
     }
 
     fn config_json(&self) -> Option<String> {

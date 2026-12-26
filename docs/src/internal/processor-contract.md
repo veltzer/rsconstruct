@@ -29,9 +29,12 @@ report on them.
 
 `discover()` receives the `BuildContext` and an `instance_name` parameter.
 A processor that must run a command to plan its products (the mass
-generators' planners) runs it with `run_command_capture(&Invocation::outside(ctx), ..)`,
-never with a spawn of its own: that is what makes an interrupt stop it and
-`[build] command_timeout_secs` bound it. `instance_name` identifies the processor
+generators' planners) runs it with
+`run_command_capture(&Invocation::of_planner(..), ..)`, never with a spawn
+of its own: that is what makes an interrupt stop it, `[build]
+command_timeout_secs` bound it, and the processor's sandbox hold it. A
+planner may write only the scratch directories it names; anything else it
+changes in the project fails discovery, as it would fail a product. `instance_name` identifies the processor
 instance (e.g., `"ruff"` or `"script.lint_a"` for multi-instance processors).
 Use this name when calling `graph.add_product()` — do not use hardcoded
 processor type constants.

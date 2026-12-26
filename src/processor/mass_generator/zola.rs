@@ -19,8 +19,8 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_staging_dir, install_staged,
-    relative_slash_path, require_planned_output,
+    PlannedOutput, add_planned_products, files_under, fresh_staging_dir, install_staged,
+    relative_slash_path, run_results,
 };
 use crate::config::{StandardConfig, checksum_fields_of, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
@@ -76,7 +76,6 @@ struct Plan {
 pub struct ZolaProcessor {
     config: ZolaConfig,
     plan: Mutex<Option<Arc<Plan>>>,
-    tool_run: OnceTool,
 }
 
 /// Mark `path` as an output zola renders from the site's sources.
@@ -89,7 +88,6 @@ impl ZolaProcessor {
         Self {
             config,
             plan: Mutex::new(None),
-            tool_run: OnceTool::new(),
         }
     }
 
@@ -107,7 +105,14 @@ impl ZolaProcessor {
         if let Some(plan) = guard.as_ref() {
             return Ok(Arc::clone(plan));
         }
-        check_zola_version(ctx, &self.config.standard.command)?;
+        let planner = crate::invocation::Invocation::of_planner(
+            ctx,
+            instance_name,
+            &self.config.standard,
+            self.required_tools(),
+            &[],
+        );
+        check_zola_version(&planner, &self.config.standard.command)?;
         // The one build flag that changes which files exist. The plan
         // must follow it: planned without drafts and built with them, the
         // build wrote pages the plan check then refused.
@@ -184,10 +189,10 @@ impl ZolaProcessor {
 }
 
 /// `zola --version` must print exactly the version this planner models.
-fn check_zola_version(ctx: &crate::build_context::BuildContext, command: &str) -> Result<()> {
+fn check_zola_version(ctx: &crate::invocation::Invocation<'_>, command: &str) -> Result<()> {
     let mut cmd = Command::new(command);
     cmd.arg("--version");
-    let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), &cmd)
+    let output = run_command_capture(ctx, &cmd)
         .with_context(|| format!("Failed to run {}", format_command(&cmd)))?;
     check_command_output(&output, format_args!("{}", format_command(&cmd)))?;
     let printed = String::from_utf8_lossy(&output.stdout);
@@ -1560,17 +1565,21 @@ impl Processor for ZolaProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let instance_name = &product.processor;
-        self.tool_run.run(&self.config.standard.command, || {
-            self.run_tool(ctx, instance_name)
-        })?;
-        require_planned_output(product, &self.config.standard.command)
+        super::run_alone(self, ctx, product)
     }
 
-    /// `run_tool` builds into a staging directory and unlinks each planned
-    /// file before moving zola's version into place.
-    fn replaces_own_outputs(&self) -> bool {
-        true
+    /// One run of the tool writes every planned file of the instance.
+    fn run_of(&self, _product: &Product) -> Option<String> {
+        Some(String::new())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let run = self.run_tool(ctx, &products[0].processor);
+        run_results(run, products, &self.config.standard.command)
     }
 
     fn config_json(&self) -> Option<String> {

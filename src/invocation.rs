@@ -36,12 +36,36 @@ pub struct Invocation<'a> {
 }
 
 impl<'a> Invocation<'a> {
-    /// A command that belongs to no product: a planner run during
-    /// discovery, a tool probe, an install. It runs natively, untraced and
-    /// with no tool check, but under the build's interrupt handling and
-    /// command timeout like any other.
+    /// A command that belongs to no product and no processor: a tool
+    /// probe, an install, an analyzer's scan. It runs natively, untraced
+    /// and with no tool check, but under the build's interrupt handling
+    /// and command timeout like any other.
     pub fn outside(build: &'a BuildContext) -> Self {
         Self::of_product(build, None, None, None)
+    }
+
+    /// A planner: a command the processor instance `label` runs during
+    /// discovery to learn what its products are. No product exists yet, so
+    /// it has a sandbox of its own, made from what the processor declares:
+    /// its config (`standard`: execution model, `sandbox_writable`,
+    /// network) and its `tools`, which are checked like a product's. It
+    /// may write beneath `scratch`, the directories rsconstruct gave it,
+    /// and nowhere else in the project.
+    pub fn of_planner(
+        build: &'a BuildContext,
+        label: &str,
+        standard: &crate::config::StandardConfig,
+        tools: Vec<String>,
+        scratch: &[PathBuf],
+    ) -> Self {
+        let sandbox = crate::sandbox::spec_for_planner(
+            standard,
+            build.execution_model(),
+            label,
+            scratch,
+            &tools,
+        );
+        Self::of_product(build, Some(tools), sandbox, None)
     }
 
     /// The invocation of a product (or batch) of a processor that declared
@@ -118,16 +142,6 @@ impl<'a> Invocation<'a> {
     pub fn allow_output_dirs(&self, dirs: &[PathBuf]) {
         self.sandbox.allow_output_dirs(dirs);
     }
-
-    /// Declare `paths` as outputs of the product and have the sandbox
-    /// remove the previous copies inside its overlay before the tool
-    /// starts, if it runs sandboxed. For a tool that writes the files of
-    /// many products in one run (a mass generator's planned outputs): the
-    /// run is one product's, but it rewrites them all. Returns false
-    /// natively, where the caller removes the old copies itself.
-    pub fn declare_replaced_outputs(&self, paths: &[&Path]) -> bool {
-        self.sandbox.declare_replaced_outputs(paths)
-    }
 }
 
 impl std::ops::Deref for Invocation<'_> {
@@ -196,7 +210,6 @@ mod tests {
             let output =
                 crate::processor::run_command_capture(&ctx, &Command::new("false")).unwrap();
             assert!(!output.status.success());
-            assert!(!ctx.declare_replaced_outputs(&[Path::new("a")]));
         }
     }
 }

@@ -2,6 +2,10 @@
 //! advance which files those will be. Each planned file becomes a product of
 //! its own; the tool runs at most once per build.
 //!
+//! The run is a unit of its own: a processor names the run each product
+//! belongs to (`Processor::run_of`) and the executor dispatches the run's
+//! products together, once all of them are ready (`Processor::execute_run`).
+//!
 //! `generic` gets the plan from a `predict_command` the tool provides; `zola`
 //! computes it natively from the site's sources; `sphinx` asks Sphinx itself.
 //! What they share — turning a plan into products, running the tool once,
@@ -22,7 +26,6 @@ mod uv;
 mod zola;
 
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -38,47 +41,35 @@ pub struct PlannedOutput {
     pub sources: Vec<PathBuf>,
 }
 
-/// Whether this build has already run the tool, and how it went. Every
-/// product of an instance asks before executing, so the tool runs at most
-/// once per build and a failure is reported once per product instead of
-/// re-running a build that just failed.
-enum ToolRun {
-    NotRun,
-    Succeeded,
-    Failed(String),
-}
-
-/// The once-per-build guard around a mass generator's tool run.
-pub struct OnceTool {
-    state: Mutex<ToolRun>,
-}
-
-impl OnceTool {
-    pub const fn new() -> Self {
-        Self {
-            state: Mutex::new(ToolRun::NotRun),
+/// The results of one tool run, for the products it was run for: the run's
+/// error for each of them when it failed, and otherwise whether each
+/// product's planned file is there (see [`require_planned_output`]).
+pub fn run_results(run: Result<()>, products: &[&Product], tool: &str) -> Vec<Result<()>> {
+    match run {
+        Ok(()) => products
+            .iter()
+            .map(|product| require_planned_output(product, tool))
+            .collect(),
+        Err(e) => {
+            let message = format!("{e:#}");
+            products
+                .iter()
+                .map(|_| Err(anyhow::anyhow!("{message}")))
+                .collect()
         }
     }
+}
 
-    /// Run `run` if this build has not yet; replay the earlier outcome if it
-    /// has. Serialized on the guard, so concurrent products of one instance
-    /// cannot start the tool twice. `tool` names it in the replayed error.
-    pub fn run(&self, tool: &str, run: impl FnOnce() -> Result<()>) -> Result<()> {
-        let mut state = self.state.lock();
-        match &*state {
-            ToolRun::Succeeded => return Ok(()),
-            ToolRun::Failed(msg) => {
-                anyhow::bail!("{tool} already failed earlier in this build: {msg}")
-            }
-            ToolRun::NotRun => {}
-        }
-        let result = run();
-        *state = match &result {
-            Ok(()) => ToolRun::Succeeded,
-            Err(e) => ToolRun::Failed(format!("{e:#}")),
-        };
-        result
-    }
+/// `Processor::execute` for a processor whose tool run writes many
+/// products: the run, for this one product. The executor never asks for
+/// it (it dispatches a run as one unit, see `Processor::run_of`); it is
+/// what the trait's single-product entry point means here.
+pub fn run_alone(
+    processor: &dyn crate::processor::Processor,
+    ctx: &crate::invocation::Invocation<'_>,
+    product: &Product,
+) -> Result<()> {
+    processor.execute_run(ctx, &[product]).remove(0)
 }
 
 /// The config's `dep_inputs` and `dep_auto` resolved to paths, for the mass

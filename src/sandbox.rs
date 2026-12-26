@@ -164,17 +164,6 @@ impl Slot {
         }
     }
 
-    /// See [`Invocation::declare_replaced_outputs`](crate::invocation::Invocation::declare_replaced_outputs).
-    pub fn declare_replaced_outputs(&self, paths: &[&Path]) -> bool {
-        self.spec().as_mut().is_some_and(|spec| {
-            for path in paths {
-                spec.outputs.push(path.to_path_buf());
-                spec.stale.push(path.to_path_buf());
-            }
-            true
-        })
-    }
-
     /// See [`Invocation::allow_output_dirs`](crate::invocation::Invocation::allow_output_dirs).
     pub fn allow_output_dirs(&self, dirs: &[PathBuf]) {
         if let Some(spec) = self.spec().as_mut() {
@@ -401,6 +390,40 @@ pub fn spec_for(
         writable: writable_for(standard, tools),
         stale: Vec::new(),
     })
+}
+
+/// The spec for a planner: a command the processor `label` runs during
+/// discovery to learn what its products are, before any product exists.
+/// It declares no output file. `scratch` names the directories rsconstruct
+/// gave it to write into, and beyond those it may write only what a
+/// product of the processor may (`sandbox_writable`, the network): a
+/// planner that changes the project tree is refused like any tool. `None`
+/// when the processor runs natively.
+pub fn spec_for_planner(
+    standard: &StandardConfig,
+    build_default: ExecutionModel,
+    label: &str,
+    scratch: &[PathBuf],
+    tools: &[String],
+) -> Option<Spec> {
+    is_sandboxed(standard, build_default).then(|| planner_spec(standard, label, scratch, tools))
+}
+
+/// What a planner may change (see [`spec_for_planner`]).
+fn planner_spec(
+    standard: &StandardConfig,
+    label: &str,
+    scratch: &[PathBuf],
+    tools: &[String],
+) -> Spec {
+    Spec {
+        label: label.to_string(),
+        outputs: Vec::new(),
+        output_dirs: scratch.to_vec(),
+        network: network_for(standard, tools),
+        writable: writable_for(standard, tools),
+        stale: Vec::new(),
+    }
 }
 
 // ─── Builtin processors ──────────────────────────────────────────────────────
@@ -1698,6 +1721,28 @@ mod tests {
     /// Removing a stale output is rsconstruct's own first step, so it is
     /// never reported as undeclared.
     #[test]
+    fn a_planner_may_write_its_scratch_and_nothing_else_in_the_project() {
+        let standard = StandardConfig {
+            sandbox_writable: vec!["plans.log".to_string()],
+            ..StandardConfig::default()
+        };
+        let scratch = PathBuf::from(".rsconstruct/mass_generator/site.plan");
+        let spec = planner_spec(&standard, "site", std::slice::from_ref(&scratch), &[]);
+        assert!(spec.outputs.is_empty() && spec.stale.is_empty());
+        let mut run = run_with(&[], &[]);
+        run.writable = spec
+            .writable
+            .iter()
+            .map(|entry| Writable::parse(entry).unwrap())
+            .collect();
+        run.spec = spec;
+        assert!(run.declares(&scratch.join("doctrees/index.doctree")));
+        assert!(run.declares(Path::new("plans.log")));
+        assert!(!run.declares(Path::new("_site/index.html")));
+        assert!(!run.declares(Path::new("docs/.jekyll-cache/x")));
+    }
+
+    #[test]
     fn stale_outputs_may_be_removed() {
         let mut run = run_with(&[], &[]);
         assert!(!run.declares(Path::new("old/out.html")));
@@ -1727,18 +1772,6 @@ mod tests {
         assert_eq!(settle(false), [PathBuf::from("out/old")]);
         let none: Vec<PathBuf> = Vec::new();
         assert_eq!(settle(true), none);
-    }
-
-    /// A run that rewrites other products' files declares them and leaves
-    /// their removal to the overlay; natively there is nothing to declare.
-    #[test]
-    fn replaced_outputs_are_declared_and_removed_in_the_overlay() {
-        assert!(!Slot::new(None).declare_replaced_outputs(&[Path::new("_site/a.html")]));
-        let slot = Slot::new(Some(run_with(&["_site/a.html"], &[]).spec));
-        assert!(slot.declare_replaced_outputs(&[Path::new("_site/b.html")]));
-        let spec = slot.current().unwrap();
-        assert!(spec.outputs.contains(&PathBuf::from("_site/b.html")));
-        assert_eq!(spec.stale, [PathBuf::from("_site/b.html")]);
     }
 
     /// A removed or replaced directory is judged by the real files it held:

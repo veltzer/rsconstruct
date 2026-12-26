@@ -279,11 +279,16 @@ products' outputs.
 - **One spawn point.** `processor::run_command_inner` asks
   `sandbox::prepare` to wrap the command and calls `Run::finish` once the
   tool exited. Every product tool run goes through it. The sphinx,
-  jekyll, generic and zola planners run during discovery, outside any
-  product, as do version probes, `doctor` and `tool install`: they go
-  through the same spawn point with `Invocation::outside`, which carries
-  no spec, so they run natively by design (but under the interrupt
-  handling and command timeout like everything else).
+  jekyll, generic and zola planners run during discovery, before any
+  product exists; they get a spec of their own (`spec_for_planner`,
+  through `Invocation::of_planner`): no output file, the planner's
+  scratch directory as its one output directory, and the processor's
+  `sandbox_writable` and network. A planner that writes into the project
+  is refused like any tool. Version probes, `doctor` and `tool install`
+  belong to no processor: they go through the same spawn point with
+  `Invocation::outside`, which carries no spec, so they run natively by
+  design (but under the interrupt handling and command timeout like
+  everything else).
 - **Preflight.** `check_required_tools` requires `bwrap` when any enabled
   processor resolves to the sandbox, builtins included (a sandboxed builtin
   runs in a child inside bwrap). `tool install machine` installs `bwrap`

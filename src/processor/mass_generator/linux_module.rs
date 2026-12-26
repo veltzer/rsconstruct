@@ -1,17 +1,16 @@
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fmt::Write;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, fresh_staging_dir, install_staged,
-    require_planned_output, resolve_dep_inputs_and_auto,
+    PlannedOutput, add_planned_products, fresh_staging_dir, install_staged,
+    resolve_dep_inputs_and_auto, run_results,
 };
 use crate::config::{StandardConfig, output_config_hash};
 use crate::file_index::FileIndex;
@@ -82,7 +81,6 @@ pub struct LinuxModuleProcessor {
     /// guard run after discovery). Before discovery it can only know the
     /// defaults.
     manifest_tools: Mutex<Option<ManifestTools>>,
-    runs: Mutex<BTreeMap<PathBuf, Arc<OnceTool>>>,
 }
 
 impl LinuxModuleProcessor {
@@ -90,17 +88,7 @@ impl LinuxModuleProcessor {
         Self {
             config,
             manifest_tools: Mutex::new(None),
-            runs: Mutex::new(BTreeMap::new()),
         }
-    }
-
-    fn run_guard(&self, yaml_path: &Path) -> Arc<OnceTool> {
-        let mut guard = self.runs.lock();
-        Arc::clone(
-            guard
-                .entry(yaml_path.to_path_buf())
-                .or_insert_with(|| Arc::new(OnceTool::new())),
-        )
     }
 
     /// Parse a linux-module.yaml file.
@@ -393,10 +381,6 @@ impl Processor for LinuxModuleProcessor {
         crate::processor::ProcessorBase::config_json(&self.config)
     }
 
-    fn replaces_own_outputs(&self) -> bool {
-        true
-    }
-
     /// After discovery: the `make` of every discovered manifest, `uname`
     /// when any of them leaves `kdir` unset, then the config's
     /// `required_tools`. Before discovery the manifests are unread, and the
@@ -478,15 +462,28 @@ impl Processor for LinuxModuleProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let yaml_path = product.primary_input();
-        let display_dir = anchor_display_dir(yaml_path);
-        let instance_name = &product.processor;
-        let guard = self.run_guard(yaml_path);
-        guard.run("linux_module", || {
-            Self::execute_build(ctx, yaml_path, instance_name)
-                .with_context(|| format!("linux_module build failed in {display_dir}"))
-        })?;
-        require_planned_output(product, "linux_module")
+        super::run_alone(self, ctx, product)
+    }
+
+    /// One run per manifest writes every file planned from it.
+    fn run_of(&self, product: &Product) -> Option<String> {
+        Some(product.primary_input().display().to_string())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let first = products[0];
+        let anchor = first.primary_input();
+        let run = Self::execute_build(ctx, anchor, &first.processor).with_context(|| {
+            format!(
+                "linux_module build failed in {}",
+                anchor_display_dir(anchor)
+            )
+        });
+        run_results(run, products, "linux_module")
     }
 }
 

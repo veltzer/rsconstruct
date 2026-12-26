@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, plan_cache_path, plan_input_checksum,
-    read_plan_cache, require_planned_output, write_plan_cache,
+    PlannedOutput, add_planned_products, plan_cache_path, plan_input_checksum, read_plan_cache,
+    run_results, write_plan_cache,
 };
 use crate::config::{StandardConfig, checksum_fields_of, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
@@ -84,7 +84,6 @@ pub struct MassGeneratorProcessor {
     /// computed again when they are not. Watch mode builds a fresh processor
     /// per rebuild, which clears this.
     manifest: Mutex<Option<CachedPlan>>,
-    tool_run: OnceTool,
 }
 
 /// A plan and the sorted declared plan inputs it was computed from.
@@ -114,7 +113,6 @@ impl MassGeneratorProcessor {
         Ok(Self {
             config,
             manifest: Mutex::new(None),
-            tool_run: OnceTool::new(),
         })
     }
 
@@ -143,8 +141,9 @@ impl MassGeneratorProcessor {
     /// The plan: reused while the declared plan inputs are the same files
     /// as when it was computed; otherwise from the plan cache when those
     /// inputs are unchanged in content too, and otherwise by running
-    /// `predict_command`, outside any product: the plan command is by
-    /// contract cheap and side-effect free.
+    /// `predict_command`. It runs as a planner (`Invocation::of_planner`):
+    /// the plan command is by contract cheap and side-effect free, and the
+    /// sandbox holds it to the second.
     fn manifest(
         &self,
         ctx: &crate::build_context::BuildContext,
@@ -180,7 +179,7 @@ impl MassGeneratorProcessor {
                 if let Some(raw) = read_plan_cache(path, key)? {
                     raw
                 } else {
-                    let raw = run_predict(ctx, &cmd, instance_name)?;
+                    let raw = self.run_predict(ctx, &cmd, instance_name)?;
                     // Validate before caching: an invalid plan must fail
                     // now and again next time, never be replayed as cached.
                     parse_manifest(raw.as_bytes(), &self.output_dirs())
@@ -189,7 +188,7 @@ impl MassGeneratorProcessor {
                     raw
                 }
             }
-            None => run_predict(ctx, &cmd, instance_name)?,
+            None => self.run_predict(ctx, &cmd, instance_name)?,
         };
         let entries = parse_manifest(raw.as_bytes(), &self.output_dirs())
             .with_context(|| invalid_manifest_context(instance_name, &cmd))?;
@@ -229,6 +228,37 @@ impl MassGeneratorProcessor {
         Ok(crate::checksum::hash_parts(&refs))
     }
 
+    /// Run `predict_command` and return what it printed. It runs during
+    /// discovery, before any product exists, as a planner: in the
+    /// processor's sandbox, where it may read the project and write
+    /// nothing in it, and checked against the processor's declared tools.
+    fn run_predict(
+        &self,
+        ctx: &crate::build_context::BuildContext,
+        cmd: &Command,
+        instance_name: &str,
+    ) -> Result<String> {
+        let planner = crate::invocation::Invocation::of_planner(
+            ctx,
+            instance_name,
+            &self.config.standard,
+            self.required_tools(),
+            &[],
+        );
+        let output = run_command_capture(&planner, cmd)
+            .with_context(|| format!("Failed to run predict_command: {}", format_command(cmd)))?;
+        check_command_output(
+            &output,
+            format_args!("[{instance_name}] predict_command {}", format_command(cmd)),
+        )?;
+        String::from_utf8(output.stdout).with_context(|| {
+            format!(
+                "[{instance_name}] predict_command {} printed non-UTF-8 output",
+                format_command(cmd)
+            )
+        })
+    }
+
     /// One invocation of `command`, bracketed by the plan-vs-build check.
     fn run_tool(&self, ctx: &crate::invocation::Invocation<'_>, instance_name: &str) -> Result<()> {
         // Discovery obtained the plan before any product could execute.
@@ -239,27 +269,6 @@ impl MassGeneratorProcessor {
             .map(|(_, entries)| Arc::clone(entries))
             .with_context(|| format!("[{instance_name}] executed before its plan was loaded"))?;
         let predicted: BTreeSet<&Path> = entries.iter().map(|e| e.path.as_path()).collect();
-
-        // The tool rewrites every predicted file, including the ones whose
-        // products are clean this build. A clean file may be a read-only
-        // hardlink left by a cache restore, which the tool cannot open for
-        // writing; unlinking first gives it a clear path. The executor leaves
-        // this processor's outputs to it (`replaces_own_outputs`). Sandboxed,
-        // this one run declares them all, and the sandbox unlinks them inside
-        // its overlay, so a rejected run leaves the tree as it was.
-        let paths: Vec<&Path> = predicted.iter().copied().collect();
-        if !ctx.declare_replaced_outputs(&paths) {
-            for path in &predicted {
-                match std::fs::remove_file(path) {
-                    Ok(()) => {}
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(e) => {
-                        return Err(anyhow::Error::from(e)
-                            .context(format!("Failed to remove stale output {}", path.display())));
-                    }
-                }
-            }
-        }
 
         let output_dirs = self.output_dirs();
         let before = snapshot_mtimes(&output_dirs)?;
@@ -293,28 +302,6 @@ impl MassGeneratorProcessor {
         }
         Ok(())
     }
-}
-
-/// Run `predict_command` and return what it printed. It runs outside any
-/// product (during discovery), like every command through `run_command*`:
-/// an interrupt stops it and `[build] command_timeout_secs` bounds it.
-fn run_predict(
-    ctx: &crate::build_context::BuildContext,
-    cmd: &Command,
-    instance_name: &str,
-) -> Result<String> {
-    let output = run_command_capture(&crate::invocation::Invocation::outside(ctx), cmd)
-        .with_context(|| format!("Failed to run predict_command: {}", format_command(cmd)))?;
-    check_command_output(
-        &output,
-        format_args!("[{instance_name}] predict_command {}", format_command(cmd)),
-    )?;
-    String::from_utf8(output.stdout).with_context(|| {
-        format!(
-            "[{instance_name}] predict_command {} printed non-UTF-8 output",
-            format_command(cmd)
-        )
-    })
 }
 
 fn invalid_manifest_context(instance_name: &str, cmd: &Command) -> String {
@@ -504,17 +491,21 @@ impl Processor for MassGeneratorProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let instance_name = &product.processor;
-        self.tool_run.run(&self.config.standard.command, || {
-            self.run_tool(ctx, instance_name)
-        })?;
-        require_planned_output(product, &self.config.standard.command)
+        super::run_alone(self, ctx, product)
     }
 
-    /// `run_tool` unlinks every predicted file before the one tool run that
-    /// writes them all.
-    fn replaces_own_outputs(&self) -> bool {
-        true
+    /// One run of the tool writes every planned file of the instance.
+    fn run_of(&self, _product: &Product) -> Option<String> {
+        Some(String::new())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let run = self.run_tool(ctx, &products[0].processor);
+        run_results(run, products, &self.config.standard.command)
     }
 
     fn config_json(&self) -> Option<String> {

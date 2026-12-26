@@ -1,16 +1,14 @@
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, fresh_staging_dir, install_staged,
-    relative_slash_path, require_planned_output,
+    PlannedOutput, add_planned_products, fresh_staging_dir, install_staged, relative_slash_path,
+    run_results,
 };
 use crate::config::{StandardConfig, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
@@ -231,7 +229,6 @@ pub struct CcProcessor {
     /// compilers by execution time (the debug declared-tools assertion
     /// checks against it), not just the config defaults.
     manifest_compilers: std::sync::Mutex<std::collections::BTreeSet<String>>,
-    runs: Mutex<BTreeMap<PathBuf, Arc<OnceTool>>>,
 }
 
 impl CcProcessor {
@@ -239,17 +236,7 @@ impl CcProcessor {
         Self {
             config,
             manifest_compilers: std::sync::Mutex::new(std::collections::BTreeSet::new()),
-            runs: Mutex::new(BTreeMap::new()),
         }
-    }
-
-    fn run_guard(&self, yaml_path: &Path) -> Arc<OnceTool> {
-        let mut guard = self.runs.lock();
-        Arc::clone(
-            guard
-                .entry(yaml_path.to_path_buf())
-                .or_insert_with(|| Arc::new(OnceTool::new())),
-        )
     }
 
     /// Determine whether a source file is C++ based on extension.
@@ -686,10 +673,6 @@ impl Processor for CcProcessor {
         crate::processor::ProcessorBase::config_json(&self.config)
     }
 
-    fn replaces_own_outputs(&self) -> bool {
-        true
-    }
-
     fn required_tools(&self) -> Vec<String> {
         let mut tools: Vec<String> = vec![
             self.config.cc.clone(),
@@ -747,15 +730,25 @@ impl Processor for CcProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let yaml_path = product.primary_input();
-        let display_dir = anchor_display_dir(yaml_path);
-        let instance_name = &product.processor;
-        let guard = self.run_guard(yaml_path);
-        guard.run("cc", || {
-            self.execute_build(ctx, yaml_path, instance_name)
-                .with_context(|| format!("cc build failed in {display_dir}"))
-        })?;
-        require_planned_output(product, "cc")
+        super::run_alone(self, ctx, product)
+    }
+
+    /// One run per manifest writes every file planned from it.
+    fn run_of(&self, product: &Product) -> Option<String> {
+        Some(product.primary_input().display().to_string())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let first = products[0];
+        let anchor = first.primary_input();
+        let run = self
+            .execute_build(ctx, anchor, &first.processor)
+            .with_context(|| format!("cc build failed in {}", anchor_display_dir(anchor)));
+        run_results(run, products, "cc")
     }
 }
 

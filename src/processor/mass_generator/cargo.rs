@@ -1,14 +1,11 @@
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
-use super::{OnceTool, require_planned_output};
+use super::run_results;
 use crate::analyzers::lexical_normalize;
 use crate::config::{StandardConfig, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
@@ -783,24 +780,11 @@ fn build_script_watches(
 
 pub struct CargoProcessor {
     config: CargoConfig,
-    runs: Mutex<BTreeMap<(PathBuf, String), Arc<OnceTool>>>,
 }
 
 impl CargoProcessor {
     pub const fn new(config: CargoConfig) -> Self {
-        Self {
-            config,
-            runs: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn run_guard(&self, cargo_toml: &Path, profile: &str) -> Arc<OnceTool> {
-        let mut guard = self.runs.lock();
-        Arc::clone(
-            guard
-                .entry((cargo_toml.to_path_buf(), profile.to_string()))
-                .or_insert_with(|| Arc::new(OnceTool::new())),
-        )
+        Self { config }
     }
 
     /// The directory under `target/` that `profile` is built into:
@@ -895,17 +879,6 @@ impl CargoProcessor {
             .standard
             .require_command(crate::processor::names::CARGO)?;
         let (planned, is_stamp) = self.planned_outputs(cargo_toml, profile)?;
-        for path in &planned {
-            match fs::remove_file(path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => {
-                    return Err(anyhow::Error::from(e)
-                        .context(format!("Failed to remove stale output {}", path.display())));
-                }
-            }
-        }
-
         let mut cmd = Command::new(&self.config.cargo);
         cmd.arg(subcommand);
         cmd.args(["--profile", profile]);
@@ -940,10 +913,6 @@ impl Processor for CargoProcessor {
 
     fn config_json(&self) -> Option<String> {
         crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    fn replaces_own_outputs(&self) -> bool {
-        true
     }
 
     fn required_tools(&self) -> Vec<String> {
@@ -1044,14 +1013,33 @@ impl Processor for CargoProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let profile = product.variant.as_deref().unwrap_or("dev");
-        let cargo_toml = product.primary_input();
-        let guard = self.run_guard(cargo_toml, profile);
-        guard.run(&self.config.cargo, || {
-            self.execute_cargo(ctx, cargo_toml, profile)
-        })?;
-        require_planned_output(product, &self.config.cargo)
+        super::run_alone(self, ctx, product)
     }
+
+    /// One `cargo` run per manifest and profile builds every artifact of it.
+    fn run_of(&self, product: &Product) -> Option<String> {
+        Some(format!(
+            "{}
+{}",
+            product.primary_input().display(),
+            profile_of(product)
+        ))
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let first = products[0];
+        let run = self.execute_cargo(ctx, first.primary_input(), profile_of(first));
+        run_results(run, products, &self.config.cargo)
+    }
+}
+
+/// The profile a product is built with.
+fn profile_of(product: &Product) -> &str {
+    product.variant.as_deref().unwrap_or("dev")
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {

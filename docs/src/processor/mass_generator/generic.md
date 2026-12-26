@@ -70,6 +70,8 @@ The scan fields discover no products — the manifest's `sources` decide every p
 
 ### Plan cache
 
+`predict_command` must write nothing in the project. It runs in the sandbox like the build command, and a file it writes outside `sandbox_writable` fails the build.
+
 `predict_command` runs at every graph build — `build`, `status`, `graph`, `clean outputs`. When the config declares the plan's inputs through `src_dirs` (with `src_extensions`) and/or `src_files`, rsconstruct caches the manifest in `.rsconstruct/mass_generator/<instance>.json`, keyed by the rsconstruct version, the instance's whole config, and the path and content of every declared input file. A later build whose key matches reuses the cached manifest and does not run `predict_command`; a new, removed or edited input file — or any config change — runs it again. Without declared inputs, nothing is cached and the plan runs every time.
 
 Within one graph build the plan is kept in memory, keyed by the list of declared input files it was computed from. Discovery runs `discover` again whenever a round adds files to the index (another processor's declared outputs); the plan is reused while the declared inputs are the same files and computed again when a round added one under them. A declared input that is not on disk yet (a file an upstream processor will generate) keys the plan as "absent"; once it exists the key changes and `predict_command` runs again.

@@ -55,7 +55,7 @@ args = ["build"]
 predict_command = "./site.sh"
 predict_args = ["plan"]
 output_dirs = ["_site"]
-sandbox_writable = ["runs.log"]
+sandbox_writable = ["runs.log", "plans.log"]
 "#;
 
 fn setup_site_project(config: &str) -> TempDir {
@@ -261,8 +261,10 @@ fn generic_strict_mode_rejects_missing_predicted_file() {
     );
 }
 
+/// A run is one unit: the tool runs once however many products it writes,
+/// and its failure is each product's failure, in the tool's own words.
 #[test]
-fn generic_tool_failure_is_reported_once_not_rerun() {
+fn generic_tool_failure_fails_every_product_of_the_run_once() {
     let temp_dir = setup_site_project(CONFIG);
     let root = temp_dir.path();
     write_file(root, ".skip_b", "");
@@ -271,16 +273,91 @@ fn generic_tool_failure_is_reported_once_not_rerun() {
         run_rsconstruct_json_with_env(root, &["build", "--keep-going"], &[("NO_COLOR", "1")]);
 
     assert!(!result.exit_success);
-    assert_eq!(
-        tool_runs(root),
-        1,
-        "the second product must not start the tool again"
-    );
+    assert_eq!(tool_runs(root), 1, "one run for both products");
+    assert_eq!(result.count_status("failed"), 2, "{:?}", result.products);
     let errors = result.errors.join("\n");
     assert!(
-        errors.contains("already failed earlier in this build"),
+        !errors.contains("already failed earlier in this build"),
         "{errors}"
     );
+}
+
+/// The plan command runs in the processor's sandbox: it may read the
+/// project and write nothing in it. One that does is refused, nothing it
+/// wrote is kept, and the build never starts the tool.
+#[test]
+fn generic_plan_command_may_not_write_the_project() {
+    // When this suite itself runs inside a sandboxed build, the build
+    // below is a nested one, and a nested build runs natively by design
+    // (bwrap cannot start inside bwrap; the outer overlay holds its
+    // writes). There is no sandbox to observe then.
+    if std::env::var_os("RSCONSTRUCT_IN_SANDBOX").is_some() {
+        return;
+    }
+    let config = CONFIG.replace(", \"plans.log\"", "");
+    assert_ne!(config, CONFIG);
+    let temp_dir = setup_site_project(&config);
+    let root = temp_dir.path();
+
+    let output = run_rsconstruct_with_env(root, &["build"], &[("NO_COLOR", "1")]);
+
+    assert!(!output.status.success(), "{}", combined_output(&output));
+    let text = combined_output(&output);
+    assert!(text.contains("predict_command"), "{text}");
+    assert!(text.contains("plans.log"), "{text}");
+    assert!(!root.join("plans.log").exists(), "nothing it wrote is kept");
+    assert_eq!(tool_runs(root), 0);
+}
+
+/// A run that fails costs its clean products nothing: the tool had every
+/// file of the run cleared out of its way, and `b`, whose inputs did not
+/// change, has its file back although the run for `a` failed.
+#[test]
+fn generic_failed_run_leaves_clean_products_their_outputs() {
+    // Sandboxed, the failed run never reaches the tree; natively the files
+    // really are removed for the tool, and put back afterwards.
+    for model in ["sandbox", "native"] {
+        let config = format!("{CONFIG}execution_model = \"{model}\"\n");
+        let temp_dir = setup_site_project(&config);
+        let root = temp_dir.path();
+        build_ok(root);
+        let b = fs::read_to_string(root.join("_site/b.html")).unwrap();
+
+        write_file(root, "docs/a.md", "page a, revised\n");
+        write_file(root, ".write_extra", "");
+        let result = run_rsconstruct_json_with_env(root, &["build"], &[("NO_COLOR", "1")]);
+
+        assert!(!result.exit_success, "{model}");
+        assert_eq!(
+            result.count_status("failed"),
+            1,
+            "{model}: {:?}",
+            result.products
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("_site/b.html")).unwrap(),
+            b,
+            "{model}"
+        );
+    }
+}
+
+/// `--retry` retries the run as a whole.
+#[test]
+fn generic_retry_runs_the_tool_again() {
+    let temp_dir = setup_site_project(CONFIG);
+    let root = temp_dir.path();
+    write_file(root, ".skip_b", "");
+
+    let result = run_rsconstruct_json_with_env(
+        root,
+        &["build", "--keep-going", "--retry", "2"],
+        &[("NO_COLOR", "1")],
+    );
+
+    assert!(!result.exit_success);
+    assert_eq!(tool_runs(root), 3, "the first attempt and two retries");
+    assert_eq!(result.count_status("failed"), 2, "{:?}", result.products);
 }
 
 #[test]
@@ -526,12 +603,12 @@ fn generic_outputs_feed_downstream_processors() {
 }
 
 /// One tool run rewrites every file of the instance, the files of its clean
-/// products too. A consumer of a clean product's file must see the bytes the
-/// run wrote, not the checksum taken before it: here `b.html` carries the
-/// run count, `b.md` never changes, and the report copying `b.html` used to
-/// be skipped on the second build with the first run's content.
+/// products too. A clean product keeps its cached output all the same: here
+/// `b.html` carries the run count, `b.md` never changes, and after a run
+/// made for `a` alone `b.html` is what it was, so the report copying it is
+/// not rebuilt, and nothing flaps on the build after.
 #[test]
-fn generic_consumer_of_a_clean_product_sees_what_the_run_rewrote() {
+fn generic_clean_product_keeps_its_output_through_a_run() {
     let temp_dir = setup_site_project(CONFIG);
     let root = temp_dir.path();
     write_file(root, ".stamp_b", "");
@@ -550,22 +627,27 @@ fn generic_consumer_of_a_clean_product_sees_what_the_run_rewrote() {
     let first = "<h1>b</h1>\npage b\ntitle = \"Demo\"\n1\n";
     assert_eq!(fs::read_to_string(root.join("report.txt")).unwrap(), first);
 
-    // Only a's source changes: b's product is clean and is skipped, but
-    // the run rewrites b.html with the new count.
+    // Only a's source changes: the run rewrites b.html with the new count,
+    // and b, whose inputs are the same, gets its cached file back.
     write_file(root, "docs/a.md", "page a, revised\n");
     let result = build_ok(root);
     assert_eq!(tool_runs(root), 2);
-    let second = "<h1>b</h1>\npage b\ntitle = \"Demo\"\n2\n";
+    assert_eq!(result.count_status("success"), 1, "{:?}", result.products);
     assert_eq!(
         fs::read_to_string(root.join("_site/b.html")).unwrap(),
-        second
+        first
     );
     assert_eq!(
-        fs::read_to_string(root.join("report.txt")).unwrap(),
-        second,
-        "{:?}",
-        result.products
+        fs::read_to_string(root.join("_site/a.html")).unwrap(),
+        "<h1>a</h1>\npage a, revised\ntitle = \"Demo\"\n"
     );
+    assert_eq!(fs::read_to_string(root.join("report.txt")).unwrap(), first);
+
+    // Nothing changed: nothing runs, nothing is restored.
+    let result = build_ok(root);
+    assert_eq!(tool_runs(root), 2);
+    assert_eq!(result.count_status("success"), 0, "{:?}", result.products);
+    assert_eq!(result.count_status("restored"), 0, "{:?}", result.products);
 }
 
 /// Several predicted files can depend on exactly the same sources (a tag's

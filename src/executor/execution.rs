@@ -133,11 +133,16 @@ const fn should_batch(batching_enabled: bool, supports_batch: bool, rebuild_coun
     batching_enabled && supports_batch && rebuild_count > 1
 }
 
-/// One piece of work for a worker: a single product, or a chunk of one
-/// batching processor's products run in one tool invocation.
+/// One piece of work for a worker: a single product, a chunk of one
+/// batching processor's products run in one tool invocation, or the
+/// products one run of a tool writes (`Processor::run_of`).
 enum Unit {
     Single(WorkItem),
     Batch {
+        processor: String,
+        items: Vec<WorkItem>,
+    },
+    Run {
         processor: String,
         items: Vec<WorkItem>,
     },
@@ -147,14 +152,16 @@ impl Unit {
     fn processor(&self) -> &str {
         match self {
             Self::Single(item) => &item.product.processor,
-            Self::Batch { processor, .. } => processor,
+            Self::Batch { processor, .. } | Self::Run { processor, .. } => processor,
         }
     }
 
     fn product_ids(&self) -> Vec<usize> {
         match self {
             Self::Single(item) => vec![item.product_id],
-            Self::Batch { items, .. } => items.iter().map(|i| i.product_id).collect(),
+            Self::Batch { items, .. } | Self::Run { items, .. } => {
+                items.iter().map(|i| i.product_id).collect()
+            }
         }
     }
 }
@@ -713,21 +720,14 @@ impl Executor<'_> {
         } else {
             HashSet::new()
         };
-        // One tool run writes every product of a mass generator instance
-        // (see `ReadyTracker`).
-        let whole_run: HashSet<String> = self
-            .processors
-            .keys()
-            .filter(|name| {
-                crate::registries::processor::processor_type_of(name)
-                    == crate::processor::ProcessorType::MassGenerator
-            })
-            .cloned()
-            .collect();
-        let mut tracker = ReadyTracker::new(&graph.read(), &held, &whole_run);
-        // Every product that built or was restored so far, for
-        // `settle_run`.
-        let mut rewritten: HashSet<usize> = HashSet::new();
+        // One tool run writes every product of a run (see `ReadyTracker`).
+        let run_of = |product: &Product| -> Option<String> {
+            self.processors
+                .get(&product.processor)
+                .and_then(|processor| processor.run_of(product))
+        };
+        let mut tracker = ReadyTracker::new(&graph.read(), &held, &run_of);
+        tracker.check_runs(&graph.read())?;
         loop {
             let stopping = self.should_stop(shared);
             if !stopping {
@@ -753,9 +753,7 @@ impl Executor<'_> {
                     // which may make more products ready.
                     let g = graph.read();
                     for &id in wave.iter().filter(|id| !queued.contains(id)) {
-                        if let Some(members) = tracker.finish(&g, id) {
-                            self.settle_run(&g, &members, shared, &mut rewritten);
-                        }
+                        tracker.finish(&g, id);
                     }
                     drop(g);
                     queue.push(units);
@@ -806,16 +804,13 @@ impl Executor<'_> {
             }
             let g = graph.read();
             for id in done {
-                if let Some(members) = tracker.finish(&g, id) {
-                    self.settle_run(&g, &members, shared, &mut rewritten);
-                }
+                tracker.finish(&g, id);
             }
             drop(g);
 
             // Re-analysis of what the finished products regenerated, before
             // anything they feed is dispatched.
             let changed = std::mem::take(&mut *shared.changed.lock());
-            rewritten.extend(changed.iter().copied());
             if let Some(refresh) = refresh.as_deref_mut()
                 && !changed.is_empty()
             {
@@ -826,54 +821,11 @@ impl Executor<'_> {
                     g.resolve_dependencies();
                     g.topological_sort()?;
                     tracker.recount(&g);
+                    tracker.check_runs(&g)?;
                 }
                 drop(g);
             }
         }
-    }
-
-    /// Settle a mass generator run whose last product just finished
-    /// (`members` are all its products), before anything that waited for it
-    /// is dispatched.
-    ///
-    /// The one tool run rewrites every file of the instance, the files of
-    /// its clean products too, but only a product that built evicts its
-    /// outputs from the in-session checksums (`handle_success`): a clean
-    /// product is settled as a skip. The consumers of a clean product's file
-    /// were therefore held back until the run was over (`ReadyTracker`) and
-    /// then served the checksum taken before it, so a file the tool had
-    /// written differently (a feed's timestamp, a sitemap) either left its
-    /// consumer skipped on stale content or failed it with "inputs changed
-    /// while it ran". So when any product of the run built or was restored,
-    /// the outputs of all of them are evicted, and all of them count as
-    /// rewritten for the re-analysis that follows.
-    ///
-    /// `rewritten` holds the products already taken off `shared.changed`;
-    /// those still on it are added here.
-    fn settle_run(
-        &self,
-        graph: &BuildGraph,
-        members: &[usize],
-        shared: &SharedState,
-        rewritten: &mut HashSet<usize>,
-    ) {
-        let mut changed = shared.changed.lock();
-        rewritten.extend(changed.iter().copied());
-        if !members.iter().any(|id| rewritten.contains(id)) {
-            return;
-        }
-        let mut paths: Vec<PathBuf> = Vec::new();
-        let mut dirs: Vec<Arc<PathBuf>> = Vec::new();
-        for &id in members {
-            let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
-            paths.extend(product.outputs.iter().cloned());
-            dirs.extend(product.output_dirs.iter().cloned());
-            if rewritten.insert(id) {
-                changed.push(id);
-            }
-        }
-        drop(changed);
-        crate::checksum::forget_in_session(self.build_ctx, &paths, &dirs);
     }
 
     /// Turn a prepared wave into units: each batch group's products that
@@ -885,8 +837,13 @@ impl Executor<'_> {
         let LevelWork {
             batch_groups,
             non_batch_items,
+            runs,
         } = work;
         let mut units: Vec<Unit> = non_batch_items.into_iter().map(Unit::Single).collect();
+        units.extend(
+            runs.into_iter()
+                .map(|(processor, items)| Unit::Run { processor, items }),
+        );
         let mut groups: Vec<(String, Vec<WorkItem>)> = batch_groups.into_iter().collect();
         groups.sort_by(|a, b| a.0.cmp(&b.0));
         for (processor, items) in groups {
@@ -941,17 +898,16 @@ impl Executor<'_> {
             Unit::Batch { processor, items } => {
                 self.process_batch_group(&processor, &items, lctx);
             }
+            Unit::Run { processor, items } => self.process_run(&processor, &items, lctx, counters),
         }
     }
 
     /// Whether the stale outputs of `proc_name`'s products are removed by the
     /// sandbox, inside its overlay, instead of by the executor before the
-    /// run: the processor runs sandboxed. A processor that replaces its own
-    /// outputs has nothing removed at all.
+    /// run: the processor runs sandboxed.
     fn sandbox_removes_stale(&self, proc_name: &str) -> bool {
         self.processors.get(proc_name).is_some_and(|p| {
-            !p.replaces_own_outputs()
-                && crate::sandbox::is_sandboxed(p.scan_config(), self.build_ctx.execution_model())
+            crate::sandbox::is_sandboxed(p.scan_config(), self.build_ctx.execution_model())
         })
     }
 
@@ -1105,6 +1061,371 @@ impl Executor<'_> {
         ))
     }
 
+    /// A product is being dispatched: count it as attempted, and with
+    /// `--explain` say what will be done with it and why.
+    fn note_dispatch(&self, item: &WorkItem, lctx: &LevelContext) {
+        lctx.shared.attempted.lock().insert(item.product_id);
+        if self.explain {
+            let action = self.policy.explain(
+                self.build_ctx,
+                &item.product,
+                lctx.object_store,
+                &item.input_checksum,
+                self.run.force,
+            );
+            self.print_explain(&item.product, &action);
+        }
+    }
+
+    /// Report a product as skipped.
+    fn settle_skip(&self, item: &WorkItem, lctx: &LevelContext) {
+        self.handle_skip(&item.product, lctx.shared);
+        // The bar counts predicted work; a product predicted to change
+        // that skips after all still has to tick it off.
+        if lctx.predicted.get(&item.product_id) != Some(&ProductAction::Skip) {
+            lctx.pb.inc(1);
+        }
+    }
+
+    /// Put a clean product's outputs back from the cache, without reporting
+    /// anything. Only called when the cache can supply them (see
+    /// `settle_clean_after_run`), since what is on disk goes first.
+    fn put_back(&self, item: &WorkItem, object_store: &ObjectStore) -> Result<()> {
+        let product = &item.product;
+        let key = product.descriptor_key(&item.input_checksum);
+        remove_stale_outputs(product, object_store, &item.input_checksum)?;
+        let restored = object_store.restore_from_descriptor(
+            self.build_ctx,
+            &key,
+            &product.outputs,
+            &product.output_dirs,
+        )?;
+        anyhow::ensure!(
+            restored,
+            "its outputs were in the cache a moment ago and can no longer be restored"
+        );
+        if product.has_output_dirs() {
+            object_store.record_last_tree(&product.owner_key(), &key)?;
+        }
+        crate::checksum::forget_in_session(self.build_ctx, &product.outputs, &product.output_dirs);
+        Ok(())
+    }
+
+    /// Run the tool of a run for `build`, retrying the whole run while a
+    /// product of it fails: one run writes every file, so there is no
+    /// retrying a part of it. `covered` is every product whose files the
+    /// run may write. Returns one result per product of `build`.
+    fn execute_run_with_retry(
+        &self,
+        proc_name: &str,
+        processor: &dyn crate::processor::Processor,
+        build: &[&WorkItem],
+        covered: &[&WorkItem],
+        lctx: &LevelContext,
+    ) -> Vec<anyhow::Result<()>> {
+        let products: Vec<&Product> = build.iter().map(|item| &item.product).collect();
+        let invocation = self.invocation(proc_name, processor, covered, lctx.object_store);
+        let max_attempts = 1 + self.retry;
+        let mut attempt = 1;
+        loop {
+            let results = match errors::guard_panic(
+                || format!("[{proc_name}] run of {} products", products.len()),
+                || processor.execute_run(&invocation, &products),
+            ) {
+                Ok(results) => results,
+                Err(e) => products
+                    .iter()
+                    .map(|_| Err(anyhow::anyhow!("{e:#}")))
+                    .collect(),
+            };
+            assert_eq!(
+                results.len(),
+                products.len(),
+                "execute_run returned {} results for {} products (processor: {proc_name})",
+                results.len(),
+                products.len(),
+            );
+            let failed = results.iter().any(Result::is_err);
+            if failed && attempt < max_attempts && !self.is_interrupted() {
+                crate::output::info(&format!(
+                    "[{proc_name}] {} run of {} products (attempt {attempt}/{max_attempts}, retrying...)",
+                    color::yellow("Retry:"),
+                    products.len(),
+                ));
+                attempt += 1;
+                continue;
+            }
+            if !failed && attempt > 1 {
+                lctx.shared
+                    .stats
+                    .lock()
+                    .entry(proc_name.to_string())
+                    .or_default()
+                    .flaky += 1;
+                crate::output::info(&format!(
+                    "[{proc_name}] {} run of {} products (passed on attempt {attempt})",
+                    color::yellow("FLAKY:"),
+                    products.len(),
+                ));
+            }
+            return results;
+        }
+    }
+
+    /// A run with nothing to build: restore what is to be restored and
+    /// report the rest as skipped. Returns the products the cache turned
+    /// out not to supply, which the tool must build after all; when there
+    /// are any, the skips are left for after the run. `settled` receives
+    /// the products restored (or failed) here.
+    fn restore_without_run<'w>(
+        &self,
+        clean: &[&'w WorkItem],
+        proc_name: &str,
+        settled: &mut HashSet<usize>,
+        lctx: &LevelContext,
+    ) -> Vec<&'w WorkItem> {
+        let mut build: Vec<&WorkItem> = Vec::new();
+        for item in clean
+            .iter()
+            .filter(|item| item.action == ProductAction::Restore)
+        {
+            let ctx = Self::handler_context(item, proc_name, lctx);
+            if let Err(e) =
+                remove_stale_outputs(&item.product, lctx.object_store, &item.input_checksum)
+            {
+                self.handle_error(&ctx, &e, None);
+                Self::inc_progress(lctx.pb, lctx.shared);
+                settled.insert(item.product_id);
+                continue;
+            }
+            match self.handle_restore(&ctx, lctx.object_store) {
+                RestoreOutcome::Restored | RestoreOutcome::Failed => {
+                    settled.insert(item.product_id);
+                }
+                RestoreOutcome::NotRestorable => build.push(item),
+            }
+        }
+        if build.is_empty() {
+            for item in clean
+                .iter()
+                .filter(|item| item.action == ProductAction::Skip)
+            {
+                self.settle_skip(item, lctx);
+            }
+        }
+        build
+    }
+
+    /// Process one run unit: the products one run of a tool writes
+    /// (`Processor::run_of`), handed out together.
+    ///
+    /// The tool runs at most once, for the products that need building. It
+    /// writes the files of the run's clean products too, so those get their
+    /// cached outputs back afterwards, whether the run passed or failed: a
+    /// product whose inputs did not change keeps the bytes it had, and what
+    /// reads it is not rebuilt because the tool wrote a timestamp
+    /// differently. Only a clean product the cache cannot supply keeps the
+    /// tool's copy, and is cached as built.
+    fn process_run(
+        &self,
+        proc_name: &str,
+        items: &[WorkItem],
+        lctx: &LevelContext,
+        counters: &ProgressCounters,
+    ) {
+        if self.should_stop(lctx.shared) {
+            return;
+        }
+        let Some(processor) = self.processors.get(proc_name) else {
+            return;
+        };
+        for item in items {
+            self.note_dispatch(item, lctx);
+        }
+        let (mut build, clean): (Vec<&WorkItem>, Vec<&WorkItem>) = items
+            .iter()
+            .partition(|item| item.action == ProductAction::Build);
+        // Restored before the run, and so already reported.
+        let mut settled: HashSet<usize> = HashSet::new();
+        if build.is_empty() {
+            build = self.restore_without_run(&clean, proc_name, &mut settled, lctx);
+            if build.is_empty() {
+                return;
+            }
+        }
+        if self.is_interrupted() {
+            return;
+        }
+        let building: HashSet<usize> = build.iter().map(|item| item.product_id).collect();
+        let clean: Vec<&WorkItem> = clean
+            .into_iter()
+            .filter(|item| !building.contains(&item.product_id))
+            .collect();
+
+        let product_refs: Vec<&Product> = build.iter().map(|item| &item.product).collect();
+        for product in &product_refs {
+            self.announce_product(
+                product,
+                lctx,
+                &counters.total_per_processor,
+                &counters.current_per_processor,
+            );
+            json_output::emit_product_start(&self.product_display(product), &product.processor);
+        }
+        let run_start = Instant::now();
+
+        // The tool writes every file of the run, and cannot write over a
+        // read-only hardlink a restore left. Sandboxed, the overlay removes
+        // them (`sandbox_spec`); natively they are removed here.
+        let covered: Vec<&WorkItem> = items.iter().collect();
+        let cleared = if self.sandbox_removes_stale(proc_name) {
+            Ok(())
+        } else {
+            covered.iter().try_for_each(|item| {
+                remove_stale_outputs(&item.product, lctx.object_store, &item.input_checksum)
+            })
+        };
+        let results = match cleared {
+            Ok(()) => {
+                self.execute_run_with_retry(proc_name, processor.as_ref(), &build, &covered, lctx)
+            }
+            Err(e) => build
+                .iter()
+                .map(|_| Err(anyhow::anyhow!("{e:#}")))
+                .collect(),
+        };
+        let run_duration = run_start.elapsed();
+
+        for (item, result) in build.iter().zip(results) {
+            let ctx = Self::handler_context(item, proc_name, lctx);
+            match result {
+                Ok(()) => {
+                    self.handle_success(&ctx, lctx.object_store, lctx.graph, None);
+                }
+                Err(_) if self.is_interrupted() => self.handle_interrupted(&ctx),
+                Err(e) => self.handle_error(&ctx, &e, None),
+            }
+            Self::inc_progress(lctx.pb, lctx.shared);
+        }
+        for item in clean {
+            self.settle_clean_after_run(item, proc_name, settled.contains(&item.product_id), lctx);
+        }
+
+        if lctx.timings {
+            let timing = ProductTiming {
+                display: format!("run ({} files)", product_refs.len()),
+                processor: proc_name.to_string(),
+                duration: run_duration,
+                start_offset: Some(run_start.duration_since(lctx.build_start)),
+            };
+            let mut stats = lctx.shared.stats.lock();
+            let proc_stats = stats.entry(proc_name.to_string()).or_default();
+            proc_stats.duration += run_duration;
+            proc_stats.product_timings.push(timing);
+            drop(stats);
+        }
+    }
+
+    /// After the tool run of its run: give a clean product its cached
+    /// outputs back and report it as what it was — skipped or restored.
+    /// `settled` says it was restored, and reported, before the run.
+    ///
+    /// The cache is asked before anything is touched. What the tool wrote
+    /// may be exactly what the cache holds, and then nothing is done. A
+    /// product the cache cannot supply keeps what the tool wrote and is
+    /// cached as built; if the tool wrote nothing for it, it fails.
+    fn settle_clean_after_run(
+        &self,
+        item: &WorkItem,
+        proc_name: &str,
+        settled: bool,
+        lctx: &LevelContext,
+    ) {
+        use crate::object_store::{Access, Standing};
+        let ctx = Self::handler_context(item, proc_name, lctx);
+        let product = &item.product;
+        // The tool wrote these files (or they were removed for it): what
+        // the session remembers of them is from before.
+        crate::checksum::forget_in_session(self.build_ctx, &product.outputs, &product.output_dirs);
+        let standing = lctx.object_store.standing(
+            self.build_ctx,
+            &product.descriptor_key(&item.input_checksum),
+            &product.outputs,
+            Access::Build,
+        );
+        match standing {
+            Standing::Current => {
+                if !settled {
+                    if item.action == ProductAction::Restore {
+                        // Missing before the run, there now.
+                        lctx.shared.changed.lock().push(item.product_id);
+                    }
+                    self.settle_skip(item, lctx);
+                }
+            }
+            Standing::Restorable(_) if item.action == ProductAction::Restore && !settled => {
+                if let Err(e) =
+                    remove_stale_outputs(product, lctx.object_store, &item.input_checksum)
+                {
+                    self.handle_error(&ctx, &e, None);
+                    Self::inc_progress(lctx.pb, lctx.shared);
+                    return;
+                }
+                if matches!(
+                    self.handle_restore(&ctx, lctx.object_store),
+                    RestoreOutcome::NotRestorable
+                ) {
+                    let e = anyhow::anyhow!(
+                        "its outputs were in the cache a moment ago and can no longer be restored"
+                    );
+                    self.handle_error(&ctx, &e, None);
+                    Self::inc_progress(lctx.pb, lctx.shared);
+                }
+            }
+            Standing::Restorable(_) => match self.put_back(item, lctx.object_store) {
+                Ok(()) => {
+                    if !settled {
+                        self.settle_skip(item, lctx);
+                    }
+                }
+                Err(e) => {
+                    self.handle_error(&ctx, &e, None);
+                    Self::inc_progress(lctx.pb, lctx.shared);
+                }
+            },
+            // The cache cannot supply it: what the tool wrote is its output.
+            Standing::NoEntry | Standing::Lost(_) => {
+                if self.is_interrupted() {
+                    self.handle_interrupted(&ctx);
+                } else if product.outputs.iter().all(|output| output.is_file()) {
+                    self.handle_success(&ctx, lctx.object_store, lctx.graph, None);
+                } else {
+                    let e = anyhow::anyhow!(
+                        "its outputs are not in the cache, and the run of its tool did not \
+                         write them"
+                    );
+                    self.handle_error(&ctx, &e, None);
+                }
+                Self::inc_progress(lctx.pb, lctx.shared);
+            }
+        }
+    }
+
+    fn handler_context<'b>(
+        item: &'b WorkItem,
+        proc_name: &'b str,
+        lctx: &'b LevelContext,
+    ) -> HandlerContext<'b> {
+        HandlerContext {
+            product: &item.product,
+            id: item.product_id,
+            input_checksum: &item.input_checksum,
+            proc_name,
+            shared: lctx.shared,
+            pb: lctx.pb,
+        }
+    }
+
     /// Pre-check a work item: handle explain, skip-if-unchanged, and cache restore.
     ///
     /// Returns `Handled` if the item was fully processed (skip/restore/failed),
@@ -1116,18 +1437,7 @@ impl Executor<'_> {
         lctx: &LevelContext,
     ) -> PreCheckResult {
         let product = &item.product;
-        lctx.shared.attempted.lock().insert(item.product_id);
-
-        if self.explain {
-            let action = self.policy.explain(
-                self.build_ctx,
-                product,
-                lctx.object_store,
-                &item.input_checksum,
-                self.run.force,
-            );
-            self.print_explain(product, &action);
-        }
+        self.note_dispatch(item, lctx);
 
         let ctx = HandlerContext {
             product,
@@ -1142,12 +1452,7 @@ impl Executor<'_> {
             // product predicted to build because a dependency changed lands
             // here when the dependency rebuilt to identical bytes —
             // unchanged-output pruning: no rerun, no restore, no file touched.
-            self.handle_skip(product, lctx.shared);
-            // The bar counts predicted work; such a product still has to
-            // tick it off.
-            if lctx.predicted.get(&item.product_id) != Some(&ProductAction::Skip) {
-                lctx.pb.inc(1);
-            }
+            self.settle_skip(item, lctx);
             return PreCheckResult::Handled;
         }
 
@@ -1157,22 +1462,15 @@ impl Executor<'_> {
         // every product predicted to change before the run starts — that
         // turned a product whose dependency rebuilt to identical bytes into
         // a restore instead of a skip. Products that never get here are
-        // swept at the end of the run (see `execute_parallel`). A processor
-        // that replaces its own outputs (`Processor::replaces_own_outputs`)
-        // is left alone: its tool run may already have written them.
+        // swept at the end of the run (see `execute_parallel`).
         //
         // A product about to run sandboxed keeps them here too: the sandbox
         // removes them inside its overlay before the tool starts, so a run
         // that fails leaves the tree exactly as it was. A restore is not a
         // sandboxed run, and clears them here as always.
-        let replaces_own = self
-            .processors
-            .get(proc_name)
-            .is_some_and(|p| p.replaces_own_outputs());
         let sandbox_removes =
             item.action == ProductAction::Build && self.sandbox_removes_stale(proc_name);
-        if !replaces_own
-            && !sandbox_removes
+        if !sandbox_removes
             && let Err(e) = remove_stale_outputs(product, lctx.object_store, &item.input_checksum)
         {
             self.handle_error(&ctx, &e, None);
@@ -1676,6 +1974,40 @@ impl Executor<'_> {
         Ok(stats)
     }
 
+    /// Split the products of runs out of a wave's work items. The products
+    /// of a run stay together (the tracker hands a run out in one wave)
+    /// unless every one of them skips: then no tool runs, and each is
+    /// settled on its own like any other skip.
+    fn split_runs(
+        &self,
+        work_items: Vec<WorkItem>,
+    ) -> (Vec<(String, Vec<WorkItem>)>, Vec<WorkItem>) {
+        let mut by_run: BTreeMap<(String, String), Vec<WorkItem>> = BTreeMap::new();
+        let mut rest: Vec<WorkItem> = Vec::new();
+        for item in work_items {
+            let run = self
+                .processors
+                .get(&item.product.processor)
+                .and_then(|processor| processor.run_of(&item.product));
+            match run {
+                Some(key) => by_run
+                    .entry((item.product.processor.clone(), key))
+                    .or_default()
+                    .push(item),
+                None => rest.push(item),
+            }
+        }
+        let mut runs: Vec<(String, Vec<WorkItem>)> = Vec::new();
+        for ((processor, _), items) in by_run {
+            if items.iter().all(|item| item.action == ProductAction::Skip) {
+                rest.extend(items);
+            } else {
+                runs.push((processor, items));
+            }
+        }
+        (runs, rest)
+    }
+
     /// Prepare work items for a single parallel level.
     ///
     /// Skips products with failed dependencies, takes each product's input
@@ -1784,6 +2116,8 @@ impl Executor<'_> {
             }
         }
 
+        let (runs, work_items) = self.split_runs(work_items);
+
         // Separate work items into batch groups and non-batch items.
         // Batch groups: processor supports batch AND has >1 item that needs rebuild.
         let mut batch_groups: HashMap<String, Vec<WorkItem>> = HashMap::new();
@@ -1792,11 +2126,8 @@ impl Executor<'_> {
         // Group all items by processor name
         let mut by_processor: HashMap<String, Vec<WorkItem>> = HashMap::new();
         for item in work_items {
-            let product = graph
-                .get_product(item.product_id)
-                .expect(errors::INVALID_PRODUCT_ID);
             by_processor
-                .entry(product.processor.clone())
+                .entry(item.product.processor.clone())
                 .or_default()
                 .push(item);
         }
@@ -1826,6 +2157,7 @@ impl Executor<'_> {
         LevelWork {
             batch_groups,
             non_batch_items,
+            runs,
         }
     }
 }

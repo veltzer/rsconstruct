@@ -208,13 +208,16 @@ SIGHUP), then dispatches on
    ready the moment its last dependency finishes. At dispatch its input
    checksum is taken and the `BuildPolicy` decides skip, restore or build,
    so a dependency that rebuilt to identical bytes leaves it skippable.
-   A unit is one product or one batch chunk. Two scheduling exceptions:
-   - a batch-capable *checker* is held until all its products are ready,
-     then runs as one batch;
-   - dependents of a *mass generator* product wait for every product of
-     that instance, because one tool run rewrites all their files. When
-     the last one finishes, `settle_run` evicts the session checksums of
-     all the instance's outputs, the clean products' too.
+   A unit is one product, one batch chunk or one run. Two scheduling
+   exceptions, both "held until every product of the group is ready":
+   - a batch-capable *checker*, which then runs as one batch;
+   - a *run*: the products one run of a mass generator's tool writes
+     (`Processor::run_of`). The tool runs once for the ones that need
+     building (`execute_run`, retried as a whole by `--retry`); the run's
+     clean products then get their cached outputs back, so a file the
+     tool wrote differently for unchanged inputs changes nothing
+     downstream. A run that would have to feed itself is refused
+     (`ReadyTracker::check_runs`).
 
    Per product: remove stale outputs, run `execute` or `execute_batch`,
    then store outputs as blobs plus a descriptor. If analyzers scanned a
@@ -246,7 +249,8 @@ The central abstraction. Three pieces, all in the processor's one file:
 - **`Processor` trait** (`processor/mod.rs`). Required: `scan_config()`,
   `config_json()` and `execute(ctx, product)`. Defaulted: `discover`,
   `discovery`, `discover_for_clean`, `extra_dep_inputs`, `clean`,
-  `auto_detect`, `required_tools`, `execute_batch`, `replaces_own_outputs`.
+  `auto_detect`, `required_tools`, `execute_batch`, `run_of`,
+  `execute_run`.
 - **`ToolInfo`** (`tools.rs`), one submission per tool only this processor
   runs. Shared runtimes and config-selected tools stay in the central
   `TOOLS` table; a test enforces the split.
@@ -310,9 +314,11 @@ logging, the debug assertion that a processor runs only tools it declared,
 sandbox wrapping and read tracing. Each takes an `Invocation`
 (`invocation.rs`), which is what `execute` / `execute_batch` are handed and
 which carries the product's tools, sandbox spec and read-trace spec; there
-is no ambient per-product state. A command outside any product (a planner
-in `discover`, which is handed the `BuildContext`; a probe) passes
-`Invocation::outside(ctx)`. Two documented exceptions spawn by hand:
+is no ambient per-product state. A planner (a command a processor runs in
+`discover`, before any product exists) passes `Invocation::of_planner`,
+which gives it the processor's sandbox and tool check; a command that
+belongs to no processor (a probe, an analyzer's scan) passes
+`Invocation::outside(ctx)` and runs natively. Two documented exceptions spawn by hand:
 tool installation (needs the terminal) and opening a viewer (must outlive
 rsconstruct). No shell is ever used
 (`docs/src/internal/no-shell-policy.md`). Downloads go through

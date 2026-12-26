@@ -1,16 +1,14 @@
 use anyhow::{Context, Result};
-use parking_lot::Mutex;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
 use super::{
-    OnceTool, PlannedOutput, add_planned_products, files_under, fresh_staging_dir, install_staged,
-    relative_slash_path, require_planned_output,
+    PlannedOutput, add_planned_products, files_under, fresh_staging_dir, install_staged,
+    relative_slash_path, run_results,
 };
 use crate::config::{StandardConfig, output_config_hash, resolve_extra_inputs};
 use crate::file_index::FileIndex;
@@ -81,7 +79,6 @@ struct BookPlan {
 
 pub struct MdbookProcessor {
     config: MdbookConfig,
-    runs: Mutex<BTreeMap<PathBuf, Arc<OnceTool>>>,
 }
 
 /// The files mdbook writes whatever the chapters are, as paths relative to
@@ -173,19 +170,7 @@ fn add_included_files(chapters: Vec<PathBuf>, sources: &mut Vec<PathBuf>) -> Res
 
 impl MdbookProcessor {
     pub const fn new(config: MdbookConfig) -> Self {
-        Self {
-            config,
-            runs: Mutex::new(BTreeMap::new()),
-        }
-    }
-
-    fn run_guard(&self, book_toml: &Path) -> Arc<OnceTool> {
-        let mut guard = self.runs.lock();
-        Arc::clone(
-            guard
-                .entry(book_toml.to_path_buf())
-                .or_insert_with(|| Arc::new(OnceTool::new())),
-        )
+        Self { config }
     }
 
     /// Plan all files `mdbook build` writes for `book_toml`.
@@ -391,10 +376,6 @@ impl Processor for MdbookProcessor {
         crate::processor::ProcessorBase::config_json(&self.config)
     }
 
-    fn replaces_own_outputs(&self) -> bool {
-        true
-    }
-
     fn required_tools(&self) -> Vec<String> {
         crate::processor::with_declared_tools(
             vec![self.config.standard.command.clone()],
@@ -427,13 +408,23 @@ impl Processor for MdbookProcessor {
     }
 
     fn execute(&self, ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        let book_toml = product.primary_input();
-        let instance_name = &product.processor;
-        let guard = self.run_guard(book_toml);
-        guard.run(&self.config.standard.command, || {
-            self.execute_mdbook(ctx, book_toml, instance_name)
-        })?;
-        require_planned_output(product, &self.config.standard.command)
+        super::run_alone(self, ctx, product)
+    }
+
+    /// One run per manifest writes every file planned from it.
+    fn run_of(&self, product: &Product) -> Option<String> {
+        Some(product.primary_input().display().to_string())
+    }
+
+    fn execute_run(
+        &self,
+        ctx: &crate::invocation::Invocation<'_>,
+        products: &[&Product],
+    ) -> Vec<Result<()>> {
+        let first = products[0];
+        let anchor = first.primary_input();
+        let run = self.execute_mdbook(ctx, anchor, &first.processor);
+        run_results(run, products, &self.config.standard.command)
     }
 }
 
