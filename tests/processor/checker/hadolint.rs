@@ -13,3 +13,15 @@ fn hadolint_default_dep_auto_tracks_hadolint_config() {
     let idockerfile = crate::common::processor_defconfig("processor.checker.idockerfile");
     assert_eq!(defconfig["dep_auto"], idockerfile["dep_auto"]);
 }
+
+/// The `latest` tag and a `cd` in `RUN` fails the build: a checker that accepted every file would pass
+/// the tests above.
+#[test]
+fn hadolint_rejects_a_bad_file() {
+    crate::common::assert_checker_rejects(
+        "hadolint",
+        "[processor.checker.hadolint]\nsrc_dirs = [\".\"]\n",
+        &[("Dockerfile", "FROM ubuntu:latest\nRUN cd /tmp\n")],
+        "Dockerfile",
+    );
+}

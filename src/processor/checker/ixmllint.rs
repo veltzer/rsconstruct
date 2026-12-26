@@ -6,14 +6,12 @@
 //! read, what fails a product, how problems are reported.
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
 use crate::engines::xmllint::{self, Schema};
-use crate::graph::Product;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct IxmllintConfig {
@@ -34,34 +32,25 @@ pub struct IxmllintProcessor {
     config: IxmllintConfig,
     /// The compiled schema, read once per build. The error is kept as text
     /// so every product reports the same schema failure.
-    schema: OnceLock<Result<Option<Schema>, String>>,
+    schema: crate::processor::BuiltOnce<Option<Schema>>,
 }
 
 impl IxmllintProcessor {
     pub const fn new(config: IxmllintConfig) -> Self {
         Self {
             config,
-            schema: OnceLock::new(),
+            schema: crate::processor::BuiltOnce::new(),
         }
     }
 
     fn schema(&self) -> Result<Option<&Schema>> {
-        let loaded = self.schema.get_or_init(|| {
+        let loaded = self.schema.get(|| {
             if self.config.schema.is_empty() {
                 return Ok(None);
             }
-            Schema::from_file(Path::new(&self.config.schema))
-                .map(Some)
-                .map_err(|e| format!("{e:#}"))
-        });
-        match loaded {
-            Ok(schema) => Ok(schema.as_ref()),
-            Err(msg) => bail!("{msg}"),
-        }
-    }
-
-    fn execute_product(&self, product: &Product) -> Result<()> {
-        self.check_files(&[product.primary_input()])
+            Schema::from_file(Path::new(&self.config.schema)).map(Some)
+        })?;
+        Ok(loaded.as_ref())
     }
 
     fn check_files(&self, files: &[&Path]) -> Result<()> {
@@ -103,15 +92,15 @@ impl IxmllintProcessor {
     }
 }
 
-impl crate::processor::Processor for IxmllintProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
-        &self.config.standard
+impl crate::processor::FileCheck for IxmllintProcessor {
+    type Config = IxmllintConfig;
+
+    fn config(&self) -> &IxmllintConfig {
+        &self.config
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the extra fields reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config.standard
     }
 
     /// The schema decides pass/fail just as much as the file itself, so it
@@ -129,18 +118,8 @@ impl crate::processor::Processor for IxmllintProcessor {
         Ok(files)
     }
 
-    /// One product per scanned file (the default `discover`), plus the
-    /// schema files read from disk.
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_files(&[file])
     }
 }
 
@@ -183,7 +162,11 @@ fn collect_schema_files(path: &Path, files: &mut Vec<String>) -> Result<()> {
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IxmllintProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IxmllintProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.xmllint", by: "processor.checker.ixmllint" }

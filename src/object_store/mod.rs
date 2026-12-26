@@ -408,6 +408,11 @@ impl ObjectStore {
         Self::new_at(dir, "db.redb")
     }
 
+    /// Whether a lookup that misses locally goes on to the remote cache.
+    pub fn pulls_from_remote(&self) -> bool {
+        self.remote.is_some() && self.remote_pull
+    }
+
     /// Test-only store with a file:// remote and push+pull enabled, for
     /// exercising the remote round-trip without an S3 bucket.
     #[cfg(test)]

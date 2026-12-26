@@ -199,3 +199,26 @@ fn iluacheck_missing_config_file_fails() {
         "iluacheck config_file not found: conf/luacheckrc.lua",
     );
 }
+
+/// The processor reports what `luacheck --codes` prints for the engine's
+/// fixtures (`src/engines/luacheck/testdata`): the same warnings and
+/// errors at the same positions. luacheck is given every file in one run,
+/// as the processor checks them: a global one file sets is defined for
+/// the others.
+#[test]
+fn iluacheck_matches_luacheck() {
+    crate::common::require_tool("luacheck");
+    let (project, files) = crate::common::engine_fixture_project(
+        "luacheck",
+        "[processor.checker.iluacheck]\nsrc_dirs = [\"src\"]\n",
+    );
+    let mut args = vec!["--no-color", "--codes", "--formatter", "plain"];
+    args.extend(files.iter().map(String::as_str));
+    let out = crate::common::run_tool(project.path(), "luacheck", &args);
+    let expected: Vec<String> = crate::common::output_lines(&out.stdout)
+        .into_iter()
+        .filter(|l| l.starts_with("src/"))
+        .collect();
+    let native = crate::common::failed_product_lines(project.path());
+    crate::common::assert_same_findings(&native, expected, 15);
+}

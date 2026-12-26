@@ -10,7 +10,6 @@
 //! the file passes.
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -18,7 +17,6 @@ use serde::{Deserialize, Serialize};
 use crate::config::StandardConfig;
 use crate::engines::checkstyle::message::Severity;
 use crate::engines::checkstyle::{Config, Outcome};
-use crate::graph::Product;
 
 fn default_config_file() -> String {
     "checkstyle.xml".to_string()
@@ -47,14 +45,14 @@ pub struct IcheckstyleProcessor {
     config: IcheckstyleConfig,
     /// The checkstyle configuration, read once per build. The error is
     /// kept as text so every product reports the same failure.
-    checks: OnceLock<Result<Config, String>>,
+    checks: crate::processor::BuiltOnce<Config>,
 }
 
 impl IcheckstyleProcessor {
     pub const fn new(config: IcheckstyleConfig) -> Self {
         Self {
             config,
-            checks: OnceLock::new(),
+            checks: crate::processor::BuiltOnce::new(),
         }
     }
 
@@ -68,13 +66,7 @@ impl IcheckstyleProcessor {
     }
 
     fn checks(&self) -> Result<&Config> {
-        let loaded = self
-            .checks
-            .get_or_init(|| self.load_checks().map_err(|e| format!("{e:#}")));
-        match loaded {
-            Ok(config) => Ok(config),
-            Err(e) => bail!("{e}"),
-        }
+        self.checks.get(|| self.load_checks())
     }
 
     fn check_file(&self, file: &Path) -> Result<()> {
@@ -103,15 +95,15 @@ impl IcheckstyleProcessor {
     }
 }
 
-impl crate::processor::Processor for IcheckstyleProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
-        &self.config.standard
+impl crate::processor::FileCheck for IcheckstyleProcessor {
+    type Config = IcheckstyleConfig;
+
+    fn config(&self) -> &IcheckstyleConfig {
+        &self.config
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the extra fields reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config.standard
     }
 
     /// A `config_file` other than the default is an input of every product
@@ -130,27 +122,21 @@ impl crate::processor::Processor for IcheckstyleProcessor {
         Ok(named.into_iter().collect())
     }
 
-    /// One product per scanned file (the default `discover`), plus the
-    /// configuration read from disk.
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
     /// No `execute_batch`: checking in-process has no start-up cost for a
     /// batch to share, and a batch runs its files one after another on a
     /// single worker, so files are checked in parallel as separate
     /// products instead (`supports_batch: false`).
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.check_file(product.primary_input())
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IcheckstyleProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IcheckstyleProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.checkstyle", by: "processor.checker.icheckstyle" }

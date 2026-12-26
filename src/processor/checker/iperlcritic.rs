@@ -9,14 +9,12 @@
 //! `perlcritic` exits non-zero on each.
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
 use crate::engines::perlcritic::{Outcome, Profile};
-use crate::graph::Product;
 
 fn default_profile() -> String {
     ".perlcriticrc".to_string()
@@ -45,14 +43,14 @@ pub struct IperlcriticProcessor {
     config: IperlcriticConfig,
     /// The profile, read once per build. The error is kept as text so
     /// every product reports the same failure.
-    profile: OnceLock<Result<Profile, String>>,
+    profile: crate::processor::BuiltOnce<Profile>,
 }
 
 impl IperlcriticProcessor {
     pub const fn new(config: IperlcriticConfig) -> Self {
         Self {
             config,
-            profile: OnceLock::new(),
+            profile: crate::processor::BuiltOnce::new(),
         }
     }
 
@@ -76,13 +74,7 @@ impl IperlcriticProcessor {
     }
 
     fn profile(&self) -> Result<&Profile> {
-        let loaded = self
-            .profile
-            .get_or_init(|| self.load_profile().map_err(|e| format!("{e:#}")));
-        match loaded {
-            Ok(profile) => Ok(profile),
-            Err(e) => bail!("{e}"),
-        }
+        self.profile.get(|| self.load_profile())
     }
 
     fn check_file(&self, file: &Path) -> Result<()> {
@@ -103,15 +95,15 @@ impl IperlcriticProcessor {
     }
 }
 
-impl crate::processor::Processor for IperlcriticProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
-        &self.config.standard
+impl crate::processor::FileCheck for IperlcriticProcessor {
+    type Config = IperlcriticConfig;
+
+    fn config(&self) -> &IperlcriticConfig {
+        &self.config
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the extra fields reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config.standard
     }
 
     /// A `profile` other than the default is an input of every product (it
@@ -126,27 +118,21 @@ impl crate::processor::Processor for IperlcriticProcessor {
         Ok(named.into_iter().collect())
     }
 
-    /// One product per scanned file (the default `discover`), plus the
-    /// profile read from disk.
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
     /// No `execute_batch`: checking in-process has no start-up cost for a
     /// batch to share, and a batch runs its files one after another on a
     /// single worker, so files are checked in parallel as separate
     /// products instead (`supports_batch: false`).
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.check_file(product.primary_input())
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IperlcriticProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IperlcriticProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.perlcritic", by: "processor.checker.iperlcritic" }

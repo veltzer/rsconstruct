@@ -2,8 +2,9 @@
 
 A whole-codebase design review in December 2026 produced 15 findings and a
 list of opportunities. Findings 1-5 shipped in 0.9.228, findings 6-10 in
-0.9.229 and findings 11-15 in 0.9.230. This file holds everything that was
-not done: the follow-ups the shipped fixes left open, and the opportunities.
+0.9.229 and findings 11-15 in 0.9.230; the opportunities were taken up
+after 0.9.234. This file holds what was not done: the follow-ups the shipped
+fixes left open.
 
 Each item says what is wrong, what the fix would be, and how sure the claim
 is. "Confirmed" means the decisive lines were read during the review;
@@ -18,7 +19,6 @@ not to do an item stays, with the reason.
 1. Move the fleet to the new release. Until then no shipped fix is in use
    outside this repository.
 2. The other follow-ups. Each is a limit of a fix that shipped.
-3. The opportunities, as time allows.
 
 ## Follow-ups to the shipped fixes
 
@@ -44,31 +44,9 @@ build after the move, every project re-lints once with the 12 engine
 checkers (their versions were bumped) and rebuilds the products of locked
 tools once (their cache keys changed).
 
-## Opportunities
-
-None of these is a defect. Each removes repetition or closes a gap in
-coverage.
-
-### Boilerplate families
-
-The 18 in-process checkers repeat one shape, and so do nine
-`OnceLock<Result<T, String>>` config loaders. A third `Simple*` helper for
-builtin checkers and a `MassTool` adapter for mass generators would absorb
-most of it.
-
-### Parity tests for the engines
-
-Only 4 of the 12 engines have a committed differential test against the real
-tool. The comparisons for the other 8 were run from a scratch directory and
-are not in the repository.
-
-### Coordinator I/O
-
-The coordinator thread computes checksums, classifies products and fetches
-from the remote cache inline. On a cold local cache the `-j` workers sit
-idle behind it.
-
-### Checker tests without a failing input
-
-About 30 checker tests have no failing-input case. A checker that never
-fails would pass them.
+Three later changes can fail a project that passed before. Since 0.9.233 a
+mass generator's plan command may not write into the project, and a run
+whose products feed each other is refused. And `processor.checker.svgo`
+checks its files for the first time: until the release after 0.9.234 svgo
+was started with the file taken as a second output, read nothing and exited
+0, so a repository with a malformed SVG under that checker now fails.

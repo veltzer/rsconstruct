@@ -66,6 +66,119 @@ pub fn require_tool(name: &str) {
     );
 }
 
+/// Build a project holding `files` under `config` and assert that the
+/// build fails and that the failure names `named` (the rejected file).
+///
+/// The counterpart of `test_checker!`'s valid-input tests: a checker that
+/// accepted everything would pass those, and fails this.
+pub fn assert_checker_rejects(tool: &str, config: &str, files: &[(&str, &str)], named: &str) {
+    require_tool(tool);
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    let project_path = temp_dir.path();
+    fs::write(project_path.join("rsconstruct.toml"), config).expect("write rsconstruct.toml");
+    for (name, content) in files {
+        fs::write(project_path.join(name), content).expect("write a project file");
+    }
+    let output = run_rsconstruct_with_env(project_path, &["build"], &[("NO_COLOR", "1")]);
+    let all = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!output.status.success(), "the build must fail: {all}");
+    assert!(all.contains(named), "the failure must name {named}: {all}");
+}
+
+/// A new project whose `src/` is a copy of an engine's fixtures
+/// (`src/engines/<engine>/testdata`) and whose `rsconstruct.toml` is
+/// `config`, with the fixtures' project-relative names, sorted.
+///
+/// The corpus of a differential test: the native processor and the tool it
+/// replaces are run over these same files and must report the same.
+pub fn engine_fixture_project(engine: &str, config: &str) -> (TempDir, Vec<String>) {
+    fn copy(from: &Path, to: &Path, name: &str, names: &mut Vec<String>) {
+        fs::create_dir_all(to).expect("create a fixture directory");
+        for entry in fs::read_dir(from).expect("read the engine's testdata") {
+            let path = entry.expect("testdata entry").path();
+            let file_name = path.file_name().expect("a fixture has a name");
+            let name = format!("{name}/{}", file_name.to_string_lossy());
+            if path.is_dir() {
+                copy(&path, &to.join(file_name), &name, names);
+            } else {
+                fs::copy(&path, to.join(file_name)).expect("copy a fixture");
+                names.push(name);
+            }
+        }
+    }
+    let temp_dir = TempDir::new().expect("Failed to create temp dir");
+    fs::write(temp_dir.path().join("rsconstruct.toml"), config).expect("write rsconstruct.toml");
+    let testdata = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/engines")
+        .join(engine)
+        .join("testdata");
+    let mut names = Vec::new();
+    copy(&testdata, &temp_dir.path().join("src"), "src", &mut names);
+    names.sort();
+    (temp_dir, names)
+}
+
+/// Every line the failed products of `rsconstruct --json build -k` report
+/// in `project`, sorted: a native checker's findings, one per line.
+pub fn failed_product_lines(project: &Path) -> Vec<String> {
+    let output = rsconstruct_command(project)
+        .args(["--json", "build", "-k"])
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("run rsconstruct");
+    let mut lines: Vec<String> = json_lines(&output.stdout)
+        .iter()
+        .filter(|event| event["event"] == "product_complete" && event["status"] == "failed")
+        .flat_map(|event| {
+            event["error"]
+                .as_str()
+                .expect("a failed product has an error")
+                .split('\n')
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// Run `tool args` in `project`.
+pub fn run_tool(project: &Path, tool: &str, args: &[&str]) -> std::process::Output {
+    Command::new(tool)
+        .current_dir(project)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .output()
+        .unwrap_or_else(|e| panic!("run {tool}: {e}"))
+}
+
+/// The lines of a tool's output stream.
+pub fn output_lines(stream: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(stream)
+        .split('\n')
+        .map(str::to_string)
+        .collect()
+}
+
+/// A differential test's verdict: the native processor's findings are the
+/// tool's, line for line, and there are at least `at_least` of them (a
+/// corpus both sides find nothing in would prove nothing).
+pub fn assert_same_findings(native: &[String], mut tool: Vec<String>, at_least: usize) {
+    tool.sort();
+    assert!(
+        tool.len() >= at_least,
+        "the fixtures have findings: {tool:#?}"
+    );
+    assert_eq!(
+        native, tool,
+        "the native processor (left) and the tool (right)"
+    );
+}
+
 /// Helper to create a test project structure (tera processor only)
 pub fn setup_test_project() -> TempDir {
     let temp_dir = TempDir::new().expect("Failed to create temp dir");

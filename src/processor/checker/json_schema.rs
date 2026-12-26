@@ -4,7 +4,6 @@ use std::collections::BTreeSet;
 use std::fs;
 
 use crate::config::CheckerConfig;
-use crate::graph::Product;
 
 pub struct JsonSchemaProcessor {
     config: CheckerConfig,
@@ -15,8 +14,7 @@ impl JsonSchemaProcessor {
         Self { config }
     }
 
-    fn execute_product(product: &Product) -> Result<()> {
-        let path = product.primary_input();
+    fn check_file(path: &std::path::Path) -> Result<()> {
         let content = fs::read_to_string(path)
             .with_context(|| format!("Failed to read {}", path.display()))?;
         let value: Value = serde_json::from_str(&content)
@@ -92,31 +90,28 @@ fn check_property_ordering(value: &Value, path: &str, errors: &mut Vec<String>) 
     }
 }
 
-impl crate::processor::Processor for JsonSchemaProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
+impl crate::processor::FileCheck for JsonSchemaProcessor {
+    type Config = CheckerConfig;
+
+    fn config(&self) -> &CheckerConfig {
+        &self.config
+    }
+
+    fn standard(&self) -> &crate::config::StandardConfig {
         &self.config.standard
     }
 
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    /// One product per scanned file (the default `discover`).
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        Self::execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        Self::check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(JsonSchemaProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(JsonSchemaProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {

@@ -261,6 +261,11 @@ Most processors do not implement the trait themselves:
   `src/processor/checker/svglint.rs` (about 40 lines).
 - `SimpleGenerator<C>` + `SimpleGeneratorParams`: one input to one output
   with a custom `execute_fn`. Template: `src/processor/generator/sass.rs`.
+- `BuiltinChecker<C>` around a `FileCheck`: a checker that runs in this
+  process, one file at a time. The file supplies its config and
+  `check(file)`; the wrapper is the `Processor`. Template:
+  `src/processor/checker/ijsonlint.rs`; with a config file read once per
+  build through `BuiltOnce`, `src/processor/checker/itidy.rs`.
 - Own struct: custom discovery or prediction (`clippy`, `script`, every mass
   generator). `mass_generator/zola.rs` is the reference shape for a tool
   that fills a directory.
@@ -480,7 +485,7 @@ Things to know while iterating:
 | New CLI command or flag | `cli.rs` (alphabetical), dispatch in `main.rs::run`, body in `builder/<family>.rs`, then `docs/src/commands.md` |
 | Table columns or layout | `tables.rs` (`defs`) |
 | Tool install, lock, detection | `tools.rs`, `tool_lock.rs`, `tool_store.rs`, `builder/tools.rs` |
-| Port of an external linter | `src/engines/<tool>/`, front end in `src/processor/checker/i<tool>.rs`; parity is checked by differential runs against the real tool |
+| Port of an external linter | `src/engines/<tool>/`, front end in `src/processor/checker/i<tool>.rs`; parity is checked by a differential test against the real tool over `src/engines/<tool>/testdata` (`i<tool>_matches_<tool>` in `tests/processor/checker/i<tool>.rs`) |
 | Sandbox failure | `sandbox.rs`, the processor's `sandboxable` and `ToolInfo.sandbox_writable` |
 | Exit codes, error classes | `exit_code.rs` |
 | Watch mode | `watcher.rs` |

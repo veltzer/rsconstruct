@@ -20,3 +20,15 @@ fn pylint_default_dep_auto_tracks_every_pylint_config_file() {
         ])
     );
 }
+
+/// An undefined name fails the build: a checker that accepted every file would pass
+/// the tests above.
+#[test]
+fn pylint_rejects_a_bad_file() {
+    crate::common::assert_checker_rejects(
+        "pylint",
+        "[processor.checker.pylint]\nsrc_dirs = [\".\"]\n",
+        &[("test.py", "\"\"\"Test module.\"\"\"\nX = undefined_name\n")],
+        "test.py",
+    );
+}

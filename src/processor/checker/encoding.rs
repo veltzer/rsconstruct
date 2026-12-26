@@ -2,7 +2,6 @@ use anyhow::Result;
 use std::path::Path;
 
 use crate::config::CheckerConfig;
-use crate::graph::Product;
 
 pub struct EncodingProcessor {
     config: CheckerConfig,
@@ -11,10 +10,6 @@ pub struct EncodingProcessor {
 impl EncodingProcessor {
     pub const fn new(config: CheckerConfig) -> Self {
         Self { config }
-    }
-
-    fn execute_product(product: &Product) -> Result<()> {
-        Self::check_files(&[product.primary_input()])
     }
 
     fn check_files(files: &[&Path]) -> Result<()> {
@@ -60,31 +55,28 @@ fn validate_utf8(bytes: &[u8]) -> std::result::Result<(), String> {
     Ok(())
 }
 
-impl crate::processor::Processor for EncodingProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
+impl crate::processor::FileCheck for EncodingProcessor {
+    type Config = CheckerConfig;
+
+    fn config(&self) -> &CheckerConfig {
+        &self.config
+    }
+
+    fn standard(&self) -> &crate::config::StandardConfig {
         &self.config.standard
     }
 
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    /// One product per scanned file (the default `discover`).
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        Self::execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        Self::check_files(&[file])
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(EncodingProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(EncodingProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {

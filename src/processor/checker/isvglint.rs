@@ -7,14 +7,12 @@
 //! fails the file, as svglint's exit status does.
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
 use crate::engines::svglint::{self, Rules};
-use crate::graph::Product;
 
 const fn default_true() -> bool {
     true
@@ -52,30 +50,22 @@ pub struct IsvglintProcessor {
     config: IsvglintConfig,
     /// The compiled rules, built once per build. The error is kept as text
     /// so every product reports the same configuration failure.
-    rules: OnceLock<Result<Rules, String>>,
+    rules: crate::processor::BuiltOnce<Rules>,
 }
 
 impl IsvglintProcessor {
     pub const fn new(config: IsvglintConfig) -> Self {
         Self {
             config,
-            rules: OnceLock::new(),
+            rules: crate::processor::BuiltOnce::new(),
         }
     }
 
     fn rules(&self) -> Result<&Rules> {
-        let built = self.rules.get_or_init(|| {
+        self.rules.get(|| {
             Rules::from_config(self.config.valid, &self.config.elm, &self.config.attr)
-                .map_err(|e| format!("isvglint: {e}"))
-        });
-        match built {
-            Ok(rules) => Ok(rules),
-            Err(e) => bail!("{e}"),
-        }
-    }
-
-    fn execute_product(&self, product: &Product) -> Result<()> {
-        self.check_file(product.primary_input())
+                .map_err(|e| anyhow::anyhow!("isvglint: {e}"))
+        })
     }
 
     fn check_file(&self, file: &Path) -> Result<()> {
@@ -112,33 +102,28 @@ impl IsvglintProcessor {
     }
 }
 
-impl crate::processor::Processor for IsvglintProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
+impl crate::processor::FileCheck for IsvglintProcessor {
+    type Config = IsvglintConfig;
+
+    fn config(&self) -> &IsvglintConfig {
+        &self.config
+    }
+
+    fn standard(&self) -> &crate::config::StandardConfig {
         &self.config.standard
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the rules reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    /// One product per scanned file (the default `discover`).
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IsvglintProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IsvglintProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.svglint", by: "processor.checker.isvglint" }

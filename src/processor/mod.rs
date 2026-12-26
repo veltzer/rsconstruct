@@ -1283,6 +1283,86 @@ pub trait Processor: Sync + Send {
 // checker/ and generator/ directories contain ONLY per-processor files.
 // ----------------------------------------------------------------------------
 
+/// A value a processor builds from its configuration at most once per
+/// build, on the first product that needs it: parsed rules, a profile, a
+/// schema, a dictionary.
+///
+/// A failure to build it is kept as text and handed to every product that
+/// asks, so each of them fails with the same configuration error and the
+/// work is not repeated per product. Nine processors each carried this as
+/// an `OnceLock<Result<T, String>>` field with the same accessor around it.
+pub struct BuiltOnce<T>(std::sync::OnceLock<Result<T, String>>);
+
+impl<T> BuiltOnce<T> {
+    pub const fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    /// The value, built with `build` if this is the first call.
+    pub fn get(&self, build: impl FnOnce() -> Result<T>) -> Result<&T> {
+        match self.0.get_or_init(|| build().map_err(|e| format!("{e:#}"))) {
+            Ok(value) => Ok(value),
+            Err(e) => anyhow::bail!("{e}"),
+        }
+    }
+}
+
+/// What a checker that runs in this process, one file at a time, has to
+/// say for itself: its config and how it checks a file. [`BuiltinChecker`]
+/// makes a [`Processor`] of it.
+pub trait FileCheck: Send + Sync {
+    /// The config struct the plugin deserializes. All of it is serialized
+    /// for config-change detection, so a field of the checker's own cannot
+    /// be left out of the cache key.
+    type Config: Serialize;
+
+    fn config(&self) -> &Self::Config;
+
+    /// The standard fields inside [`config`](Self::config).
+    fn standard(&self) -> &crate::config::StandardConfig;
+
+    /// See [`Processor::extra_dep_inputs`].
+    fn extra_dep_inputs(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+
+    /// Check one file: `Ok` when it passes, the findings as the error when
+    /// it does not.
+    fn check(&self, file: &Path) -> Result<()>;
+}
+
+/// The processor around a [`FileCheck`]: one product per scanned file (the
+/// default `discover`, taken per file), no external tool, and no batch —
+/// checking in-process has no start-up cost for a batch to share, and
+/// separate products are checked in parallel.
+///
+/// The third `Simple*` runtime, next to [`SimpleChecker`] and
+/// [`SimpleGenerator`] for external tools: seventeen builtin checkers each
+/// wrote out this same `Processor` impl.
+pub struct BuiltinChecker<C>(pub C);
+
+impl<C: FileCheck> Processor for BuiltinChecker<C> {
+    fn scan_config(&self) -> &crate::config::StandardConfig {
+        self.0.standard()
+    }
+
+    fn config_json(&self) -> Option<String> {
+        ProcessorBase::config_json(self.0.config())
+    }
+
+    fn extra_dep_inputs(&self) -> Result<Vec<String>> {
+        self.0.extra_dep_inputs()
+    }
+
+    fn discovery(&self) -> Discovery {
+        Discovery::PerFile
+    }
+
+    fn execute(&self, _ctx: &Invocation<'_>, product: &Product) -> Result<()> {
+        self.0.check(product.primary_input())
+    }
+}
+
 /// A simple checker processor driven entirely by data.
 /// Each trivial checker file (ruff.rs, pylint.rs, etc.) registers an instance
 /// of this struct with its own `SimpleCheckerParams`.

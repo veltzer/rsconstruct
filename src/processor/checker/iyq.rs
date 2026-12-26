@@ -15,7 +15,6 @@ use jaq_json::Val;
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
-use crate::graph::Product;
 
 fn default_filter() -> String {
     ".".to_string()
@@ -47,10 +46,6 @@ pub struct IyqProcessor {
 impl IyqProcessor {
     pub const fn new(config: IyqConfig) -> Self {
         Self { config }
-    }
-
-    fn execute_product(&self, product: &Product) -> Result<()> {
-        self.check_file(product.primary_input())
     }
 
     /// The documents of a YAML file as JSON values, as `yq` hands them to
@@ -122,33 +117,26 @@ fn load_errors<F, E: std::fmt::Debug>(errs: &[(F, E)]) -> String {
         .join("\n")
 }
 
-impl crate::processor::Processor for IyqProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
+impl crate::processor::FileCheck for IyqProcessor {
+    type Config = IyqConfig;
+
+    fn config(&self) -> &IyqConfig {
+        &self.config
+    }
+
+    fn standard(&self) -> &crate::config::StandardConfig {
         &self.config.standard
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so `filter` reaches config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    /// One product per scanned file (the default `discover`).
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IyqProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IyqProcessor::new(cfg)))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.yq", by: "processor.checker.iyq" }

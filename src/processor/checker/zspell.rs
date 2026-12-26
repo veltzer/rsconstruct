@@ -58,7 +58,7 @@ impl Default for ZspellConfig {
 pub struct ZspellProcessor {
     config: ZspellConfig,
     /// Cached dictionary, built once on first use and reused across all `execute()` calls
-    cached_dict: OnceLock<Result<zspell::Dictionary, String>>,
+    cached_dict: crate::processor::BuiltOnce<zspell::Dictionary>,
     words: WordManager,
 }
 
@@ -95,7 +95,7 @@ impl ZspellProcessor {
         let words = WordManager::new(custom_words, config.words_file.clone(), None);
         Ok(Self {
             config,
-            cached_dict: OnceLock::new(),
+            cached_dict: crate::processor::BuiltOnce::new(),
             words,
         })
     }
@@ -144,13 +144,7 @@ impl ZspellProcessor {
 
     /// Get or build the cached dictionary (built once, reused across all files)
     fn get_dictionary(&self) -> Result<&zspell::Dictionary> {
-        let result = self
-            .cached_dict
-            .get_or_init(|| self.build_dictionary().map_err(|e| e.to_string()));
-        match result {
-            Ok(dict) => Ok(dict),
-            Err(msg) => anyhow::bail!("{msg}"),
-        }
+        self.cached_dict.get(|| self.build_dictionary())
     }
 
     /// Extract words from markdown text, stripping code blocks, inline code, URLs, and HTML tags

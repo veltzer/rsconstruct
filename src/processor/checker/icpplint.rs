@@ -7,7 +7,6 @@
 //! [confidence]` format. A file with any finding fails, as `cpplint` exits 1.
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -88,14 +87,14 @@ pub struct IcpplintProcessor {
     config: IcpplintConfig,
     /// cpplint's options, validated once per build. The error is kept as
     /// text so every product reports the same configuration failure.
-    options: OnceLock<Result<Options, String>>,
+    options: crate::processor::BuiltOnce<Options>,
 }
 
 impl IcpplintProcessor {
     pub const fn new(config: IcpplintConfig) -> Self {
         Self {
             config,
-            options: OnceLock::new(),
+            options: crate::processor::BuiltOnce::new(),
         }
     }
 
@@ -129,13 +128,7 @@ impl IcpplintProcessor {
     }
 
     fn options(&self) -> Result<&Options> {
-        let built = self
-            .options
-            .get_or_init(|| self.build_options().map_err(|e| format!("{e:#}")));
-        match built {
-            Ok(options) => Ok(options),
-            Err(e) => bail!("{e}"),
-        }
+        self.options.get(|| self.build_options())
     }
 
     fn execute_product(&self, product: &Product) -> Result<()> {

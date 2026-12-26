@@ -1,5 +1,5 @@
 //! svgo checker — registered as a {`SimpleChecker`}.
-//! Runs `svgo --quiet -o - [args] <file>` to validate SVG files; stdout is
+//! Runs `svgo -o - --quiet [args] <file>` to validate SVG files; stdout is
 //! discarded and we only care about svgo's exit code (non-zero = malformed SVG).
 //! Batch is disabled: svgo requires matching input/output counts, so N inputs
 //! with the single `-o -` would be rejected. (`-o -` writes to stdout, which
@@ -18,7 +18,14 @@ fn create_svgo(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::P
                 // No trailing `-i`: the user's `args` are inserted after
                 // these, so `-i` would take the first of them as the input
                 // file. svgo reads its input from the positional argument.
-                prepend_args: &["--quiet", "-o", "-"],
+                //
+                // `--quiet` comes after `-o -`, never before: `-o` takes
+                // any number of values, up to the next option. Written
+                // last (`--quiet -o - file.svg`) it took the file as a
+                // second output, svgo had no input, did nothing and
+                // exited 0, and no SVG was ever checked unless `args`
+                // happened to put an option in between.
+                prepend_args: &["-o", "-", "--quiet"],
                 extra_tools: &[],
             },
         ))

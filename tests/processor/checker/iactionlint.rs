@@ -211,3 +211,32 @@ fn iactionlint_missing_config_file_fails() {
         "iactionlint config_file not found: lint/actionlint.yaml",
     );
 }
+
+/// The processor reports what `actionlint -oneline` prints for the
+/// engine's fixtures (`src/engines/actionlint/testdata`): the same errors
+/// at the same positions with the same rule names. actionlint's
+/// shellcheck and pyflakes rules are switched off: they run external
+/// tools over `run:` scripts, which iactionlint does not.
+#[test]
+fn iactionlint_matches_actionlint() {
+    crate::common::require_tool("actionlint");
+    let (project, files) = crate::common::engine_fixture_project(
+        "actionlint",
+        "[processor.checker.iactionlint]\nsrc_dirs = [\"src\"]\n",
+    );
+    let mut expected = Vec::new();
+    for file in &files {
+        let out = crate::common::run_tool(
+            project.path(),
+            "actionlint",
+            &["-oneline", "-no-color", "-shellcheck=", "-pyflakes=", file],
+        );
+        expected.extend(
+            crate::common::output_lines(&out.stdout)
+                .into_iter()
+                .filter(|l| l.starts_with("src/")),
+        );
+    }
+    let native = crate::common::failed_product_lines(project.path());
+    crate::common::assert_same_findings(&native, expected, 20);
+}

@@ -245,3 +245,34 @@ fn ixmllint_missing_schema_fails() {
         "ixmllint schema not found: xsd/main.xsd",
     );
 }
+
+/// The processor reports what `xmllint --noout` prints for the engine's
+/// fixtures (`src/engines/xmllint/testdata`), for the files xmllint fails:
+/// the same errors on the same lines. A namespace error alone is exit 0
+/// for xmllint and passes here too.
+///
+/// The fixtures stop at one lexical error per file: after one xmllint
+/// goes on and may report more, ixmllint stops (a known difference).
+#[test]
+fn ixmllint_matches_xmllint() {
+    crate::common::require_tool("xmllint");
+    let (project, files) = crate::common::engine_fixture_project(
+        "xmllint",
+        "[processor.checker.ixmllint]\nsrc_dirs = [\"src\"]\n",
+    );
+    let mut expected = Vec::new();
+    for file in &files {
+        let out = crate::common::run_tool(project.path(), "xmllint", &["--noout", file]);
+        if out.status.success() {
+            continue;
+        }
+        let own = format!("{file}:");
+        expected.extend(
+            crate::common::output_lines(&out.stderr)
+                .into_iter()
+                .filter(|l| l.starts_with(&own)),
+        );
+    }
+    let native = crate::common::failed_product_lines(project.path());
+    crate::common::assert_same_findings(&native, expected, 8);
+}

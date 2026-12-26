@@ -22,7 +22,6 @@ use anyhow::Result;
 use regex::Regex;
 
 use crate::config::CheckerConfig;
-use crate::graph::Product;
 
 /// The comment syntax and the directives of one family of files.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -405,31 +404,28 @@ impl SuppressionsProcessor {
     }
 }
 
-impl crate::processor::Processor for SuppressionsProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
+impl crate::processor::FileCheck for SuppressionsProcessor {
+    type Config = CheckerConfig;
+
+    fn config(&self) -> &CheckerConfig {
+        &self.config
+    }
+
+    fn standard(&self) -> &crate::config::StandardConfig {
         &self.config.standard
     }
 
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    /// One product per scanned file (the default `discover`).
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        Self::check_file(product.primary_input())
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        Self::check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(SuppressionsProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(
+            SuppressionsProcessor::new(cfg),
+        ))
+    })
 }
 inventory::submit! {
     crate::registries::ProcessorPlugin {

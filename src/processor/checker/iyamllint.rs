@@ -5,14 +5,12 @@
 //! config file is read, what fails a product, how problems are reported.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
 use crate::engines::yamllint::{self, Config as LintConfig, Level};
-use crate::graph::Product;
 
 /// The config files yamllint looks for in the working directory, in its
 /// order of preference. The user-level `~/.config/yamllint/config` yamllint
@@ -39,14 +37,14 @@ pub struct IyamllintProcessor {
     config: IyamllintConfig,
     /// The yamllint configuration, read once per build. The error is kept
     /// as text so every product reports the same config failure.
-    lint_config: OnceLock<Result<LintConfig, String>>,
+    lint_config: crate::processor::BuiltOnce<LintConfig>,
 }
 
 impl IyamllintProcessor {
     pub const fn new(config: IyamllintConfig) -> Self {
         Self {
             config,
-            lint_config: OnceLock::new(),
+            lint_config: crate::processor::BuiltOnce::new(),
         }
     }
 
@@ -64,17 +62,7 @@ impl IyamllintProcessor {
     }
 
     fn lint_config(&self) -> Result<&LintConfig> {
-        let loaded = self
-            .lint_config
-            .get_or_init(|| self.read_lint_config().map_err(|e| format!("{e:#}")));
-        match loaded {
-            Ok(conf) => Ok(conf),
-            Err(msg) => bail!("{msg}"),
-        }
-    }
-
-    fn execute_product(&self, product: &Product) -> Result<()> {
-        self.check_files(&[product.primary_input()])
+        self.lint_config.get(|| self.read_lint_config())
     }
 
     fn check_files(&self, files: &[&Path]) -> Result<()> {
@@ -105,15 +93,15 @@ impl IyamllintProcessor {
     }
 }
 
-impl crate::processor::Processor for IyamllintProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
-        &self.config.standard
+impl crate::processor::FileCheck for IyamllintProcessor {
+    type Config = IyamllintConfig;
+
+    fn config(&self) -> &IyamllintConfig {
+        &self.config
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the extra fields reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config.standard
     }
 
     /// The config file in effect and everything it reads — a file it
@@ -141,23 +129,17 @@ impl crate::processor::Processor for IyamllintProcessor {
             .collect())
     }
 
-    /// One product per scanned file (the default `discover`), plus the
-    /// config files read from disk.
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_files(&[file])
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IyamllintProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IyamllintProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.yamllint", by: "processor.checker.iyamllint" }

@@ -190,3 +190,27 @@ fn icpplint_rejects_bad_include_order() {
         "Invalid includeorder value sideways",
     );
 }
+
+/// The processor reports what `cpplint` prints for the engine's fixtures
+/// (`src/engines/cpplint/testdata`): the same messages on the same lines
+/// with the same categories and confidences.
+#[test]
+fn icpplint_matches_cpplint() {
+    crate::common::require_tool("cpplint");
+    let (project, files) = crate::common::engine_fixture_project(
+        "cpplint",
+        "[processor.checker.icpplint]\nsrc_dirs = [\"src\"]\n",
+    );
+    let mut expected = Vec::new();
+    for file in &files {
+        let out = crate::common::run_tool(project.path(), "cpplint", &[file]);
+        let own = format!("{file}:");
+        expected.extend(
+            crate::common::output_lines(&out.stderr)
+                .into_iter()
+                .filter(|l| l.starts_with(&own)),
+        );
+    }
+    let native = crate::common::failed_product_lines(project.path());
+    crate::common::assert_same_findings(&native, expected, 20);
+}

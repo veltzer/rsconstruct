@@ -668,13 +668,15 @@ fn input_checksum(ctx: &BuildContext, input: &Path, session: Session) -> Result<
 /// something (classify counts the product as to be built, the executor fails
 /// it). Missing files are left out too, as in [`InputChecksum::Missing`].
 pub fn fill_session(ctx: &BuildContext, inputs: &[&Path], parallel: usize) {
-    let staged: Vec<Option<DirtyMtimeEntry>> =
-        crate::executor::map_in_parallel(inputs, parallel, |input| {
-            match input_checksum(ctx, input, Session::Trust) {
-                Ok(InputChecksum::Present(_, dirty)) => dirty,
-                Ok(InputChecksum::Missing) | Err(_) => None,
-            }
-        });
+    let staged: Vec<Option<DirtyMtimeEntry>> = crate::executor::map_in_parallel(
+        inputs,
+        parallel,
+        crate::executor::MIN_ITEMS_PER_THREAD,
+        |input| match input_checksum(ctx, input, Session::Trust) {
+            Ok(InputChecksum::Present(_, dirty)) => dirty,
+            Ok(InputChecksum::Missing) | Err(_) => None,
+        },
+    );
     stage_mtime_entries(ctx, staged.into_iter().flatten().collect());
 }
 

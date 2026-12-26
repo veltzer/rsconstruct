@@ -1,0 +1,6 @@
+name: CI
+on: push
+jobs:
+  test:
+    steps:
+      - run: echo ${{ github.foo }}

@@ -1,0 +1,17 @@
+on:
+  pull_request:
+    types: [opened, bogus]
+jobs:
+  a:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest]
+    if: ${{ github.event_name == 1 }}
+    env:
+      A: ${{ secrets.X + 1 }}
+      B: ${{ foo() }}
+      C: ${{ steps.nosuch.outputs.y }}
+    steps:
+      - run: echo "${{ github.event.pull_request.title }}"
+      - run: echo ${{ 'unterminated }}

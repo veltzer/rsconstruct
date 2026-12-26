@@ -1,0 +1,19 @@
+on:
+  schedule:
+    - cron: "0 0 31 2 8"
+    - cron: "* * * * *"
+  workflow_dispatch:
+    inputs:
+      x:
+        type: bogus
+permissions:
+  nosuch: write
+  contents: bogus
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    timeout-minutes: -1
+    steps:
+      - uses: ./local
+      - uses: bad format
+        shell: bash

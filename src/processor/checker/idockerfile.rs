@@ -8,14 +8,12 @@
 //! `file:line CODE severity: message`).
 
 use std::path::Path;
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
 use crate::engines::hadolint::{self, config::Config, config::LabelType, config::Severity};
-use crate::graph::Product;
 
 #[derive(Debug, Deserialize, Serialize, Clone, Default)]
 pub struct IdockerfileConfig {
@@ -52,14 +50,14 @@ pub struct IdockerfileProcessor {
     config: IdockerfileConfig,
     /// The hadolint configuration, built once per build. The error is kept
     /// as text so every product reports the same configuration failure.
-    hadolint: OnceLock<Result<Config, String>>,
+    hadolint: crate::processor::BuiltOnce<Config>,
 }
 
 impl IdockerfileProcessor {
     pub const fn new(config: IdockerfileConfig) -> Self {
         Self {
             config,
-            hadolint: OnceLock::new(),
+            hadolint: crate::processor::BuiltOnce::new(),
         }
     }
 
@@ -106,17 +104,7 @@ impl IdockerfileProcessor {
     }
 
     fn hadolint_config(&self) -> Result<&Config> {
-        let built = self
-            .hadolint
-            .get_or_init(|| self.build_config().map_err(|e| format!("{e:#}")));
-        match built {
-            Ok(cfg) => Ok(cfg),
-            Err(e) => bail!("{e}"),
-        }
-    }
-
-    fn execute_product(&self, product: &Product) -> Result<()> {
-        self.check_file(product.primary_input())
+        self.hadolint.get(|| self.build_config())
     }
 
     fn check_file(&self, file: &Path) -> Result<()> {
@@ -149,15 +137,15 @@ impl IdockerfileProcessor {
     }
 }
 
-impl crate::processor::Processor for IdockerfileProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
-        &self.config.standard
+impl crate::processor::FileCheck for IdockerfileProcessor {
+    type Config = IdockerfileConfig;
+
+    fn config(&self) -> &IdockerfileConfig {
+        &self.config
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the extra fields reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config.standard
     }
 
     /// A named `config_file` is an input of every product (it must exist);
@@ -172,23 +160,17 @@ impl crate::processor::Processor for IdockerfileProcessor {
         Ok(named.into_iter().collect())
     }
 
-    /// One product per scanned file (the default `discover`), plus the
-    /// configuration file read from disk.
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IdockerfileProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IdockerfileProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.hadolint", by: "processor.checker.idockerfile" }

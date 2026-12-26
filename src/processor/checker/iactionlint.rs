@@ -5,14 +5,12 @@
 //! repository root is found, how problems are reported.
 
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::config::StandardConfig;
 use crate::engines::actionlint::{Config as LintConfig, Linter};
-use crate::graph::Product;
 
 /// Where actionlint looks for its configuration, in order.
 const CONFIG_FILES: &[&str] = &[".github/actionlint.yaml", ".github/actionlint.yml"];
@@ -33,14 +31,14 @@ pub struct IactionlintProcessor {
     /// The linter with its configuration and per-repository caches, built
     /// once per build. The error is kept as text so every product reports
     /// the same config failure.
-    linter: OnceLock<Result<Linter, String>>,
+    linter: crate::processor::BuiltOnce<Linter>,
 }
 
 impl IactionlintProcessor {
     pub const fn new(config: IactionlintConfig) -> Self {
         Self {
             config,
-            linter: OnceLock::new(),
+            linter: crate::processor::BuiltOnce::new(),
         }
     }
 
@@ -69,17 +67,7 @@ impl IactionlintProcessor {
     }
 
     fn linter(&self) -> Result<&Linter> {
-        let built = self
-            .linter
-            .get_or_init(|| self.build_linter().map_err(|e| format!("{e:#}")));
-        match built {
-            Ok(linter) => Ok(linter),
-            Err(msg) => bail!("{msg}"),
-        }
-    }
-
-    fn execute_product(&self, product: &Product) -> Result<()> {
-        self.check_files(&[product.primary_input()])
+        self.linter.get(|| self.build_linter())
     }
 
     fn check_files(&self, files: &[&Path]) -> Result<()> {
@@ -101,15 +89,15 @@ impl IactionlintProcessor {
     }
 }
 
-impl crate::processor::Processor for IactionlintProcessor {
-    fn scan_config(&self) -> &crate::config::StandardConfig {
-        &self.config.standard
+impl crate::processor::FileCheck for IactionlintProcessor {
+    type Config = IactionlintConfig;
+
+    fn config(&self) -> &IactionlintConfig {
+        &self.config
     }
 
-    // Serialize the FULL config (the trait default covers StandardConfig
-    // only), so the extra fields reach config-change detection.
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config.standard
     }
 
     /// A named `config_file` is an input of every product (it must exist);
@@ -124,23 +112,17 @@ impl crate::processor::Processor for IactionlintProcessor {
         Ok(named.into_iter().collect())
     }
 
-    /// One product per scanned file (the default `discover`), plus the
-    /// config file read from disk.
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        self.execute_product(product)
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        self.check_files(&[file])
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IactionlintProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IactionlintProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.actionlint", by: "processor.checker.iactionlint" }

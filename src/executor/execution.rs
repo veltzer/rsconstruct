@@ -2094,15 +2094,27 @@ impl Executor<'_> {
             }
         }
 
-        // Second pass: determine work items for non-skipped products
-        {
-            for &id in level {
-                if skipped_ids.contains(&id) {
-                    continue;
-                }
-
+        // Second pass: determine work items for non-skipped products.
+        //
+        // Each product's checksum and the policy's decision are taken on
+        // up to `parallel` threads, then acted on here in wave order. On
+        // this thread alone, as it used to be, the coordinator read every
+        // input an upstream product had just written and asked the policy
+        // about every product one after another — and asking the policy
+        // can pull a descriptor and its objects from the remote cache — so
+        // on a cold local cache the `-j` workers sat idle behind it.
+        let to_classify: Vec<usize> = level
+            .iter()
+            .copied()
+            .filter(|id| !skipped_ids.contains(id))
+            .collect();
+        let (build_ctx, policy, force) = (self.build_ctx, self.policy, self.run.force);
+        let classified = super::map_in_parallel(
+            &to_classify,
+            self.parallel,
+            super::classify_grain(object_store),
+            |&id| {
                 let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
-
                 // Take the input checksum here (per-level, in topological
                 // order) rather than reusing the classify-time value. By the
                 // time we reach this level, every upstream level has completed,
@@ -2120,31 +2132,25 @@ impl Executor<'_> {
                 // product itself writes can change it, and `handle_success`
                 // caches under exactly this key.
                 let input_checksum =
-                    match crate::checksum::combined_input_checksum(self.build_ctx, &product.inputs)
-                    {
-                        Ok(cs) => cs,
-                        Err(e) => {
-                            // Its inputs cannot be read: failed like any
-                            // other product, before it was ever started.
-                            self.fail_product(shared, id, product, &e, None);
-                            continue;
-                        }
-                    };
-
+                    crate::checksum::combined_input_checksum(build_ctx, &product.inputs)?;
                 // The one place a product's fate is decided (see `execute`).
-                let action = self.policy.classify(
-                    self.build_ctx,
-                    product,
-                    object_store,
-                    &input_checksum,
-                    self.run.force,
-                );
-                work_items.push(WorkItem {
+                let action =
+                    policy.classify(build_ctx, product, object_store, &input_checksum, force);
+                Ok::<_, anyhow::Error>((input_checksum, action))
+            },
+        );
+        for (&id, classified) in to_classify.iter().zip(classified) {
+            let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
+            match classified {
+                Ok((input_checksum, action)) => work_items.push(WorkItem {
                     product_id: id,
                     product: product.clone(),
                     input_checksum,
                     action,
-                });
+                }),
+                // Its inputs cannot be read: failed like any other
+                // product, before it was ever started.
+                Err(e) => self.fail_product(shared, id, product, &e, None),
             }
         }
 

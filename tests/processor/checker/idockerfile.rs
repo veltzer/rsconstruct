@@ -165,3 +165,48 @@ fn idockerfile_missing_config_file_fails() {
         "idockerfile config_file not found: conf/hadolint.yaml",
     );
 }
+
+/// A parse error up to what was unexpected: hadolint goes on to list every
+/// token its grammar would have taken, idockerfile says "expecting an
+/// instruction".
+fn expectation_dropped(line: &str) -> String {
+    match line.split_once(" expecting") {
+        Some((found, _)) if found.contains(" unexpected ") => {
+            found.trim_end_matches(',').to_string()
+        }
+        _ => line.to_string(),
+    }
+}
+
+/// The processor reports what `hadolint` prints for the engine's fixtures
+/// (`src/engines/hadolint/testdata`): the same DL rules on the same lines
+/// with the same severities. hadolint's `SC` lines are left out: they are
+/// `ShellCheck`'s, which idockerfile does not run.
+#[test]
+fn idockerfile_matches_hadolint() {
+    crate::common::require_tool("hadolint");
+    let (project, files) = crate::common::engine_fixture_project(
+        "hadolint",
+        "[processor.checker.idockerfile]\nsrc_dirs = [\"src\"]\n",
+    );
+    let mut expected = Vec::new();
+    for file in &files {
+        let out = crate::common::run_tool(project.path(), "hadolint", &["--no-color", file]);
+        expected.extend(
+            crate::common::output_lines(&out.stdout)
+                .iter()
+                .filter(|l| l.starts_with("src/"))
+                .filter(|l| {
+                    !l.split(' ')
+                        .nth(1)
+                        .is_some_and(|code| code.starts_with("SC"))
+                })
+                .map(|l| expectation_dropped(l)),
+        );
+    }
+    let native: Vec<String> = crate::common::failed_product_lines(project.path())
+        .iter()
+        .map(|l| expectation_dropped(l))
+        .collect();
+    crate::common::assert_same_findings(&native, expected, 25);
+}

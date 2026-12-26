@@ -330,3 +330,46 @@ fn iyamllint_missing_config_file_fails() {
         "iyamllint config_file not found: lint/yamllint.conf",
     );
 }
+
+/// A syntax error's position, without its wording: libyaml (iyamllint) and
+/// `PyYAML` (yamllint) find the same error at the same place and word it
+/// differently ("mapping values are not allowed in this context" / "...
+/// here").
+fn syntax_wording_dropped(line: &str) -> String {
+    match line.split_once("syntax error") {
+        Some((position, _)) if line.ends_with("(syntax)") => format!("{position}syntax error"),
+        _ => line.to_string(),
+    }
+}
+
+/// The processor reports what `yamllint --strict` prints for the engine's
+/// fixtures (`src/engines/yamllint/testdata`) under the default
+/// configuration: the same problems at the same positions, with the same
+/// level and rule.
+#[test]
+fn iyamllint_matches_yamllint() {
+    crate::common::require_tool("yamllint");
+    let (project, files) = crate::common::engine_fixture_project(
+        "yamllint",
+        "[processor.checker.iyamllint]\nsrc_dirs = [\"src\"]\nstrict = true\n",
+    );
+    let mut expected = Vec::new();
+    for file in &files {
+        let out = crate::common::run_tool(
+            project.path(),
+            "yamllint",
+            &["-f", "parsable", "--strict", file],
+        );
+        expected.extend(
+            crate::common::output_lines(&out.stdout)
+                .iter()
+                .filter(|l| l.starts_with("src/"))
+                .map(|l| syntax_wording_dropped(l)),
+        );
+    }
+    let native: Vec<String> = crate::common::failed_product_lines(project.path())
+        .iter()
+        .map(|l| syntax_wording_dropped(l))
+        .collect();
+    crate::common::assert_same_findings(&native, expected, 20);
+}

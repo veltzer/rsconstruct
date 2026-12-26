@@ -174,3 +174,28 @@ fn itidy_refuses_utf16_input() {
         "UTF-16 input (byte order mark found) is not supported",
     );
 }
+
+/// The processor reports what `tidy -errors -q` prints for the engine's
+/// fixtures (`src/engines/tidy/testdata`): the same errors and warnings
+/// at the same lines and columns. tidy does not name the file on its
+/// lines; the processor does, so the name is added to tidy's.
+#[test]
+fn itidy_matches_tidy() {
+    crate::common::require_tool("tidy");
+    let (project, files) = crate::common::engine_fixture_project(
+        "tidy",
+        "[processor.checker.itidy]\nsrc_dirs = [\"src\"]\n",
+    );
+    let mut expected = Vec::new();
+    for file in &files {
+        let out = crate::common::run_tool(project.path(), "tidy", &["-errors", "-q", file]);
+        expected.extend(
+            crate::common::output_lines(&out.stderr)
+                .iter()
+                .filter(|l| l.starts_with("line "))
+                .map(|l| format!("{file}: {l}")),
+        );
+    }
+    let native = crate::common::failed_product_lines(project.path());
+    crate::common::assert_same_findings(&native, expected, 20);
+}

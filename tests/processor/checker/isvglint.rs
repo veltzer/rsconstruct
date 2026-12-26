@@ -121,3 +121,135 @@ fn isvglint_rejects_bad_rules() {
         "unsupported pseudo-class :root",
     );
 }
+
+/// What `svglint --ci` reports for `files`, as `file: rule: message
+/// (<element>)` lines.
+///
+/// svglint's reporter is made for a terminal: one `x <file>` line, then
+/// under it `  x <rule> [<line>:<column>] <message>`, a message wrapped at
+/// 80 columns onto lines indented to where it began, and the element on a
+/// line of its own (`At node <path> (2:2)`). The lines are put back
+/// together here. The position is dropped: it is 0-based and not always
+/// the element's.
+fn svglint_findings(project: &std::path::Path, files: &[String]) -> Vec<String> {
+    fn is_position(word: &str) -> bool {
+        word.split_once(':')
+            .is_some_and(|(l, c)| l.parse::<u32>().is_ok() && c.parse::<u32>().is_ok())
+    }
+    let mut args = vec!["--ci", "--no-color"];
+    args.extend(files.iter().map(String::as_str));
+    let out = crate::common::run_tool(project, "svglint", &args);
+    let mut findings: Vec<String> = Vec::new();
+    let mut file = String::new();
+    let mut indent = 0;
+    for line in crate::common::output_lines(&out.stdout) {
+        if line.starts_with('-') && line.contains(" Summary ") {
+            break;
+        }
+        if let Some(name) = line.strip_prefix("x ") {
+            file = name.to_string();
+        } else if let Some(rest) = line.strip_prefix("  x ") {
+            let (rule, rest) = rest.split_once(' ').expect("a finding has a message");
+            let (position_len, message) = match rest.split_once(' ') {
+                Some((position, message)) if is_position(position) => (position.len() + 1, message),
+                _ => (0, rest),
+            };
+            indent = 4 + rule.len() + 1 + position_len;
+            findings.push(format!("{file}: {rule}: {message}"));
+        } else if line.len() > indent && line.starts_with("    ") {
+            let continued = &line[indent..];
+            let last = findings
+                .last_mut()
+                .expect("a continuation follows a finding");
+            match continued.trim_start().strip_prefix("At node ") {
+                Some(node) => {
+                    let element = node.split(' ').next().expect("a node has a name");
+                    last.push_str(" (");
+                    last.push_str(element);
+                    last.push(')');
+                }
+                None => last.push_str(continued),
+            }
+        }
+    }
+    findings
+}
+
+/// An isvglint line without the `:line:column` after the file name.
+fn position_dropped(line: &str) -> String {
+    let mut parts = line.splitn(4, ':');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(file), Some(l), Some(c), Some(rest))
+            if l.parse::<u32>().is_ok() && c.parse::<u32>().is_ok() =>
+        {
+            format!("{file}:{rest}")
+        }
+        _ => line.to_string(),
+    }
+}
+
+/// The rules of the second differential run, as isvglint reads them.
+const RULES_TOML: &str = r#"[processor.checker.isvglint]
+src_dirs = ["src"]
+[processor.checker.isvglint.elm]
+"svg > title" = 1
+"rect" = false
+"svg > path" = [1, 3]
+[[processor.checker.isvglint.attr]]
+"rule::selector" = "svg"
+"rule::whitelist" = true
+xmlns = "http://www.w3.org/2000/svg"
+viewBox = { regex = "^0 0 \\d+ \\d+$" }
+[[processor.checker.isvglint.attr]]
+"rule::selector" = "svg > path"
+fill = ["red", "blue"]
+d = true
+"stroke?" = "none"
+"#;
+
+/// The same rules as svglint reads them.
+const RULES_JS: &str = r#"export default {
+    rules: {
+        elm: { "svg > title": 1, "rect": false, "svg > path": [1, 3] },
+        attr: [
+            { "rule::selector": "svg", "rule::whitelist": true, xmlns: "http://www.w3.org/2000/svg", viewBox: /^0 0 \d+ \d+$/ },
+            { "rule::selector": "svg > path", fill: ["red", "blue"], d: true, "stroke?": "none" },
+        ],
+    },
+};
+"#;
+
+/// The processor reports what `svglint` prints for the engine's fixtures
+/// (`src/engines/svglint/testdata`) with no rules configured, where only
+/// `valid` runs: the same files fail with the same messages.
+#[test]
+fn isvglint_matches_svglint() {
+    crate::common::require_tool("svglint");
+    let (project, files) = crate::common::engine_fixture_project(
+        "svglint",
+        "[processor.checker.isvglint]\nsrc_dirs = [\"src\"]\n",
+    );
+    let expected = svglint_findings(project.path(), &files);
+    let native: Vec<String> = crate::common::failed_product_lines(project.path())
+        .iter()
+        .map(|l| position_dropped(l))
+        .collect();
+    crate::common::assert_same_findings(&native, expected, 5);
+}
+
+/// The same under `elm` and `attr` rules, given to svglint as a
+/// `.svglintrc.js` and to the processor as its config tables: the same
+/// findings about the same elements.
+#[test]
+fn isvglint_rules_match_svglint() {
+    crate::common::require_tool("svglint");
+    let (project, files) = crate::common::engine_fixture_project("svglint", RULES_TOML);
+    std::fs::write(project.path().join(".svglintrc.js"), RULES_JS).expect("write .svglintrc.js");
+    let expected = svglint_findings(project.path(), &files);
+    let mut native: Vec<String> = crate::common::failed_product_lines(project.path())
+        .iter()
+        .map(|l| position_dropped(l))
+        .collect();
+    native.sort();
+    crate::common::assert_same_findings(&native, expected, 10);
+}

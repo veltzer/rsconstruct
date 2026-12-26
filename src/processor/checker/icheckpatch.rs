@@ -12,7 +12,6 @@ use anyhow::{Context, Result, bail};
 
 use crate::config::StandardConfig;
 use crate::engines::checkpatch::{Checker, Outcome, timestamp};
-use crate::graph::Product;
 
 pub struct IcheckpatchProcessor {
     config: StandardConfig,
@@ -49,35 +48,32 @@ impl IcheckpatchProcessor {
     }
 }
 
-impl crate::processor::Processor for IcheckpatchProcessor {
-    fn scan_config(&self) -> &StandardConfig {
+impl crate::processor::FileCheck for IcheckpatchProcessor {
+    type Config = StandardConfig;
+
+    fn config(&self) -> &StandardConfig {
         &self.config
     }
 
-    fn config_json(&self) -> Option<String> {
-        crate::processor::ProcessorBase::config_json(&self.config)
-    }
-
-    /// One product per scanned file (the default `discover`).
-    fn discovery(&self) -> crate::processor::Discovery {
-        crate::processor::Discovery::PerFile
-    }
-
-    fn required_tools(&self) -> Vec<String> {
-        Vec::new()
+    fn standard(&self) -> &crate::config::StandardConfig {
+        &self.config
     }
 
     /// No `execute_batch`: checking in-process has no start-up cost for a
     /// batch to share, and a batch runs its files one after another on a
     /// single worker, so files are checked in parallel as separate
     /// products instead (`supports_batch: false`).
-    fn execute(&self, _ctx: &crate::invocation::Invocation<'_>, product: &Product) -> Result<()> {
-        Self::check_file(product.primary_input())
+    fn check(&self, file: &std::path::Path) -> Result<()> {
+        Self::check_file(file)
     }
 }
 
 fn plugin_create(toml: &toml::Value) -> anyhow::Result<Box<dyn crate::processor::Processor>> {
-    crate::registries::deserialize_and_create(toml, |cfg| Box::new(IcheckpatchProcessor::new(cfg)))
+    crate::registries::deserialize_and_create(toml, |cfg| {
+        Box::new(crate::processor::BuiltinChecker(IcheckpatchProcessor::new(
+            cfg,
+        )))
+    })
 }
 inventory::submit! {
     crate::registries::RustAlternative { replaces: "processor.checker.checkpatch", by: "processor.checker.icheckpatch" }

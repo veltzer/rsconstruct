@@ -251,11 +251,14 @@ pub fn classify_products(
         .collect();
     crate::checksum::fill_session(ctx, &inputs, parallel);
 
+    let grain = classify_grain(object_store);
     let mut will_change: HashSet<usize> = HashSet::new();
     let mut by_position: Vec<Option<ClassifiedProduct>> = Vec::new();
     by_position.resize_with(order.len(), || None);
     for level in dependency_levels(graph, order) {
-        let results = map_in_parallel(&level, parallel, |&(_, id)| classify_one(id, &will_change));
+        let results = map_in_parallel(&level, parallel, grain, |&(_, id)| {
+            classify_one(id, &will_change)
+        });
         for (&(position, id), classified) in level.iter().zip(results) {
             if classified.action != ProductAction::Skip {
                 will_change.insert(id);
@@ -300,18 +303,34 @@ fn dependency_levels(graph: &BuildGraph, order: &[usize]) -> Vec<Vec<(usize, usi
     levels
 }
 
-/// Below this many items a level is classified on the calling thread:
+/// Below this many items per thread, work that only touches local disk
+/// (stat, checksum, read a descriptor) stays on the calling thread:
 /// starting threads would cost more than the work.
-const MIN_ITEMS_PER_THREAD: usize = 64;
+pub const MIN_ITEMS_PER_THREAD: usize = 64;
 
-/// `f` applied to every item, on up to `parallel` scoped threads, results
-/// in item order. Each thread takes one contiguous chunk.
+/// How many products one thread should classify at least, for
+/// [`map_in_parallel`]. Asking the policy about a product can pull its
+/// descriptor and objects from the remote cache, and one such round trip
+/// outweighs starting a thread many times over, so with a remote cache to
+/// pull from every product may have a thread of its own.
+pub fn classify_grain(object_store: &ObjectStore) -> usize {
+    if object_store.pulls_from_remote() {
+        1
+    } else {
+        MIN_ITEMS_PER_THREAD
+    }
+}
+
+/// `f` applied to every item, on up to `parallel` scoped threads of at
+/// least `min_per_thread` items each, results in item order. Each thread
+/// takes one contiguous chunk.
 pub fn map_in_parallel<T: Sync, R: Send>(
     items: &[T],
     parallel: usize,
+    min_per_thread: usize,
     f: impl Fn(&T) -> R + Sync,
 ) -> Vec<R> {
-    let threads = parallel.min(items.len() / MIN_ITEMS_PER_THREAD).max(1);
+    let threads = parallel.min(items.len() / min_per_thread.max(1)).max(1);
     if threads == 1 {
         return items.iter().map(&f).collect();
     }
@@ -1056,6 +1075,47 @@ mod tests {
         tracker.finish(&g, check_src);
         tracker.finish(&g, check_gen);
         assert_eq!(tracker.in_flight, 0);
+    }
+
+    /// Results come back in item order whatever the grain, and a grain of
+    /// one gives a handful of items a thread each: what classifying
+    /// against a remote cache needs, where the default grain of 64 would
+    /// keep a wave of twenty round trips on one thread.
+    #[test]
+    fn map_in_parallel_honours_the_grain() {
+        let items: Vec<usize> = (0..6).collect();
+        let on = |grain: usize| -> (Vec<usize>, usize) {
+            let results =
+                map_in_parallel(&items, 4, grain, |&i| (i * 2, std::thread::current().id()));
+            let threads: HashSet<_> = results.iter().map(|(_, thread)| *thread).collect();
+            (
+                results.iter().map(|(doubled, _)| *doubled).collect(),
+                threads.len(),
+            )
+        };
+        let (fine, fine_threads) = on(1);
+        let (coarse, coarse_threads) = on(MIN_ITEMS_PER_THREAD);
+        assert_eq!(fine, [0, 2, 4, 6, 8, 10]);
+        assert_eq!(coarse, fine);
+        assert!(fine_threads > 1, "a grain of one spreads six items out");
+        assert_eq!(coarse_threads, 1, "six local items stay on one thread");
+        assert!(!on(0).0.is_empty(), "a grain of zero is taken as one");
+    }
+
+    /// A store that pulls from a remote cache is classified one product
+    /// per thread; a local-only store in chunks.
+    #[test]
+    fn classify_grain_follows_the_remote_cache() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(dir.path().join("local")).expect("create the local store");
+        let local = ObjectStore::new_in(&dir.path().join("local"));
+        assert_eq!(classify_grain(&local), MIN_ITEMS_PER_THREAD);
+        let remote = ObjectStore::new_with_remote(
+            &dir.path().join("cache"),
+            "db.redb",
+            &dir.path().join("remote"),
+        );
+        assert_eq!(classify_grain(&remote), 1);
     }
 
     /// The products of a run go out together: `atom` is ready from the

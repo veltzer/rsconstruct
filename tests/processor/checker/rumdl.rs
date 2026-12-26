@@ -28,3 +28,15 @@ fn rumdl_default_dep_auto_tracks_every_rumdl_config_file() {
         );
     }
 }
+
+/// A heading without a space after the `#` fails the build: a checker that accepted every file would pass
+/// the tests above.
+#[test]
+fn rumdl_rejects_a_bad_file() {
+    crate::common::assert_checker_rejects(
+        "rumdl",
+        "[processor.checker.rumdl]\nsrc_dirs = [\".\"]\n",
+        &[("test.md", "#Test\n\n\n\nHello world.\n")],
+        "test.md",
+    );
+}
