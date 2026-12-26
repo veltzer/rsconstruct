@@ -1,9 +1,9 @@
 # Plan: what is left from the December 2026 design review
 
 A whole-codebase design review in December 2026 produced 15 findings and a
-list of opportunities. Findings 1-5 shipped in 0.9.228 and findings 6-10 in
-0.9.229. This file holds everything that was not done: the five remaining
-findings, the follow-ups the shipped fixes left open, and the opportunities.
+list of opportunities. Findings 1-5 shipped in 0.9.228, findings 6-10 in
+0.9.229 and findings 11-15 in 0.9.230. This file holds everything that was
+not done: the follow-ups the shipped fixes left open, and the opportunities.
 
 Each item says what is wrong, what the fix would be, and how sure the claim
 is. "Confirmed" means the decisive lines were read during the review;
@@ -15,71 +15,10 @@ not to do an item stays, with the reason.
 
 ## Suggested order
 
-1. Finding 15, then the mass generator follow-up. These are the two items
-   that leave a known wrong result in place.
-2. Findings 11-14. These are structural: nothing is wrong today, but each
-   makes a future mistake easy.
+1. The mass generator follow-up. It is the one item that leaves a known
+   wrong result in place.
+2. The other follow-ups. Each is a limit of a fix that shipped.
 3. The opportunities, as time allows.
-
-## Remaining findings
-
-### 11. `config_json()` defaults to standard fields only
-
-A processor with an `affects_output` field that forgets to override
-`config_json()` under-keys the cache silently: changing that field does not
-rebuild anything. About 50 processor files carry the same one-line override.
-No current offender was found.
-
-Fix: replace the default with one required config accessor, so that a
-processor cannot be written without handing over its whole config.
-
-Confidence: confirmed.
-
-### 12. "Current / restorable / must build" is implemented four times
-
-`src/object_store/restore.rs` answers the same question separately for
-markers, blobs and trees, and the copies are kept equal by comments. Two
-reviewers flagged this independently. A remote miss is also looked up twice
-(`src/executor/policy.rs`).
-
-Fix: one classification function that returns the three-way answer, used by
-every caller, and one remote lookup per product.
-
-Confidence: confirmed.
-
-### 13. `--json` covers only the executor
-
-Orphan removal (`src/builder/build.rs`) reports only through human output.
-The `clean` commands and `watch` reportedly do the same. Blocked and
-interrupted products get no completion event, so a JSON consumer cannot tell
-that they ended.
-
-Fix: route these reports through the same event stream the executor uses,
-and emit a completion event for every product whatever its outcome.
-
-Confidence: orphan removal confirmed; `clean` and `watch` reported.
-
-### 14. Persistence has no single owner
-
-Each store declares its own path, its own open logic and its own corruption
-policy, and the policies range from a hard error to a silent miss. This is
-section 5 of the appendix of `doc/ARCHITECTURE.md`, not yet done.
-
-Fix: one module that owns the state directory layout, opens every store and
-applies one corruption policy.
-
-Confidence: reported.
-
-### 15. `analyzer build` keeps its own copy of the pipeline
-
-`src/builder/analyzers.rs` builds the graph with its own sequence of steps
-instead of calling the one the real build uses. It reportedly omits two
-graph steps, so it analyzes a different graph from the one that gets built.
-
-Fix: have `analyzer build` call the shared pipeline and stop after analysis.
-
-Confidence: the separate copy is confirmed; the two missing steps are
-reported.
 
 ## Follow-ups to the shipped fixes
 
@@ -121,9 +60,24 @@ changes during a build.
 
 Fix: have the build context ask the graph.
 
-### Move the fleet to 0.9.229
+### `--json` does not cover every command (finding 13)
 
-No fleet repository has been moved to the new release yet. On the first
+A build, `watch` and the `clean` commands now report through `--json`. The
+`--json` stream has no event for a product the build never reached: those
+are counted in the summary's `not_run` and not listed one by one.
+
+### The state directory: what section 5 still asks for (finding 14)
+
+`src/state.rs` owns the layout, the opening of databases and the meaning of
+a damaged entry. Three parts of section 5 of the appendix of
+`doc/ARCHITECTURE.md` are still open: the descriptor format has no schema
+version, the single-process decision has not been taken (so the
+multi-process scaffolding stays), and the remote backends have no shared
+conformance tests.
+
+### Move the fleet to the new release
+
+No fleet repository has been moved to 0.9.228 or later yet. On the first
 build after the move, every project re-lints once with the 12 engine
 checkers (their versions were bumped) and rebuilds the products of locked
 tools once (their cache keys changed).

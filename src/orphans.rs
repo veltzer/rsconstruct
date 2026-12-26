@@ -27,7 +27,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 /// Where the outputs of the last full build are recorded, under the root.
-pub const RECORD_FILE: &str = ".rsconstruct/outputs.json";
+pub const RECORD_FILE: &str = crate::state::OUTPUT_RECORD;
 
 /// What a recorded output looked like at the end of the build that wrote it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

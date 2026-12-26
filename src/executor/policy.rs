@@ -1,5 +1,5 @@
 use crate::graph::Product;
-use crate::object_store::{ExplainAction, ObjectStore};
+use crate::object_store::{Access, ExplainAction, ObjectStore, Standing};
 
 /// What action should be taken for a product.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,15 +63,10 @@ impl BuildPolicy for IncrementalPolicy {
             return ProductAction::Build;
         }
         let desc_key = product.descriptor_key(input_checksum);
-        // can_restore is evaluated lazily: it warms the local cache from the
-        // remote when pull is enabled, so asking about a product that is
-        // going to be skipped would download objects nobody needs.
-        if !object_store.needs_rebuild_descriptor(ctx, &desc_key, &product.outputs) {
-            ProductAction::Skip
-        } else if object_store.can_restore_descriptor(ctx, &desc_key) {
-            ProductAction::Restore
-        } else {
-            ProductAction::Build
+        match object_store.standing(ctx, &desc_key, &product.outputs, Access::Build) {
+            Standing::Current => ProductAction::Skip,
+            Standing::Restorable(_) => ProductAction::Restore,
+            Standing::NoEntry | Standing::Lost(_) => ProductAction::Build,
         }
     }
 

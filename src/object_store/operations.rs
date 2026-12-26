@@ -426,7 +426,15 @@ mod tests {
             "consumer must start with a cold local cache"
         );
         assert!(
-            consumer.can_restore_descriptor(&ctx, key),
+            matches!(
+                consumer.standing(
+                    &ctx,
+                    key,
+                    std::slice::from_ref(&out),
+                    crate::object_store::Access::Build
+                ),
+                crate::object_store::Standing::Restorable(_)
+            ),
             "a populated remote must be able to satisfy the restore"
         );
         assert!(
@@ -459,7 +467,15 @@ mod tests {
         let mut consumer =
             ObjectStore::new_with_remote(&tmp.path().join("b"), "b.redb", &remote_dir);
         consumer.remote_pull = false;
-        assert!(!consumer.can_restore_descriptor(&ctx, key));
+        assert_eq!(
+            consumer.standing(
+                &ctx,
+                key,
+                std::slice::from_ref(&out),
+                crate::object_store::Access::Build
+            ),
+            crate::object_store::Standing::NoEntry
+        );
         assert!(
             !consumer
                 .restore_from_descriptor(&ctx, key, std::slice::from_ref(&out), &[])

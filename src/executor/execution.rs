@@ -414,19 +414,23 @@ impl Executor<'_> {
             Ok(mut stats) => {
                 stats.total_duration = build_start.elapsed();
 
-                // Emit JSON build summary
+                // Emit JSON build summary. The total is every product of
+                // the graph, so what an interrupted build never reached
+                // shows as `not_run` instead of going missing.
+                let ended = stats.total_processed()
+                    + stats.total_skipped()
+                    + stats.total_restored()
+                    + stats.failed_count
+                    + stats.blocked_count;
                 json_output::emit_build_summary(
                     json_output::BuildCounts {
-                        total: stats.total_processed()
-                            + stats.total_skipped()
-                            + stats.total_restored()
-                            + stats.failed_count
-                            + stats.blocked_count,
+                        total: ended.max(graph.products().len()),
                         success: stats.total_processed(),
                         failed: stats.failed_count,
                         blocked: stats.blocked_count,
                         skipped: stats.total_skipped(),
                         restored: stats.total_restored(),
+                        interrupted: self.is_interrupted(),
                     },
                     stats.total_duration,
                     &stats.failed_messages,
@@ -454,6 +458,7 @@ impl Executor<'_> {
                         blocked: 0,
                         skipped,
                         restored,
+                        interrupted: self.is_interrupted(),
                     },
                     duration,
                     &messages,
@@ -1393,7 +1398,7 @@ impl Executor<'_> {
                         // handle_success returns false if cache_outputs failed
                         self.handle_success(&ctx, lctx.object_store, lctx.graph, None);
                     }
-                    Err(_) if self.is_interrupted() => Self::handle_interrupted(&ctx),
+                    Err(_) if self.is_interrupted() => self.handle_interrupted(&ctx),
                     Err(e) => {
                         self.handle_error(&ctx, &e, None);
                     }
@@ -1586,7 +1591,7 @@ impl Executor<'_> {
                             break;
                         }
                         Err(_) if self.is_interrupted() => {
-                            Self::handle_interrupted(&ctx);
+                            self.handle_interrupted(&ctx);
                             last_error = None;
                             break;
                         }
@@ -1710,6 +1715,17 @@ impl Executor<'_> {
             for id in &skipped_ids {
                 if failed_guard.insert(*id) {
                     shared.blocked.fetch_add(1, Ordering::Relaxed);
+                    // Every product that ends gets a completion event: a
+                    // blocked one used to end silently, so a consumer of
+                    // the stream could not tell it from one still to come.
+                    let product = graph.get_product(*id).expect(errors::INVALID_PRODUCT_ID);
+                    json_output::emit_product_complete(
+                        &self.product_display(product),
+                        &product.processor,
+                        json_output::ProductStatus::Blocked,
+                        None,
+                        None,
+                    );
                 }
             }
         }

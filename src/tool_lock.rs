@@ -1023,7 +1023,7 @@ fn tool_identity(ctx: &BuildContext, tool: &str) -> Option<String> {
 
 /// rsconstruct's own directory in the project: the cache and, under
 /// `tools`, the project's installed tools.
-const STATE_DIR: &str = ".rsconstruct";
+const STATE_DIR: &str = crate::state::DIR;
 
 /// Where the file `path` resolves to (symlinks followed) lies, as far as
 /// identifying a tool goes.

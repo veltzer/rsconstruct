@@ -8,11 +8,9 @@
 use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-const DB_PATH: &str = ".rsconstruct/webcache.redb";
 const TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("webcache_v2");
 
 /// An entry in the webcache.
@@ -52,14 +50,7 @@ fn with_db<T>(f: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.is_none() {
-        let path = Path::new(DB_PATH);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)
-                .with_context(|| format!("Failed to create directory {}", parent.display()))?;
-        }
-        let db = Database::create(path)
-            .with_context(|| format!("Failed to open webcache database {}", path.display()))?;
-        *guard = Some(db);
+        *guard = Some(crate::state::open(crate::state::Db::Web)?);
     }
     f(guard.as_ref().expect("webcache database just opened"))
 }
@@ -67,7 +58,7 @@ fn with_db<T>(f: impl FnOnce(&Database) -> Result<T>) -> Result<T> {
 /// Whether the webcache database exists on disk. Read-only callers use this
 /// to avoid creating an empty database as a side effect of listing it.
 fn db_exists() -> bool {
-    Path::new(DB_PATH).exists()
+    crate::state::Db::Web.path().exists()
 }
 
 // ─── Sandboxed children ──────────────────────────────────────────────────────
@@ -187,7 +178,8 @@ fn lookup(db: &impl ReadableDatabase, url: &str, ttl_secs: u64) -> Result<Option
     };
     // A malformed entry is treated as a miss and re-fetched, rather than
     // failing the build over a cache we can always rebuild.
-    let Ok(entry) = serde_json::from_slice::<StoredEntry>(raw.value()) else {
+    let Some(entry) = crate::state::decode::<StoredEntry>(crate::state::Db::Web, url, raw.value())
+    else {
         return Ok(None);
     };
     let age = now_secs().saturating_sub(entry.fetched_at_secs);
@@ -206,7 +198,7 @@ fn get_fresh(url: &str, ttl_secs: u64) -> Result<Option<String>> {
         // Open per lookup and let go at once. A writer holding the lock
         // (the build storing, or a native fetch) makes this a miss, which a
         // download covers.
-        let Ok(db) = redb::ReadOnlyDatabase::open(DB_PATH) else {
+        let Ok(db) = redb::ReadOnlyDatabase::open(crate::state::Db::Web.path()) else {
             return Ok(None);
         };
         return lookup(&db, url, ttl_secs);
@@ -352,7 +344,11 @@ pub fn list_with_ttl(ttl_secs: u64) -> Result<Vec<CacheEntry>> {
         let mut entries = Vec::new();
         for result in table.iter().context("Failed to iterate webcache entries")? {
             let (key, value) = result.context("Failed to read webcache entry")?;
-            let Ok(stored) = serde_json::from_slice::<StoredEntry>(value.value()) else {
+            let Some(stored) = crate::state::decode::<StoredEntry>(
+                crate::state::Db::Web,
+                key.value(),
+                value.value(),
+            ) else {
                 continue;
             };
             let age_secs = now.saturating_sub(stored.fetched_at_secs);

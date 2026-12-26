@@ -69,6 +69,10 @@ impl crate::processor::Processor for DuplicateFilesProcessor {
         &self.config.standard
     }
 
+    fn config_json(&self) -> Option<String> {
+        crate::processor::ProcessorBase::config_json(&self.config)
+    }
+
     fn required_tools(&self) -> Vec<String> {
         Vec::new()
     }

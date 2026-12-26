@@ -100,6 +100,12 @@ impl Builder {
 
         // Print summary
         let total_files: usize = stats.values().sum();
+        let by_processor: std::collections::BTreeMap<&String, &usize> = stats.iter().collect();
+        crate::output::document(&serde_json::json!({
+            "processors": by_processor,
+            "files": total_files,
+            "empty_dirs": dirs_removed,
+        }));
         if total_files == 0 && dirs_removed == 0 {
             crate::output::info(&color::dim("Clean summary: nothing to clean"));
         } else {
@@ -167,35 +173,7 @@ impl Builder {
         }
 
         if dry_run {
-            let mut files = 0usize;
-            let mut dirs = 0usize;
-            for product in graph.products() {
-                for output in &product.outputs {
-                    if output.exists() {
-                        files += 1;
-                        if verbose {
-                            crate::output::info(&format!("  would remove {}", output.display()));
-                        }
-                    }
-                }
-                for dir in &product.output_dirs {
-                    if dir.exists() {
-                        dirs += 1;
-                        if verbose {
-                            crate::output::info(&format!("  would remove {}/", dir.display()));
-                        }
-                    }
-                }
-            }
-            let entries = cache_keys
-                .iter()
-                .filter(|(_, key)| self.object_store.has_descriptor(key))
-                .count();
-            crate::output::info(&format!(
-                "Would remove {files} output file(s), {dirs} output dir(s) and {entries} cache entr{} for {} product(s); nothing removed (--dry-run)",
-                if entries == 1 { "y" } else { "ies" },
-                graph.products().len()
-            ));
+            self.report_clean_all_dry_run(&graph, &cache_keys, verbose);
             return Ok(());
         }
 
@@ -220,6 +198,25 @@ impl Builder {
 
         let total_files: usize = stats.values().sum();
         let total_entries: usize = entries.values().sum();
+        let by_processor: std::collections::BTreeMap<&str, serde_json::Value> = allowed
+            .iter()
+            .map(|name| {
+                (
+                    name.as_str(),
+                    serde_json::json!({
+                        "files": stats.get(name).copied().unwrap_or(0),
+                        "cache_entries": entries.get(name.as_str()).copied().unwrap_or(0),
+                    }),
+                )
+            })
+            .collect();
+        crate::output::document(&serde_json::json!({
+            "dry_run": false,
+            "processors": by_processor,
+            "files": total_files,
+            "cache_entries": total_entries,
+            "empty_dirs": dirs_removed,
+        }));
         if total_files == 0 && total_entries == 0 && dirs_removed == 0 {
             crate::output::info(&color::dim("Clean summary: nothing to clean"));
             return Ok(());
@@ -244,6 +241,51 @@ impl Builder {
         Ok(())
     }
 
+    /// `clean all -p --dry-run`: say what would go, removing nothing.
+    fn report_clean_all_dry_run(
+        &self,
+        graph: &crate::graph::BuildGraph,
+        cache_keys: &[(String, String)],
+        verbose: bool,
+    ) {
+        let mut files = 0usize;
+        let mut dirs = 0usize;
+        for product in graph.products() {
+            for output in &product.outputs {
+                if output.exists() {
+                    files += 1;
+                    if verbose {
+                        crate::output::info(&format!("  would remove {}", output.display()));
+                    }
+                }
+            }
+            for dir in &product.output_dirs {
+                if dir.exists() {
+                    dirs += 1;
+                    if verbose {
+                        crate::output::info(&format!("  would remove {}/", dir.display()));
+                    }
+                }
+            }
+        }
+        let entries = cache_keys
+            .iter()
+            .filter(|(_, key)| self.object_store.has_descriptor(key))
+            .count();
+        crate::output::document(&serde_json::json!({
+            "dry_run": true,
+            "files": files,
+            "dirs": dirs,
+            "cache_entries": entries,
+            "products": graph.products().len(),
+        }));
+        crate::output::info(&format!(
+            "Would remove {files} output file(s), {dirs} output dir(s) and {entries} cache entr{} for {} product(s); nothing removed (--dry-run)",
+            if entries == 1 { "y" } else { "ies" },
+            graph.products().len()
+        ));
+    }
+
     /// `clean all` without `-p`: remove the build output and cache
     /// directories (.rsconstruct/ and out/) outright — all of .rsconstruct/
     /// but the project's installed tools in .rsconstruct/tools/, which are
@@ -258,18 +300,20 @@ impl Builder {
         // The configured output root, not a hardcoded "out" — when it is a
         // directory that holds nothing but outputs (see
         // `removable_output_root`).
-        let mut dirs = vec![std::path::PathBuf::from(".rsconstruct")];
+        let mut dirs = vec![std::path::PathBuf::from(crate::state::DIR)];
         dirs.extend(removable_output_root(&self.config.build.output_dir)?);
+        let mut named: Vec<String> = Vec::new();
         for dir in dirs {
             if !dir.exists() {
                 continue;
             }
+            named.push(dir.display().to_string());
             if dry_run {
                 crate::output::info(&format!("Would remove {}/", dir.display()));
                 continue;
             }
-            if dir == std::path::Path::new(".rsconstruct") {
-                crate::tool_store::clear_state_dir(&dir, crate::tool_store::Clear::Everything)?;
+            if dir == std::path::Path::new(crate::state::DIR) {
+                crate::state::clear_state_dir(&dir, crate::state::Clear::Everything)?;
             } else {
                 fs::remove_dir_all(&dir)
                     .with_context(|| format!("Failed to remove {}/ directory", dir.display()))?;
@@ -277,6 +321,10 @@ impl Builder {
             crate::output::info(&format!("Removed {}", dir.display()));
         }
 
+        crate::output::document(&serde_json::json!({
+            "dry_run": dry_run,
+            "dirs": named,
+        }));
         if dry_run {
             crate::output::info(&color::dim("Nothing removed (--dry-run)"));
         } else {
@@ -361,7 +409,7 @@ impl Builder {
             let path = PathBuf::from(path);
 
             // Skip .git/ and .rsconstruct/
-            if path.starts_with(".git") || path.starts_with(".rsconstruct") {
+            if path.starts_with(".git") || path.starts_with(crate::state::DIR) {
                 continue;
             }
 
@@ -562,7 +610,7 @@ fn removable_output_root(output_dir: &str) -> Result<Option<PathBuf>> {
         return Ok(None);
     }
     let inside = path.components().all(|c| matches!(c, Component::Normal(_)));
-    if !inside || path.starts_with(".git") || path.starts_with(".rsconstruct") {
+    if !inside || path.starts_with(".git") || path.starts_with(crate::state::DIR) {
         bail!(
             "[build] output_dir = \"{output_dir}\" is not a directory inside the project that clean may remove; \
              remove it by hand, or use `clean outputs` to remove the declared output files"

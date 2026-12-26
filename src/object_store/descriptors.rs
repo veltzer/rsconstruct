@@ -205,16 +205,7 @@ impl ObjectStore {
                 return None;
             }
         };
-        match serde_json::from_slice(&data) {
-            Ok(descriptor) => Some(descriptor),
-            Err(e) => {
-                crate::output::warn(&format!(
-                    "cache descriptor {cache_key} is corrupt ({e}); treating it as a miss, the \
-                     rebuild rewrites it"
-                ));
-                None
-            }
-        }
+        crate::state::decode(crate::state::Db::Cache, cache_key, &data)
     }
 
     /// Read a cache descriptor, falling back to the remote cache on a local

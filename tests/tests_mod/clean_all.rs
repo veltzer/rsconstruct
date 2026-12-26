@@ -233,3 +233,66 @@ fn clean_unknown_keeps_an_untracked_nested_repository() {
         "the nested repository's .git must stay"
     );
 }
+
+/// Under `--json` each clean command prints one JSON document saying what
+/// it removed. They used to print nothing at all there: their sentences
+/// are prose, which `--json` silences.
+#[test]
+fn clean_commands_report_as_json() {
+    let one = |dir: &std::path::Path, args: &[&str]| -> serde_json::Value {
+        let out = run_rsconstruct(dir, args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let mut docs = json_lines(&out.stdout);
+        assert_eq!(docs.len(), 1, "one document: {docs:?}");
+        docs.remove(0)
+    };
+
+    let dir = project();
+    let doc = one(dir.path(), &["--json", "clean", "outputs"]);
+    assert_eq!(doc["files"], 1, "{doc}");
+    assert_eq!(doc["processors"]["processor.generator.tera"], 1, "{doc}");
+    assert!(!dir.path().join("hello.txt").exists());
+
+    let dir = project();
+    let doc = one(
+        dir.path(),
+        &[
+            "--json",
+            "clean",
+            "all",
+            "-p",
+            "generator.tera",
+            "--dry-run",
+        ],
+    );
+    assert_eq!(doc["dry_run"], true, "{doc}");
+    assert_eq!(doc["files"], 1, "{doc}");
+    assert_eq!(doc["cache_entries"], 1, "{doc}");
+    assert!(dir.path().join("hello.txt").exists());
+
+    let doc = one(
+        dir.path(),
+        &["--json", "clean", "all", "-p", "generator.tera"],
+    );
+    assert_eq!(doc["dry_run"], false, "{doc}");
+    assert_eq!(
+        doc["processors"]["processor.generator.tera"]["files"], 1,
+        "{doc}"
+    );
+    assert_eq!(doc["cache_entries"], 1, "{doc}");
+
+    let dir = project();
+    let doc = one(dir.path(), &["--json", "clean", "all"]);
+    assert_eq!(doc["dry_run"], false, "{doc}");
+    assert!(
+        doc["dirs"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!(".rsconstruct")),
+        "{doc}"
+    );
+}

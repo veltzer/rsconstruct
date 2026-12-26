@@ -15,9 +15,9 @@ fn clear() -> Result<()> {
     // Delete .rsconstruct directly — must work even if the database
     // is corrupted and Builder::new() would fail. Its tools/ and the
     // record of the last build's outputs stay: neither is cache.
-    crate::tool_store::clear_state_dir(
-        std::path::Path::new(".rsconstruct"),
-        crate::tool_store::Clear::Cache,
+    crate::state::clear_state_dir(
+        std::path::Path::new(crate::state::DIR),
+        crate::state::Clear::Cache,
     )?;
     if json_output::is_json_mode() {
         println!("{}", serde_json::json!({ "cleared": true }));
@@ -31,7 +31,7 @@ fn clear() -> Result<()> {
 fn compact() -> Result<()> {
     // Works on the files directly, without a Builder: compacting
     // needs no configuration, as clearing does not.
-    let compacted = crate::db::compact_all(std::path::Path::new(".rsconstruct"))?;
+    let compacted = crate::db::compact_all(std::path::Path::new(crate::state::DIR))?;
     let before: u64 = compacted.iter().map(|c| c.before).sum();
     let after: u64 = compacted.iter().map(|c| c.after).sum();
     if json_output::is_json_mode() {

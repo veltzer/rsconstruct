@@ -29,6 +29,10 @@ impl Processor for PytestProcessor {
         self.checker.scan_config()
     }
 
+    fn config_json(&self) -> Option<String> {
+        crate::processor::ProcessorBase::config_json(&self.config)
+    }
+
     fn auto_detect(&self, file_index: &FileIndex) -> bool {
         self.checker.auto_detect(file_index)
     }

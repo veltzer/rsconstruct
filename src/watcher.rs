@@ -29,7 +29,7 @@ struct IgnoredDirs {
 
 impl IgnoredDirs {
     fn new(root: &Path, output_dir: &str) -> Self {
-        let mut prefixes = vec![lexical_join(root, Path::new(".rsconstruct"))];
+        let mut prefixes = vec![lexical_join(root, Path::new(crate::state::DIR))];
         let out = lexical_join(root, Path::new(output_dir));
         // An output directory that is the project root itself (`"."`) would
         // ignore every event; the output tree cannot be told from the sources
@@ -140,9 +140,18 @@ fn register_watches(watcher: &mut impl Watcher, paths: &[PathBuf]) {
     // `node_modules/`) is watched just for being there.
     for path in paths {
         if let Err(e) = watcher.watch(path, RecursiveMode::NonRecursive) {
-            eprintln!("Warning: could not watch {}: {}", path.display(), e);
+            crate::output::warn(&format!("could not watch {}: {e}", path.display()));
         }
     }
+}
+
+/// Report an error that `watch` survives: to stderr for a person, and as a
+/// `watch_error` event under `--json`. These were `println!`s, so under
+/// `--json` the prose landed on stdout between the build events, where a
+/// consumer parsing the stream line by line failed on it.
+fn report_error(what: &str, error: &str) {
+    crate::output::error(&format!("{what}: {error}"));
+    crate::json_output::emit_watch_error(error);
 }
 
 pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> Result<()> {
@@ -158,17 +167,14 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
     register_watches(&mut watcher, &watch_paths);
 
     // Initial build
-    println!("{}", color::bold("Running initial build..."));
+    crate::output::info(&color::bold("Running initial build..."));
     if let Err(e) = builder.build(ctx, opts, Vec::new()) {
-        println!("{}", color::red(&format!("Initial build error: {e:#}")));
+        report_error("Initial build error", &format!("{e:#}"));
     }
     ignored = ignored.with_build_outputs();
     drop(builder);
 
-    println!(
-        "{}",
-        color::green("Watching for changes... (Ctrl+C to stop)")
-    );
+    crate::output::info(&color::green("Watching for changes... (Ctrl+C to stop)"));
 
     let debounce_duration = Duration::from_millis(200);
     let poll_interval = Duration::from_millis(500);
@@ -188,7 +194,7 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
                     break true;
                 }
                 Ok(Err(e)) => {
-                    println!("{}", color::red(&format!("Watch error: {e}")));
+                    report_error("Watch error", &e.to_string());
                 }
                 // Nothing arrived within the poll interval: loop round and
                 // re-check the interrupt flag.
@@ -218,8 +224,9 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
         // Rebuild. A failed builder construction (e.g. rsconstruct.toml saved
         // in a momentarily-invalid state) must not kill watch mode: report it
         // and keep watching — the next save triggers another attempt.
-        println!();
-        println!("{}", color::bold("Change detected, rebuilding..."));
+        crate::output::info("");
+        crate::output::info(&color::bold("Change detected, rebuilding..."));
+        crate::json_output::emit(&crate::json_output::BuildEvent::WatchRebuild);
         // One context serves every rebuild, and its in-session caches
         // (checksums by path, the combined-input memo) are only valid for
         // one build run: they are consulted before any stat, and the
@@ -228,13 +235,13 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
         ctx.clear_session_caches();
         match Builder::new_with_overrides(ctx, &opts.iset, &opts.pset) {
             Err(e) => {
-                println!("{}", color::red(&format!("Config error: {e:#}")));
+                report_error("Config error", &format!("{e:#}"));
             }
             Ok(mut builder) => {
                 let new_paths = builder.watch_paths();
                 ignored = IgnoredDirs::new(&root, builder.output_dir());
                 if let Err(e) = builder.build(ctx, opts, Vec::new()) {
-                    println!("{}", color::red(&format!("Build error: {e:#}")));
+                    report_error("Build error", &format!("{e:#}"));
                 }
                 ignored = ignored.with_build_outputs();
 
@@ -259,10 +266,7 @@ pub fn watch(ctx: &crate::build_context::BuildContext, opts: &BuildOptions) -> R
             }
         }
 
-        println!(
-            "{}",
-            color::green("Watching for changes... (Ctrl+C to stop)")
-        );
+        crate::output::info(&color::green("Watching for changes... (Ctrl+C to stop)"));
     }
 
     Ok(())

@@ -31,6 +31,10 @@ impl Processor for TectonicProcessor {
         &self.config
     }
 
+    fn config_json(&self) -> Option<String> {
+        crate::processor::ProcessorBase::config_json(&self.config)
+    }
+
     /// One product per scanned file (`discover_single_format`).
     fn discovery(&self) -> crate::processor::Discovery {
         crate::processor::Discovery::PerFile

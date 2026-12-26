@@ -325,43 +325,29 @@ impl Builder {
 
     /// `analyzer build`: discover the products, run the analyzers and print
     /// what they cached.
+    ///
+    /// The graph is the one `build` makes, from the same function. This
+    /// used to be a copy of the pipeline's first steps, and it had fallen
+    /// behind: it skipped `key_by_input_paths` and `share_dir_inputs`, so
+    /// the analyzers ran over products shaped differently from those the
+    /// build analyzes, and each step added to the pipeline since had to be
+    /// remembered here as well.
     fn analyzers_build(&self, ctx: &crate::build_context::BuildContext) -> Result<()> {
         let processors = self.create_processors()?;
-        let mut graph = crate::graph::BuildGraph::new();
-
-        // Phase 1: Discover products (fixed-point loop for cross-processor deps)
-        let active: Vec<String> = sorted_keys(&processors)
-            .into_iter()
-            .filter(|name| Self::is_processor_active(processors[*name].as_ref()))
-            .cloned()
-            .collect();
-        let file_index = self.discover_products(
+        // The analysis is dropped at once: it holds the deps cache, opened
+        // again below.
+        let built = self.build_graph_with_processors_impl(
             ctx,
-            &mut graph,
             &processors,
-            &active,
             super::GraphBuildMode::Normal,
+            super::BuildPhase::Build,
+            super::GraphNarration::Progress { verbose: true },
         )?;
-
-        let product_count = graph.products().len();
-        if product_count == 0 {
+        if built.graph.products().is_empty() {
             crate::output::info("No products discovered.");
             return Ok(());
         }
-
-        // Phase 2: Run dependency analyzers. The analysis is dropped
-        // at once: it holds the deps cache, opened again below.
-        self.run_analyzers(ctx, &mut graph, file_index, true, true)?;
-
-        // Match the main pipeline: resolve edges and validate, so
-        // `analyzer build` and `build` agree on whether the project
-        // is well-formed. This used to skip both and report success
-        // on configs that `build` rejects with a validation error.
-        graph.resolve_dependencies();
-        let validation_errors = graph.validate(&self.config.graph);
-        if !validation_errors.is_empty() {
-            anyhow::bail!("Graph validation failed:\n{}", validation_errors.join("\n"));
-        }
+        drop(built);
 
         // Show summary from cache
         let deps_cache = DepsCache::open()?;
@@ -450,7 +436,7 @@ impl Builder {
             );
         } else {
             // Clear the entire dependency cache
-            let deps_file = PathBuf::from(".rsconstruct/deps.redb");
+            let deps_file = crate::state::Db::Deps.path();
             if deps_file.exists() {
                 fs::remove_file(&deps_file).with_context(|| {
                     format!("Failed to remove dependency cache: {}", deps_file.display())

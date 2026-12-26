@@ -62,6 +62,17 @@ pub fn report(text: &str, json: &serde_json::Value) {
     }
 }
 
+/// Print a command's result as a JSON document, under `--json` only. For
+/// a command whose human output is several lines written with [`info`]
+/// (which `--json` silences): without this it printed nothing at all under
+/// `--json`, and a script could not learn what it had done.
+pub fn document(json: &serde_json::Value) {
+    if crate::json_output::is_json_mode() {
+        let mut out = std::io::stdout().lock();
+        let _ = writeln!(out, "{json}");
+    }
+}
+
 /// Print a line of secondary detail — only shown when the caller is already
 /// in a verbose mode. The verbosity decision belongs to the caller; this
 /// exists so that intent is visible at the call site.

@@ -46,6 +46,10 @@ impl crate::processor::Processor for VnuProcessor {
         &self.config.standard
     }
 
+    fn config_json(&self) -> Option<String> {
+        crate::processor::ProcessorBase::config_json(&self.config)
+    }
+
     fn auto_detect(&self, file_index: &crate::file_index::FileIndex) -> bool {
         !file_index.scan(&self.config.standard, true).is_empty()
     }

@@ -7,7 +7,7 @@ sources = "40e959d65978f33785ce30a0dc4c8032b77f48c13174b97ab3e3402e9319a8af"
 
 ["processor.checker.icheckpatch"]
 version = 2
-sources = "aa5eea75f901ae430c3f7d18b869d82d022ca1d89a79b2fd68c1f451d75a26c7"
+sources = "33dc3856057944246ee80ef81b44995735b37c39510921757292371115dff0a6"
 
 ["processor.checker.icheckstyle"]
 version = 2

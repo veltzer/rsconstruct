@@ -759,6 +759,16 @@ fn remove_orphan_outputs(
             list(&removal.tracked)
         ));
     }
+    if !(removal.removed.is_empty() && removal.changed.is_empty() && removal.tracked.is_empty()) {
+        let names = |paths: &[std::path::PathBuf]| -> Vec<String> {
+            paths.iter().map(|p| p.display().to_string()).collect()
+        };
+        crate::json_output::emit(&crate::json_output::BuildEvent::OrphanOutputs {
+            removed: names(&removal.removed),
+            kept_changed: names(&removal.changed),
+            kept_tracked: names(&removal.tracked),
+        });
+    }
     crate::orphans::write_record(root, &current)
 }
 

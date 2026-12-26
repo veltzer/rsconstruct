@@ -36,6 +36,11 @@ pub enum ProductStatus {
     Failed,
     Skipped,
     Restored,
+    /// Not run, because a product it depends on failed.
+    Blocked,
+    /// Started, and its tool was stopped by an interrupt before it
+    /// finished. It did not fail and will run again in the next build.
+    Interrupted,
 }
 
 /// Build event types for JSON output.
@@ -86,11 +91,40 @@ pub enum BuildEvent {
         skipped: usize,
         /// Restored from cache
         restored: usize,
+        /// Never reached: the build stopped (an interrupt, or an error
+        /// without `--keep-going`) before these products were considered
+        not_run: usize,
+        /// Whether an interrupt (Ctrl+C, SIGTERM, SIGHUP) stopped the build
+        interrupted: bool,
         /// Total duration in milliseconds
         duration_ms: u64,
         /// List of error messages
         #[serde(skip_serializing_if = "Vec::is_empty")]
         errors: Vec<String>,
+    },
+
+    /// What a build did with outputs no product declares any more
+    /// (`[build] remove_orphan_outputs`). Emitted after the summary, and
+    /// only when there was such an output.
+    OrphanOutputs {
+        /// Removed from disk
+        removed: Vec<String>,
+        /// Kept, because they changed since the build that wrote them
+        kept_changed: Vec<String>,
+        /// Kept, because git tracks them
+        kept_tracked: Vec<String>,
+    },
+
+    /// `watch` saw a change and is about to build again
+    WatchRebuild,
+
+    /// A build under `watch` ended in an error, or could not start because
+    /// the configuration did not load, or the file watcher itself reported
+    /// one. `watch` keeps running. A build that got as far as running
+    /// products has also emitted its own summary, with the failures in it.
+    WatchError {
+        /// The full error chain
+        error: String,
     },
 }
 
@@ -293,6 +327,13 @@ pub fn emit(event: &BuildEvent) {
     let _ = writeln!(stdout, "{json}");
 }
 
+/// Emit a `watch_error` event carrying the whole error chain.
+pub fn emit_watch_error(error: &str) {
+    emit(&BuildEvent::WatchError {
+        error: error.to_string(),
+    });
+}
+
 /// Emit a build start event.
 pub fn emit_build_start(total_products: usize) {
     emit(&BuildEvent::BuildStart { total_products });
@@ -324,7 +365,7 @@ pub fn emit_product_complete(
 }
 
 /// How a build's products ended, for the summary event. `total` is the sum
-/// of the others except where the build stopped before reaching them all.
+/// of the others plus the products the build never reached ([`BuildCounts::not_run`]).
 #[derive(Debug, Clone, Copy)]
 pub struct BuildCounts {
     pub total: usize,
@@ -335,6 +376,18 @@ pub struct BuildCounts {
     pub blocked: usize,
     pub skipped: usize,
     pub restored: usize,
+    /// Whether an interrupt stopped the build.
+    pub interrupted: bool,
+}
+
+impl BuildCounts {
+    /// The products the build never reached: what is left of `total` once
+    /// every product that ended one way or another is taken out.
+    pub const fn not_run(&self) -> usize {
+        self.total.saturating_sub(
+            self.success + self.failed + self.blocked + self.skipped + self.restored,
+        )
+    }
 }
 
 /// Emit a build summary event.
@@ -346,6 +399,8 @@ pub fn emit_build_summary(counts: BuildCounts, duration: Duration, errors: &[Str
         blocked: counts.blocked,
         skipped: counts.skipped,
         restored: counts.restored,
+        not_run: counts.not_run(),
+        interrupted: counts.interrupted,
         duration_ms: crate::numeric::duration_millis(duration),
         errors: errors.to_vec(),
     });

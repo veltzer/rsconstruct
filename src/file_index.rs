@@ -8,7 +8,7 @@ use crate::config::StandardConfig;
 /// databases, temp files) as project source. Only the user's `.gitignore`
 /// would otherwise exclude it, and a project without one gets its build
 /// failed by checkers linting cache internals.
-const STATE_DIR: &str = ".rsconstruct";
+const STATE_DIR: &str = crate::state::DIR;
 
 /// Whether `path` (project-relative, no leading slash) lies in the excluded
 /// directory `pattern`. Patterns are slash-delimited substrings (`"/out/"`).

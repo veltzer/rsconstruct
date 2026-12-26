@@ -160,7 +160,7 @@ pub fn require_planned_output(product: &Product, tool: &str) -> Result<()> {
 
 /// Where mass generators keep their private state: cached plans, staging
 /// directories, planner scratch space.
-const STATE_DIR: &str = ".rsconstruct/mass_generator";
+const STATE_DIR: &str = crate::state::MASS_GENERATOR_DIR;
 
 /// A file under the state directory named after the instance.
 pub(super) fn state_path(instance_name: &str, suffix: &str) -> PathBuf {

@@ -47,9 +47,6 @@ use crate::build_context::BuildContext;
 use crate::checksum::{ChecksumPath, checksum_fast};
 use crate::file_index::FileIndex;
 
-const RSBUILD_DIR: &str = ".rsconstruct";
-const DEPS_DB_FILE: &str = "deps.redb";
-
 const DEPS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("deps");
 
 /// Cached dependency entry
@@ -165,13 +162,7 @@ impl DepsCache {
     /// a tempdir without mutating the process-global current directory (which
     /// races the parallel test runner).
     pub fn open_in(base: &Path) -> Result<Self> {
-        let rsconstruct_dir = base.join(RSBUILD_DIR);
-        let db_path = rsconstruct_dir.join(DEPS_DB_FILE);
-
-        // Ensure .rsconstruct directory exists
-        fs::create_dir_all(&rsconstruct_dir).context("Failed to create .rsconstruct directory")?;
-
-        let db = crate::db::open(&db_path, "Dependency cache")?;
+        let db = crate::state::open_in(crate::state::Db::Deps, base)?;
 
         Ok(Self {
             db,
@@ -225,7 +216,7 @@ impl DepsCache {
         let read_txn = self.db.begin_read().ok()?;
         let table = read_txn.open_table(DEPS_TABLE).ok()?;
         let data = table.get(key.as_str()).ok()??;
-        let entry = serde_json::from_slice::<DepsEntry>(data.value()).ok()?;
+        let entry = crate::state::decode::<DepsEntry>(crate::state::Db::Deps, &key, data.value())?;
         Self::validate(ctx, analyzer, source, &entry, validation)
     }
 
@@ -397,7 +388,8 @@ impl DepsCache {
         iter.filter_map(|item| {
             let (key, value) = item.ok()?;
             let (analyzer, source) = parse_key(key.value())?;
-            let entry: DepsEntry = serde_json::from_slice(value.value()).ok()?;
+            let entry: DepsEntry =
+                crate::state::decode(crate::state::Db::Deps, key.value(), value.value())?;
             Some((analyzer, source, entry))
         })
         .collect()

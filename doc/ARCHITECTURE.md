@@ -122,7 +122,9 @@ src/
 
   object_store/        the cache under .rsconstruct/: blobs, descriptors, restore, trim, remote
   remote_cache.rs      s3 / http / file backends
-  db.rs, deps_cache.rs, webcache.rs   redb stores
+  state.rs             the one owner of .rsconstruct/: its layout, opening a database,
+                       what a damaged entry means, clearing the directory
+  db.rs, deps_cache.rs, webcache.rs   redb stores (opened through state.rs)
   orphans.rs           removing outputs no product declares any more
 
   sandbox.rs           bubblewrap + overlayfs execution model
@@ -241,10 +243,10 @@ The central abstraction. Three pieces, all in the processor's one file:
   `keywords`, `description`, and capability flags `is_builtin`, `is_rust`,
   `supports_batch`, `caches_outputs`, `sandboxable`, `max_jobs_cap`.
   Metadata is read from here, never from a throwaway instance.
-- **`Processor` trait** (`processor/mod.rs`). Required: `scan_config()` and
-  `execute(ctx, product)`. Defaulted: `discover`, `discovery`,
-  `discover_for_clean`, `extra_dep_inputs`, `clean`, `auto_detect`,
-  `required_tools`, `execute_batch`, `config_json`, `replaces_own_outputs`.
+- **`Processor` trait** (`processor/mod.rs`). Required: `scan_config()`,
+  `config_json()` and `execute(ctx, product)`. Defaulted: `discover`,
+  `discovery`, `discover_for_clean`, `extra_dep_inputs`, `clean`,
+  `auto_detect`, `required_tools`, `execute_batch`, `replaces_own_outputs`.
 - **`ToolInfo`** (`tools.rs`), one submission per tool only this processor
   runs. Shared runtimes and config-selected tools stay in the central
   `TOOLS` table; a test enforces the split.
@@ -879,6 +881,17 @@ credential failure into "absent"; File folds permission errors into
 suite — `HttpBackend` has zero tests, and the good round-trip tests all
 run against `FileBackend` only. The write-only-remote and torn-write bugs
 fixed in 2026-08 could exist *because* nothing pins the contract.
+
+**Update (2026-12):** `src/state.rs` now owns the directory. It holds
+every path below `.rsconstruct/`, is the only place a store's database is
+opened (one error for a held lock, one for the file system, one for a
+damaged file that names `cache clear`), and is the only place a stored
+entry is parsed: a damaged entry of any store is a miss that the build
+rewrites, reported once per store and run. `cache trim` still refuses to
+run over a damaged descriptor, deliberately: skipping it would collect
+live blobs. Still open from this section: a schema version on the
+descriptor format, the single-process decision, and the remote backend
+conformance suite.
 
 #### Fix shape for problem 5
 

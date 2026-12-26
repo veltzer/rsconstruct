@@ -254,6 +254,19 @@ pub fn run_rsconstruct_json_with_env(
     BuildResult::parse(&output)
 }
 
+/// Every non-empty line of `stdout` as a JSON value, failing on a line
+/// that is not JSON: under `--json` nothing else may be on stdout.
+pub fn json_lines(stdout: &[u8]) -> Vec<serde_json::Value> {
+    String::from_utf8_lossy(stdout)
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| {
+            serde_json::from_str(line)
+                .unwrap_or_else(|e| panic!("stdout line is not JSON ({e}): {line}"))
+        })
+        .collect()
+}
+
 /// JSON event from rsconstruct --json output
 #[derive(Debug, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]

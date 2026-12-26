@@ -410,6 +410,10 @@ impl crate::processor::Processor for SuppressionsProcessor {
         &self.config.standard
     }
 
+    fn config_json(&self) -> Option<String> {
+        crate::processor::ProcessorBase::config_json(&self.config)
+    }
+
     /// One product per scanned file (the default `discover`).
     fn discovery(&self) -> crate::processor::Discovery {
         crate::processor::Discovery::PerFile

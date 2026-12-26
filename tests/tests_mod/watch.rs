@@ -119,3 +119,30 @@ fn watch_keeps_seeing_config_saves_made_by_rename() {
         "each save by rename must trigger a rebuild: {stdout}"
     );
 }
+
+/// Under `--json`, `watch` puts nothing but JSON on stdout. Its own lines
+/// ("Running initial build...", "Watching for changes...") were plain
+/// `println!`s and landed between the build events.
+#[test]
+fn watch_json_stdout_is_only_json() {
+    let temp_dir = setup_test_project();
+    let project_path = temp_dir.path();
+    fs::write(project_path.join("tera.templates/w.txt.tera"), "hello").unwrap();
+
+    let mut child = rsconstruct_command(project_path)
+        .args(["--json", "watch"])
+        .env("NO_COLOR", "1")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("Failed to spawn rsconstruct watch");
+    std::thread::sleep(Duration::from_secs(2));
+    child.kill().expect("Failed to kill watcher");
+    let output = child.wait_with_output().expect("Failed to wait on child");
+
+    let events = crate::common::json_lines(&output.stdout);
+    assert!(
+        events.iter().any(|e| e["event"] == "build_summary"),
+        "the initial build ran: {events:?}"
+    );
+}

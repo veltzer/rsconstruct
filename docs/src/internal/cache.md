@@ -97,6 +97,22 @@ the store is dropped at the end of a command. A process killed outright
 loses at most the last second's entries, which only means rebuilding those
 products.
 
+### The state directory has one owner
+
+`src/state.rs` holds everything the stores under `.rsconstruct/` must agree
+on. The layout: every path below the directory is a constant there
+(`db.redb`, `deps.redb`, `mtime.redb`, `webcache.redb`, `objects/`,
+`outputs.json`, `tools/`, `sandbox/`, `read-trace/`, `mass_generator/`).
+Opening: `state::open` is the only way a store's database is opened, and a
+database that cannot be opened is an error that says whether another
+process holds it, the file system refused, or the file is damaged (in which
+case it names `rsconstruct cache clear`); no store deletes or recreates a
+database by itself. Entries: `state::decode` is the only way a stored entry
+is parsed. A damaged entry is a miss, so the build computes the value again
+and writes it over, and it is reported once per store and run. The one
+deliberate exception is `cache trim`, which refuses to run over a damaged
+descriptor because skipping it would collect blobs that are still in use.
+
 ## Cache keys
 
 The descriptor key identifies a product build. It is computed as
@@ -231,16 +247,23 @@ must not populate `.rsconstruct/`. Their lookup (`explain_descriptor`) reads
 the local descriptor, or — with `remote_pull` on — downloads and validates
 the remote one without writing it locally (`get_descriptor_peeking`), and
 checks objects with `object_available`, which asks the remote whether the
-object exists rather than fetching it. The build path
-(`needs_rebuild_descriptor`, `can_restore_descriptor`,
-`restore_from_descriptor`) uses `get_descriptor_pulling` and `ensure_object`,
-which persist what they pull because the restore that follows needs it.
+object exists rather than fetching it. The build path (the policy's
+`classify`, then `restore_from_descriptor`) uses `get_descriptor_pulling`
+and `ensure_object`, which persist what they pull because the restore that
+follows needs it.
 
-The verdict is the same on both paths: a tree descriptor is checked against
-the product's *declared* outputs as well as its recorded entries, so an
-output the product declares but the last run never produced reads as
-"restore" (or "rebuild", if an object is missing) in `status` exactly as it
-does in the build.
+The verdict is the same on both paths because it is one function:
+`ObjectStore::standing` answers "current, restorable, lost or no entry" for
+a descriptor key and the product's outputs, and takes the kind of access
+(`Access::Build` or `Access::Inspect`) as its only other input. The build's
+policy and `explain_descriptor` both map its answer. A tree descriptor is
+checked against the product's *declared* outputs as well as its recorded
+entries, so an output the product declares but the last run never produced
+reads as "restore" (or "rebuild", if an object is missing) in `status`
+exactly as it does in the build. Until 2026-12 there were three functions
+with a walk over marker, blob and tree each; they had drifted (the report
+asked for one object of a tree where the build needs all of them), and a
+product with no entry was looked up in the remote cache twice.
 
 ## Rebuild classification
 

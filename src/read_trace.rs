@@ -26,13 +26,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub const TRACE_TOOL: &str = "strace";
 
 /// Where each traced run writes its log, relative to the project root.
-const TRACE_DIR: &str = ".rsconstruct/read-trace";
+const TRACE_DIR: &str = crate::state::READ_TRACE_DIR;
 
 /// Top-level directories whose reads are never reported: rsconstruct's own
 /// state and the tools' installations (a Python tool reads its whole
 /// `.venv`, a node tool its `node_modules`), and git's metadata, which
 /// tools probe for the project root or a version string.
-const IGNORED_DIRS: &[&str] = &[".rsconstruct", ".venv", "node_modules", ".git"];
+const IGNORED_DIRS: &[&str] = &[crate::state::DIR, ".venv", "node_modules", ".git"];
 
 /// What the running product (or batch) declares.
 #[derive(Clone, Debug)]

@@ -57,6 +57,13 @@ file that does not exist is an error there (`named_config_file`), never a
 silent fall back to the tool's defaults. Default files found by `dep_auto`
 may be absent.
 
+`config_json()` is a required method with no default: every processor
+hands over the config struct its plugin deserializes
+(`ProcessorBase::config_json(&self.config)`), never a part of it. It used
+to default to the standard fields, so a processor with an `affects_output`
+field of its own that forgot the override left that field out of the cache
+key, and nothing said so.
+
 The default `discover()` hashes the processor's whole `config_json()`
 over the checksum fields its plugin declares (the standard ones plus every
 `FieldSpec` with `affects_output: true`), so changing such a field changes

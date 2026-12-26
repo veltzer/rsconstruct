@@ -1247,14 +1247,16 @@ pub trait Processor: Sync + Send {
         products.iter().map(|p| self.execute(ctx, p)).collect()
     }
 
-    /// Return the processor's configuration as JSON for config change detection.
+    /// Return the processor's whole configuration as JSON. The default
+    /// `discover` hashes it into every product's cache key and the
+    /// `config changed` notice diffs it.
     ///
-    /// Default: serialize the standard fields. A processor with config
-    /// fields of its own must override this (most do) or its extra fields
-    /// won't appear in the `config changed` notice.
-    fn config_json(&self) -> Option<String> {
-        serde_json::to_string(self.scan_config()).ok()
-    }
+    /// Required, with no default: a default that serialized the standard
+    /// fields let a processor with an `affects_output` field of its own
+    /// leave that field out of the cache key without anyone noticing.
+    /// Hand over the config struct the plugin deserializes
+    /// (`ProcessorBase::config_json(&self.config)`), never a part of it.
+    fn config_json(&self) -> Option<String>;
 }
 
 // ----------------------------------------------------------------------------
@@ -1316,6 +1318,10 @@ impl SimpleChecker {
 impl Processor for SimpleChecker {
     fn scan_config(&self) -> &StandardConfig {
         &self.config.standard
+    }
+
+    fn config_json(&self) -> Option<String> {
+        crate::processor::ProcessorBase::config_json(&self.config)
     }
 
     fn auto_detect(&self, file_index: &FileIndex) -> bool {

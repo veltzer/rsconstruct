@@ -98,6 +98,40 @@ rsconstruct build --pset processor.checker.ruff.args='["--fix"]'   # Override a 
 
 By default, tool output (compiler messages, linter output) is only shown when a command fails. Use `--show-output` to see all output.
 
+### Build events under `--json`
+
+`rsconstruct --json build` writes one JSON object per line to stdout and
+nothing else. Each object has an `event` field:
+
+- `build_start`: `total_products`, the number of products in the graph.
+- `product_start`: `product` and `processor`. Emitted when a product is
+  about to run; a product that is skipped or restored has no start event.
+- `product_complete`: `product`, `processor` and `status`, plus
+  `duration_ms` when the product ran and `error` when it failed. Every
+  product that ends gets one, and every `product_start` is followed by one.
+  The statuses are:
+    - `success`: it ran and its outputs are cached.
+    - `skipped`: its outputs were up to date.
+    - `restored`: its outputs were restored from the cache.
+    - `failed`: it ran and failed.
+    - `blocked`: it did not run, because a product it depends on failed.
+    - `interrupted`: its tool was stopped by Ctrl+C, SIGTERM or SIGHUP. It
+      did not fail and runs again in the next build.
+- `build_summary`: the counts `total`, `success`, `failed`, `blocked`,
+  `skipped`, `restored` and `not_run`, the flag `interrupted`,
+  `duration_ms`, and `errors` when there are any. `not_run` counts the
+  products the build never reached, because it was interrupted or stopped
+  on an error without `--keep-going`; the six counts other than `total` add
+  up to `total`.
+- `orphan_outputs`: `removed`, `kept_changed` and `kept_tracked`, three
+  lists of paths. Emitted after the summary when the build found outputs no
+  product declares any more (see `remove_orphan_outputs`).
+
+`rsconstruct --json watch` writes the same events for each build, with a
+`watch_rebuild` event before every build after the first, and a
+`watch_error` event (`error`) when a build ends in an error or the
+configuration does not load. Warnings and errors for a person go to stderr.
+
 `--verify-tool-versions` (always on when `CI=true`) checks `rsconstruct.lock`
 inside the build, after discovery and the `-p`/`-x` selection: the processors
 with products in the build graph must have their tools locked and installed at
@@ -260,6 +294,14 @@ downstream of a cleaned one are not cleaned: they run again on the next
 build if the regenerated output differs, and are rightly skipped if it is
 byte-identical. With a remote cache and pull enabled, the next build may
 still restore from the remote.
+
+With `--json` each clean command prints one JSON object saying what it
+did: `clean outputs` gives `files`, `empty_dirs` and a `processors` object
+of file counts by processor; `clean all -p` gives the same with
+`cache_entries` added, each processor being `{"files": 1, "cache_entries":
+1}`, and under `--dry-run` the counts `files`, `dirs`, `cache_entries` and
+`products` of what would go; `clean all` gives the `dirs` it removed. The
+last two carry `dry_run`.
 
 `clean all -p` replaced the `clean products` subcommand of 0.9.133.
 

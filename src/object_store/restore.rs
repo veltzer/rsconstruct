@@ -212,64 +212,112 @@ impl ObjectStore {
             .map(|(c, _)| c)
     }
 
-    /// Check if a product needs rebuilding based on its descriptor.
-    pub fn needs_rebuild_descriptor(
+    /// Where a product stands against its cache entry: the one answer to
+    /// "skip, restore or build", for the build and for every command that
+    /// only reports.
+    ///
+    /// There used to be three functions here (`needs_rebuild_descriptor`,
+    /// `can_restore_descriptor` and `explain_descriptor`), each with its own
+    /// walk over marker, blob and tree, kept equal by comments. They were
+    /// not equal: explaining a tree with one stale entry asked for that
+    /// entry's object alone, where the build needs every object. And a
+    /// product with no entry looked its descriptor up in the remote cache
+    /// twice, once per function.
+    ///
+    /// `access` is the only difference between the callers: a build pulls
+    /// what it finds in the remote cache, an inspection must leave the
+    /// local cache as it was.
+    pub fn standing(
         &self,
         ctx: &crate::build_context::BuildContext,
         cache_key: &str,
         output_paths: &[PathBuf],
-    ) -> bool {
-        let Some(descriptor) = self.get_descriptor_pulling(ctx, cache_key) else {
-            return true;
+        access: Access,
+    ) -> Standing {
+        let descriptor = match access {
+            Access::Build => self.get_descriptor_pulling(ctx, cache_key),
+            Access::Inspect => self.get_descriptor_peeking(ctx, cache_key),
         };
-        match descriptor {
-            CacheDescriptor::Marker => false,
-            CacheDescriptor::Blob { checksum, .. } => {
-                // First output is content-verified against the descriptor,
-                // consistent with the Tree path; extra outputs are
-                // existence-checked only (their checksums aren't recorded).
-                let content_ok = output_paths
-                    .first()
-                    .is_none_or(|p| Self::verify_checksum(ctx, p).as_ref() == Some(&checksum));
-                !content_ok || output_paths.iter().skip(1).any(|p| !p.exists())
-            }
-            CacheDescriptor::Tree { entries } => {
-                // Declared outputs are existence-checked too: a tree records
-                // only what the previous run produced, so an output the
-                // product now declares but the descriptor never saw would
-                // otherwise go unnoticed.
-                output_paths.iter().any(|p| !p.exists())
-                    || entries.iter().any(|e| !Self::entry_is_current(ctx, e))
-            }
+        let Some(descriptor) = descriptor else {
+            return Standing::NoEntry;
+        };
+        // Asked first and alone: the objects of a product that is going to
+        // be skipped are not looked for, so nothing is downloaded for it.
+        let Some(stale) = Self::stale_output(ctx, &descriptor, output_paths) else {
+            return Standing::Current;
+        };
+        if self.objects_obtainable(ctx, &descriptor, access) {
+            Standing::Restorable(stale)
+        } else {
+            Standing::Lost(stale)
         }
     }
 
-    /// Check if outputs can be restored from a descriptor.
+    /// The first output that is not on disk as the descriptor records it,
+    /// or `None` when all of them are.
     ///
-    /// Consults the remote cache on a local miss when `remote_pull` is
-    /// enabled — which also warms the local store, so the restore that
-    /// follows finds everything it needs.
-    pub fn can_restore_descriptor(
+    /// A marker records no output. A blob records the content of the first
+    /// output only, so the others are checked for existence. A tree records
+    /// every file it stored, and the declared outputs are checked for
+    /// existence as well: a tree holds only what the previous run produced,
+    /// so an output the product declares now but the tree never saw would
+    /// otherwise go unnoticed.
+    fn stale_output(
+        ctx: &crate::build_context::BuildContext,
+        descriptor: &CacheDescriptor,
+        output_paths: &[PathBuf],
+    ) -> Option<String> {
+        match descriptor {
+            CacheDescriptor::Marker => None,
+            CacheDescriptor::Blob { checksum, .. } => output_paths
+                .iter()
+                .enumerate()
+                .find(|(i, p)| {
+                    if *i == 0 {
+                        Self::verify_checksum(ctx, p).as_ref() != Some(checksum)
+                    } else {
+                        !p.exists()
+                    }
+                })
+                .map(|(_, p)| p.display().to_string()),
+            CacheDescriptor::Tree { entries } => output_paths
+                .iter()
+                .find(|p| !p.exists())
+                .map(|p| p.display().to_string())
+                .or_else(|| {
+                    entries
+                        .iter()
+                        .find(|e| !Self::entry_is_current(ctx, e))
+                        .map(|e| e.path.clone())
+                }),
+        }
+    }
+
+    /// Whether every object the descriptor names can be had. A build
+    /// fetches the missing ones from the remote cache, which also warms the
+    /// local store for the restore that follows; an inspection only asks
+    /// the remote whether it has them.
+    fn objects_obtainable(
         &self,
         ctx: &crate::build_context::BuildContext,
-        cache_key: &str,
+        descriptor: &CacheDescriptor,
+        access: Access,
     ) -> bool {
-        let Some(descriptor) = self.get_descriptor_pulling(ctx, cache_key) else {
-            return false;
+        let obtainable = |checksum: &str| match access {
+            Access::Build => self.ensure_object(ctx, checksum),
+            Access::Inspect => self.object_available(ctx, checksum),
         };
         match descriptor {
             CacheDescriptor::Marker => true,
-            CacheDescriptor::Blob { checksum, .. } => self.ensure_object(ctx, &checksum),
+            CacheDescriptor::Blob { checksum, .. } => obtainable(checksum),
             CacheDescriptor::Tree { entries } => {
-                // Not short-circuiting: every object must be pulled, not just
-                // up to the first miss, or the restore that follows finds a
-                // half-warmed local store. clippy suggests `all`, which is
-                // exactly wrong here — its own lint note warns that `all`
-                // short-circuits and changes semantics when the closure has
-                // side effects, and pulling an object is the side effect.
+                // Not short-circuiting: a build must pull every object, not
+                // just those up to the first miss, or the restore that
+                // follows finds a half-warmed local store. `all` would stop
+                // at the first miss, and pulling is a side effect.
                 let mut all_present = true;
                 for e in entries {
-                    if e.link.is_none() && !self.ensure_object(ctx, &e.checksum) {
+                    if e.link.is_none() && !obtainable(&e.checksum) {
                         all_present = false;
                     }
                 }
@@ -281,13 +329,9 @@ impl ObjectStore {
     /// Explain what action will be taken based on descriptor state.
     ///
     /// Read-only: this backs `status`, `product show`, `build --dry-run` and
-    /// `--explain`, none of which may change the cache. The descriptor is
-    /// looked up with `get_descriptor_peeking`, which consults the remote
-    /// but does not write what it finds to `.rsconstruct/descriptors/`;
-    /// objects are checked with `object_available`, which likewise never
-    /// downloads. The verdict must match `needs_rebuild_descriptor` and
-    /// `can_restore_descriptor` — a "Skip" here where the build would
-    /// restore is a lie to the user.
+    /// `--explain`, none of which may change the cache. It is
+    /// [`ObjectStore::standing`] asked as an inspection, so it cannot
+    /// disagree with what the build does.
     pub fn explain_descriptor(
         &self,
         ctx: &crate::build_context::BuildContext,
@@ -298,72 +342,65 @@ impl ObjectStore {
         if force {
             return ExplainAction::Rebuild(RebuildReason::Force);
         }
-        let Some(descriptor) = self.get_descriptor_peeking(ctx, descriptor_key) else {
-            return ExplainAction::Rebuild(RebuildReason::NoCacheEntry);
-        };
-        match descriptor {
-            CacheDescriptor::Marker => ExplainAction::Skip,
-            CacheDescriptor::Blob { checksum, .. } => {
-                // Same tiered verification as needs_rebuild_descriptor: the
-                // first output is content-verified (its checksum is the
-                // descriptor), extras are existence-checked only — --explain
-                // must never disagree with what the build would do.
-                for (i, p) in output_paths.iter().enumerate() {
-                    let needs_restore = if i == 0 {
-                        !p.exists() || Self::verify_checksum(ctx, p).as_ref() != Some(&checksum)
-                    } else {
-                        !p.exists()
-                    };
-                    if needs_restore {
-                        let display = p.display().to_string();
-                        if self.object_available(ctx, &checksum) {
-                            return ExplainAction::Restore(RebuildReason::OutputMissing(display));
-                        }
-                        return ExplainAction::Rebuild(RebuildReason::OutputMissing(display));
-                    }
-                }
-                ExplainAction::Skip
+        match self.standing(ctx, descriptor_key, output_paths, Access::Inspect) {
+            Standing::NoEntry => ExplainAction::Rebuild(RebuildReason::NoCacheEntry),
+            Standing::Current => ExplainAction::Skip,
+            Standing::Restorable(path) => {
+                ExplainAction::Restore(RebuildReason::OutputMissing(path))
             }
-            CacheDescriptor::Tree { entries } => {
-                // Declared outputs are existence-checked exactly as in
-                // needs_rebuild_descriptor: a tree records only what the
-                // previous run produced, so an output the product declares
-                // but the descriptor never saw is otherwise invisible here —
-                // and `status` would say "up-to-date" where the build acts.
-                // The build then restores when every recorded object can be
-                // had (can_restore_descriptor), and rebuilds otherwise.
-                if let Some(missing) = output_paths.iter().find(|p| !p.exists()) {
-                    let display = missing.display().to_string();
-                    if entries
-                        .iter()
-                        .all(|e| e.link.is_some() || self.object_available(ctx, &e.checksum))
-                    {
-                        return ExplainAction::Restore(RebuildReason::OutputMissing(display));
-                    }
-                    return ExplainAction::Rebuild(RebuildReason::OutputMissing(display));
-                }
-                for entry in &entries {
-                    if !Self::entry_is_current(ctx, entry) {
-                        if entry.link.is_some() || self.object_available(ctx, &entry.checksum) {
-                            return ExplainAction::Restore(RebuildReason::OutputMissing(
-                                entry.path.clone(),
-                            ));
-                        }
-                        return ExplainAction::Rebuild(RebuildReason::OutputMissing(
-                            entry.path.clone(),
-                        ));
-                    }
-                }
-                ExplainAction::Skip
-            }
+            Standing::Lost(path) => ExplainAction::Rebuild(RebuildReason::OutputMissing(path)),
         }
     }
+}
+
+/// How a lookup may touch the cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    /// A build: a descriptor or object found only in the remote cache is
+    /// pulled into the local one, because the restore that follows needs it.
+    Build,
+    /// A report (`status`, `product show`, `--dry-run`, `--explain`): the
+    /// remote cache is asked, and nothing is written locally.
+    Inspect,
+}
+
+/// Where a product stands against its cache entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Standing {
+    /// No entry for this key: the product is new or its inputs changed.
+    NoEntry,
+    /// Every output is on disk as recorded.
+    Current,
+    /// The named output is missing or changed, and every recorded object
+    /// can be had, so the outputs can be restored.
+    Restorable(String),
+    /// The named output is missing or changed, and an object needed to
+    /// restore it is gone, so the product must be built.
+    Lost(String),
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::build_context::BuildContext;
+
+    /// What the build asks first: is anything other than a skip needed?
+    fn needs_rebuild(
+        store: &ObjectStore,
+        ctx: &BuildContext,
+        key: &str,
+        outputs: &[PathBuf],
+    ) -> bool {
+        store.standing(ctx, key, outputs, Access::Build) != Standing::Current
+    }
+
+    /// Whether the entry exists and nothing it needs is lost.
+    fn usable(store: &ObjectStore, ctx: &BuildContext, key: &str, outputs: &[PathBuf]) -> bool {
+        matches!(
+            store.standing(ctx, key, outputs, Access::Build),
+            Standing::Current | Standing::Restorable(_)
+        )
+    }
 
     /// Marker descriptors are the checker fast-path: a stored PASS must
     /// never trigger a rebuild, and a missing descriptor always must.
@@ -376,12 +413,12 @@ mod tests {
         // so parallel unit tests do not share persistent state.
         ctx.set_mtime_check(false);
 
-        assert!(store.needs_rebuild_descriptor(&ctx, "absent99", &[]));
-        assert!(!store.can_restore_descriptor(&ctx, "absent99"));
+        assert!(needs_rebuild(&store, &ctx, "absent99", &[]));
+        assert!(!usable(&store, &ctx, "absent99", &[]));
 
         store.store_marker(&ctx, "cafe1234").unwrap();
-        assert!(!store.needs_rebuild_descriptor(&ctx, "cafe1234", &[]));
-        assert!(store.can_restore_descriptor(&ctx, "cafe1234"));
+        assert!(!needs_rebuild(&store, &ctx, "cafe1234", &[]));
+        assert!(usable(&store, &ctx, "cafe1234", &[]));
     }
 
     /// An object whose content no longer matches its name (emptied by a
@@ -417,7 +454,7 @@ mod tests {
             "the damaged bytes must not be left as output"
         );
         assert!(!store.has_object(&checksum), "the damaged object must go");
-        assert!(!store.can_restore_descriptor(&ctx, "feed0001"));
+        assert!(!usable(&store, &ctx, "feed0001", outputs));
 
         // Built again, the entry is whole and restores.
         fs::write(&out, b"the real content").unwrap();
@@ -451,19 +488,19 @@ mod tests {
 
         let outputs = vec![first.clone(), second.clone()];
         assert!(
-            store.needs_rebuild_descriptor(&ctx, key, &outputs),
+            needs_rebuild(&store, &ctx, key, &outputs),
             "second output missing → rebuild"
         );
 
         fs::write(&second, b"anything at all").unwrap();
         assert!(
-            !store.needs_rebuild_descriptor(&ctx, key, &outputs),
+            !needs_rebuild(&store, &ctx, key, &outputs),
             "extra outputs are existence-checked only"
         );
 
         fs::write(&first, b"tampered").unwrap();
         assert!(
-            store.needs_rebuild_descriptor(&ctx, key, &outputs),
+            needs_rebuild(&store, &ctx, key, &outputs),
             "first output is content-verified"
         );
     }
@@ -530,11 +567,11 @@ mod tests {
             .store_tree_descriptor(&ctx, key, &dirs, &[], &|_| false)
             .unwrap();
 
-        assert!(!store.needs_rebuild_descriptor(&ctx, key, &[]));
+        assert!(!needs_rebuild(&store, &ctx, key, &[]));
 
         fs::write(outdir.join("b.txt"), b"tampered").unwrap();
         assert!(
-            store.needs_rebuild_descriptor(&ctx, key, &[]),
+            needs_rebuild(&store, &ctx, key, &[]),
             "any corrupted tree entry must flag a rebuild"
         );
 
@@ -544,7 +581,7 @@ mod tests {
                 .unwrap()
         );
         assert_eq!(fs::read(outdir.join("b.txt")).unwrap(), b"beta");
-        assert!(!store.needs_rebuild_descriptor(&ctx, key, &[]));
+        assert!(!needs_rebuild(&store, &ctx, key, &[]));
     }
 
     /// `explain_descriptor` must agree with `needs_rebuild_descriptor` on a
@@ -573,7 +610,7 @@ mod tests {
         let declared = tmp.path().join("declared.txt");
         let outputs = vec![declared.clone()];
         assert!(
-            store.needs_rebuild_descriptor(&ctx, key, &outputs),
+            needs_rebuild(&store, &ctx, key, &outputs),
             "the build acts on the missing declared output"
         );
         assert!(
@@ -585,7 +622,7 @@ mod tests {
         );
 
         fs::write(&declared, b"present").unwrap();
-        assert!(!store.needs_rebuild_descriptor(&ctx, key, &outputs));
+        assert!(!needs_rebuild(&store, &ctx, key, &outputs));
         assert!(matches!(
             store.explain_descriptor(&ctx, key, &outputs, false),
             ExplainAction::Skip
@@ -596,6 +633,52 @@ mod tests {
         assert!(matches!(
             store.explain_descriptor(&ctx, key, &outputs, false),
             ExplainAction::Restore(RebuildReason::OutputMissing(_))
+        ));
+    }
+
+    /// The report and the build give the same answer for a tree with one
+    /// file changed and the object of another gone. The report used to ask
+    /// for the changed file's object alone and say "restore", where the
+    /// build, which needs every object, rebuilds.
+    #[test]
+    fn explain_and_build_agree_on_a_tree_missing_an_object() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = ObjectStore::new_in(tmp.path());
+        let ctx = BuildContext::new();
+        ctx.set_mtime_check(false);
+        let key = "ace00022";
+
+        let outdir = tmp.path().join("outdir");
+        fs::create_dir_all(&outdir).unwrap();
+        fs::write(outdir.join("a.txt"), b"alpha").unwrap();
+        fs::write(outdir.join("b.txt"), b"beta").unwrap();
+        let dirs = [std::sync::Arc::new(outdir.clone())];
+        store
+            .store_tree_descriptor(&ctx, key, &dirs, &[], &|_| false)
+            .unwrap();
+
+        fs::write(outdir.join("a.txt"), b"tampered").unwrap();
+        assert!(matches!(
+            store.standing(&ctx, key, &[], Access::Build),
+            Standing::Restorable(_)
+        ));
+        assert!(matches!(
+            store.explain_descriptor(&ctx, key, &[], false),
+            ExplainAction::Restore(_)
+        ));
+
+        store
+            .remove_object(&ObjectStore::calculate_checksum_bytes(b"beta"))
+            .unwrap();
+        for access in [Access::Build, Access::Inspect] {
+            assert!(
+                matches!(store.standing(&ctx, key, &[], access), Standing::Lost(_)),
+                "{access:?}"
+            );
+        }
+        assert!(matches!(
+            store.explain_descriptor(&ctx, key, &[], false),
+            ExplainAction::Rebuild(RebuildReason::OutputMissing(_))
         ));
     }
 
@@ -647,7 +730,7 @@ mod tests {
         );
 
         // The build path is the one that warms the local store.
-        assert!(consumer.can_restore_descriptor(&ctx, key));
+        assert!(usable(&consumer, &ctx, key, std::slice::from_ref(&out)));
         assert!(consumer.has_descriptor(key));
     }
 }

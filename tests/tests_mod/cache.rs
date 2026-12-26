@@ -813,3 +813,33 @@ fn a_build_without_a_remote_says_nothing_about_pushing() {
     );
     assert!(!text.contains("remote cache"), "{text}");
 }
+
+/// Removing an orphan output is in the `--json` stream. It used to be
+/// reported in prose only, which `--json` silences, so a script could not
+/// learn that the build had deleted a file.
+#[test]
+fn json_build_reports_removed_orphan_outputs() {
+    let temp_dir = setup_test_project();
+    let project_path = temp_dir.path();
+    fs::write(project_path.join("tera.templates/gone.txt.tera"), "hello").unwrap();
+    assert!(run_rsconstruct(project_path, &["build"]).status.success());
+
+    fs::remove_file(project_path.join("tera.templates/gone.txt.tera")).unwrap();
+    fs::write(project_path.join("tera.templates/kept.txt.tera"), "hello").unwrap();
+    let output = run_rsconstruct(project_path, &["--json", "build"]);
+    assert!(output.status.success());
+    let events = crate::common::json_lines(&output.stdout);
+    let orphans = events
+        .iter()
+        .find(|e| e["event"] == "orphan_outputs")
+        .unwrap_or_else(|| panic!("no orphan_outputs event: {events:?}"));
+    assert_eq!(orphans["removed"], serde_json::json!(["gone.txt"]));
+    assert_eq!(orphans["kept_changed"], serde_json::json!([]));
+    assert_eq!(orphans["kept_tracked"], serde_json::json!([]));
+    assert!(!project_path.join("gone.txt").exists());
+
+    // Nothing orphaned, nothing said.
+    let output = run_rsconstruct(project_path, &["--json", "build"]);
+    let events = crate::common::json_lines(&output.stdout);
+    assert!(events.iter().all(|e| e["event"] != "orphan_outputs"));
+}

@@ -7,7 +7,8 @@
 //! explicit product was actually run with.
 
 use crate::common::{
-    make_executable, run_rsconstruct_json_with_env, run_rsconstruct_with_env, write_file,
+    json_lines, make_executable, run_rsconstruct_json_with_env, run_rsconstruct_with_env,
+    write_file,
 };
 use std::fs;
 use std::path::Path;
@@ -410,5 +411,61 @@ sandbox_writable = ["runs.log"]
         fs::read_to_string(root.join("copy.txt")).unwrap(),
         argv_recorded(root),
         "the reader saw what the writer produced"
+    );
+}
+
+/// Every product that ends says so in the `--json` stream. A product whose
+/// dependency failed used to end without an event, so a consumer could not
+/// tell it from one still to come; and the summary now accounts for every
+/// product of the graph.
+#[test]
+fn generic_json_stream_reports_a_blocked_product() {
+    let temp_dir = setup(
+        r#"[processor.explicit.generic.a_reader]
+command = "./read.sh"
+inputs = ["made.txt"]
+output_files = ["copy.txt"]
+
+[processor.explicit.generic.z_writer]
+command = "./fail.sh"
+inputs = ["a.txt"]
+output_files = ["made.txt"]
+"#,
+    );
+    let root = temp_dir.path();
+    write_file(root, "fail.sh", "#!/bin/bash\nexit 3\n");
+    make_executable(&root.join("fail.sh"));
+    write_file(root, "read.sh", "#!/bin/bash\ncp made.txt copy.txt\n");
+    make_executable(&root.join("read.sh"));
+
+    let output = run_rsconstruct_with_env(
+        root,
+        &["--json", "build", "--keep-going", "-j1"],
+        &[("NO_COLOR", "1")],
+    );
+    assert!(!output.status.success());
+    let events = json_lines(&output.stdout);
+    let status_of = |name: &str| -> Vec<String> {
+        events
+            .iter()
+            .filter(|e| e["event"] == "product_complete")
+            .filter(|e| e["processor"].as_str().is_some_and(|p| p.ends_with(name)))
+            .map(|e| e["status"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(status_of("z_writer"), ["failed"], "{events:?}");
+    assert_eq!(status_of("a_reader"), ["blocked"], "{events:?}");
+
+    let summary = events
+        .iter()
+        .find(|e| e["event"] == "build_summary")
+        .expect("a build summary");
+    assert_eq!(summary["failed"], 1, "{summary}");
+    assert_eq!(summary["blocked"], 1, "{summary}");
+    assert_eq!(summary["not_run"], 0, "{summary}");
+    assert_eq!(summary["interrupted"], false, "{summary}");
+    assert_eq!(
+        summary["total"], 3,
+        "tera's product and the two stanzas: {summary}"
     );
 }

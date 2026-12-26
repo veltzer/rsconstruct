@@ -116,7 +116,8 @@ trait implementation away — no executor changes needed.
 
 **Correction (2026-10-06):** the extraction was only half done. The
 executor decided every product a second time, at dispatch, by calling
-`ObjectStore::needs_rebuild_descriptor` directly — so the policy governed
+`ObjectStore::needs_rebuild_descriptor` (since folded into
+`ObjectStore::standing`) directly — so the policy governed
 the printed counts but not what ran, and a non-default policy would have
 been ignored by execution. Now the dispatch-time decision *is* the policy's
 (`prepare_level_work` calls `BuildPolicy::classify`), and

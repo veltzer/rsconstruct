@@ -182,7 +182,17 @@ impl Executor<'_> {
     /// `remove_outputs_never_rebuilt` remove whatever the killed tool left
     /// half-written, along with the outputs of everything else that did not
     /// get to run.
-    pub(super) fn handle_interrupted(ctx: &HandlerContext) {
+    ///
+    /// It did start, so the JSON stream gets its completion event: without
+    /// one a `product_start` was left open for ever.
+    pub(super) fn handle_interrupted(&self, ctx: &HandlerContext) {
+        emit_product_complete(
+            &self.product_display(ctx.product),
+            &ctx.product.processor,
+            ProductStatus::Interrupted,
+            None,
+            None,
+        );
         ctx.shared.attempted.lock().remove(&ctx.id);
     }
 

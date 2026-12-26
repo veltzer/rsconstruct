@@ -81,7 +81,9 @@ fn load_mtime_table(ctx: &BuildContext) -> Result<HashMap<String, MtimeEntry>> {
     let mut stored = HashMap::new();
     for row in table.iter().context("Failed to iterate the mtime cache")? {
         let (key, value) = row.context("Failed to read an mtime cache entry")?;
-        if let Ok(entry) = serde_json::from_slice::<MtimeEntry>(value.value()) {
+        if let Some(entry) =
+            crate::state::decode::<MtimeEntry>(crate::state::Db::Mtime, key.value(), value.value())
+        {
             stored.insert(key.value().to_string(), entry);
         }
     }
@@ -122,12 +124,7 @@ fn get_mtime_db(ctx: &BuildContext) -> Result<std::sync::MutexGuard<'_, Option<r
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if guard.is_none() {
-        let dir = PathBuf::from(".rsconstruct");
-        crate::errors::ctx(
-            fs::create_dir_all(&dir),
-            "Failed to create .rsconstruct directory",
-        )?;
-        let db = crate::db::open(&dir.join("mtime.redb"), "Mtime cache")?;
+        let db = crate::state::open(crate::state::Db::Mtime)?;
         *guard = Some(db);
     }
     Ok(guard)
@@ -451,7 +448,7 @@ pub enum ChecksumPath {
 /// monotonically with the history of every path the project ever had.
 /// Called by `rsconstruct cache trim`.
 pub fn prune_mtime_cache(ctx: &BuildContext) -> Result<usize> {
-    if !PathBuf::from(".rsconstruct").join("mtime.redb").exists() {
+    if !crate::state::Db::Mtime.path().exists() {
         return Ok(0);
     }
 

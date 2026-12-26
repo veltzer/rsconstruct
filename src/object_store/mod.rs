@@ -6,6 +6,8 @@ mod operations;
 mod owners;
 mod restore;
 
+pub use restore::{Access, Standing};
+
 use anyhow::{Context, Result};
 use redb::{Database, TableDefinition};
 use serde::{Deserialize, Serialize};
@@ -201,9 +203,10 @@ fn is_object_checksum(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-const RSBUILD_DIR: &str = ".rsconstruct";
+/// The objects directory inside a state directory: the last component of
+/// [`crate::state::OBJECTS_DIR`], for the test stores rooted elsewhere.
+#[cfg(test)]
 const OBJECTS_DIR: &str = "objects";
-const DB_FILE: &str = "db.redb";
 
 /// Descriptor key → the descriptor, as JSON. See `descriptors.rs`.
 const DESCRIPTORS_TABLE: TableDefinition<&str, &[u8]> = TableDefinition::new("descriptors");
@@ -365,13 +368,8 @@ pub struct ObjectStoreOptions {
 
 impl ObjectStore {
     pub fn new(opts: ObjectStoreOptions) -> Result<Self> {
-        let rsconstruct_dir = PathBuf::from(RSBUILD_DIR);
-        let objects_dir = rsconstruct_dir.join(OBJECTS_DIR);
-        let db_path = rsconstruct_dir.join(DB_FILE);
-
-        fs::create_dir_all(&rsconstruct_dir).context("Failed to create .rsconstruct directory")?;
-
-        let db = crate::db::open(&db_path, "Cache database")?;
+        let objects_dir = PathBuf::from(crate::state::OBJECTS_DIR);
+        let db = crate::state::open(crate::state::Db::Cache)?;
 
         Ok(Self {
             objects_dir,
