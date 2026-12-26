@@ -231,3 +231,106 @@ sandbox_writable = ["invocations.log"]
     let log = fs::read_to_string(project.join("invocations.log")).unwrap();
     assert_eq!(log, "2\n", "one invocation over both files, got {log:?}");
 }
+
+/// The completion events of `build extra` with `toolbin/` on PATH, as
+/// (product, status) in the order they came, and the summary's `not_run`.
+fn completions(project: &Path, extra: &[&str]) -> (Vec<(String, String)>, u64) {
+    let path_env = format!(
+        "{}:{}",
+        project.join("toolbin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = crate::common::rsconstruct_command(project)
+        .args(["--json", "build"])
+        .args(extra)
+        .env("NO_COLOR", "1")
+        .env("PATH", path_env)
+        .output()
+        .expect("run rsconstruct");
+    let events = crate::common::json_lines(&output.stdout);
+    let ended = events
+        .iter()
+        .filter(|event| event["event"] == "product_complete")
+        .map(|event| {
+            let text = |key: &str| event[key].as_str().expect("a string field").to_string();
+            (text("product"), text("status"))
+        })
+        .collect();
+    let summary = events
+        .iter()
+        .find(|event| event["event"] == "build_summary")
+        .expect("a build ends with a summary");
+    (
+        ended,
+        summary["not_run"].as_u64().expect("not_run is a count"),
+    )
+}
+
+/// A build that stops on its first failure lists the products it never
+/// reached, each with a `not_run` completion event, in build order; they
+/// used to be a count in the summary and nothing else. Keeping going, the
+/// same products are `blocked` and none is `not_run`.
+#[test]
+fn products_a_stopped_build_never_reached_are_listed() {
+    let temp_dir = TempDir::new().unwrap();
+    let project = temp_dir.path();
+    write_tool(project, "fail", "exit 1\n");
+    write_tool(project, "copy", "cp \"$1\" \"$2\"\n");
+    fs::write(
+        project.join("rsconstruct.toml"),
+        r#"[build]
+hash_tool_versions = false
+execution_model = "native"
+
+[processor.generator.generic.first]
+command = "fail"
+output_dir = "mid"
+output_extension = "b"
+batch = false
+src_extensions = [".first"]
+src_dirs = ["src"]
+
+[processor.generator.generic.second]
+command = "copy"
+output_dir = "late"
+output_extension = "c"
+batch = false
+src_extensions = [".b"]
+src_dirs = ["mid"]
+
+[processor.generator.generic.third]
+command = "copy"
+output_dir = "last"
+output_extension = "d"
+batch = false
+src_extensions = [".c"]
+src_dirs = ["late"]
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("src/a.first"), "a\n").unwrap();
+
+    let pair = |product: &str, status: &str| (product.to_string(), status.to_string());
+    let (ended, not_run) = completions(project, &["-j", "1"]);
+    assert_eq!(
+        ended,
+        [
+            pair("src/a.first", "failed"),
+            pair("mid/a.b", "not_run"),
+            pair("late/a.c", "not_run"),
+        ]
+    );
+    assert_eq!(not_run, 2);
+
+    let (ended, not_run) = completions(project, &["-j", "1", "-k"]);
+    assert_eq!(
+        ended,
+        [
+            pair("src/a.first", "failed"),
+            pair("mid/a.b", "blocked"),
+            pair("late/a.c", "blocked"),
+        ]
+    );
+    assert_eq!(not_run, 0);
+}

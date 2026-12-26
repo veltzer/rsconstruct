@@ -149,6 +149,9 @@ struct SharedState {
     /// run ends never ran (a failed dependency, an error, Ctrl+C), and its
     /// stale outputs are removed then.
     attempted: Arc<Mutex<HashSet<usize>>>,
+    /// Products that got a completion event, whatever its status. The
+    /// rest are reported as `not_run` when the build is over.
+    ended: Arc<Mutex<HashSet<usize>>>,
     global_current: Arc<AtomicUsize>,
     global_total: usize,
 }

@@ -11,6 +11,28 @@ impl Executor<'_> {
         f(stats.entry(proc_name.to_string()).or_default());
     }
 
+    /// Emit a product's completion event and note that it ended: the one
+    /// way a `product_complete` goes out during a build, so that what never
+    /// ended can be listed when the build is over (see
+    /// `report_products_not_run`).
+    pub(super) fn complete(
+        &self,
+        shared: &SharedState,
+        product: &crate::graph::Product,
+        status: ProductStatus,
+        duration: Option<std::time::Duration>,
+        error: Option<&str>,
+    ) {
+        shared.ended.lock().insert(product.id);
+        emit_product_complete(
+            &self.product_display(product),
+            &product.processor,
+            status,
+            duration,
+            error,
+        );
+    }
+
     /// Everything a product's failure does, and the only place that does
     /// it: whatever went wrong (its inputs could not be read, a restore
     /// failed, its tool failed, its outputs could not be cached) the product
@@ -35,9 +57,9 @@ impl Executor<'_> {
         error: &anyhow::Error,
         duration: Option<std::time::Duration>,
     ) {
-        emit_product_complete(
-            &self.product_display(product),
-            &product.processor,
+        self.complete(
+            shared,
+            product,
             ProductStatus::Failed,
             duration,
             Some(&format!("{error:#}")),
@@ -87,13 +109,7 @@ impl Executor<'_> {
                 self.product_display(product)
             ),
         );
-        emit_product_complete(
-            &self.product_display(product),
-            &product.processor,
-            ProductStatus::Skipped,
-            None,
-            None,
-        );
+        self.complete(shared, product, ProductStatus::Skipped, None, None);
         Self::update_stats(shared, &product.processor, |s| s.skipped += 1);
         Self::inc_global(shared);
     }
@@ -141,13 +157,7 @@ impl Executor<'_> {
                         self.product_display(ctx.product)
                     ),
                 );
-                emit_product_complete(
-                    &self.product_display(ctx.product),
-                    &ctx.product.processor,
-                    ProductStatus::Restored,
-                    None,
-                    None,
-                );
+                self.complete(ctx.shared, ctx.product, ProductStatus::Restored, None, None);
                 let output_count = ctx.product.outputs.len();
                 Self::update_stats(ctx.shared, &ctx.product.processor, |s| {
                     s.restored += 1;
@@ -186,9 +196,9 @@ impl Executor<'_> {
     /// It did start, so the JSON stream gets its completion event: without
     /// one a `product_start` was left open for ever.
     pub(super) fn handle_interrupted(&self, ctx: &HandlerContext) {
-        emit_product_complete(
-            &self.product_display(ctx.product),
-            &ctx.product.processor,
+        self.complete(
+            ctx.shared,
+            ctx.product,
             ProductStatus::Interrupted,
             None,
             None,
@@ -308,9 +318,9 @@ impl Executor<'_> {
 
     /// Emit the success event and count the product as processed.
     fn report_success(&self, ctx: &HandlerContext, duration: Option<std::time::Duration>) {
-        emit_product_complete(
-            &self.product_display(ctx.product),
-            &ctx.product.processor,
+        self.complete(
+            ctx.shared,
+            ctx.product,
             ProductStatus::Success,
             duration,
             None,

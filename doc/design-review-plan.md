@@ -16,12 +16,6 @@ not to do an item stays, with the reason.
 
 ## Follow-ups to the shipped fixes
 
-### `--json` does not cover every command (finding 13)
-
-A build, `watch` and the `clean` commands now report through `--json`. The
-`--json` stream has no event for a product the build never reached: those
-are counted in the summary's `not_run` and not listed one by one.
-
 ### The state directory: what section 5 still asks for (finding 14)
 
 `src/state.rs` owns the layout, the opening of databases and the meaning of

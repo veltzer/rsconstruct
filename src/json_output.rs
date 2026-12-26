@@ -41,6 +41,9 @@ pub enum ProductStatus {
     /// Started, and its tool was stopped by an interrupt before it
     /// finished. It did not fail and will run again in the next build.
     Interrupted,
+    /// Never reached: the build was interrupted or stopped on an error
+    /// before this product's turn came. Reported when the build is over.
+    NotRun,
 }
 
 /// Build event types for JSON output.

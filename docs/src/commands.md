@@ -108,7 +108,8 @@ nothing else. Each object has an `event` field:
   about to run; a product that is skipped or restored has no start event.
 - `product_complete`: `product`, `processor` and `status`, plus
   `duration_ms` when the product ran and `error` when it failed. Every
-  product that ends gets one, and every `product_start` is followed by one.
+  product of the graph gets exactly one, and every `product_start` is
+  followed by one.
   The statuses are:
     - `success`: it ran and its outputs are cached.
     - `skipped`: its outputs were up to date.
@@ -117,11 +118,14 @@ nothing else. Each object has an `event` field:
     - `blocked`: it did not run, because a product it depends on failed.
     - `interrupted`: its tool was stopped by Ctrl+C, SIGTERM or SIGHUP. It
       did not fail and runs again in the next build.
+    - `not_run`: the build never reached it, because it was interrupted or
+      stopped on an error without `--keep-going`. These events come
+      together when the build is over, just before the summary, in build
+      order.
 - `build_summary`: the counts `total`, `success`, `failed`, `blocked`,
   `skipped`, `restored` and `not_run`, the flag `interrupted`,
   `duration_ms`, and `errors` when there are any. `not_run` counts the
-  products the build never reached, because it was interrupted or stopped
-  on an error without `--keep-going`; the six counts other than `total` add
+  products with a `not_run` or `interrupted` completion event; the six counts other than `total` add
   up to `total`.
 - `orphan_outputs`: `removed`, `kept_changed` and `kept_tracked`, three
   lists of paths. Emitted after the summary when the build found outputs no

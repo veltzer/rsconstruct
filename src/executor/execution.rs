@@ -538,6 +538,7 @@ impl Executor<'_> {
             failed_messages: Arc::new(Mutex::new(Vec::new())),
             changed: Arc::new(Mutex::new(Vec::new())),
             attempted: Arc::new(Mutex::new(HashSet::new())),
+            ended: Arc::new(Mutex::new(HashSet::new())),
             global_current: Arc::new(AtomicUsize::new(0)),
             global_total,
         }
@@ -656,6 +657,7 @@ impl Executor<'_> {
         *graph = graph_lock.into_inner();
 
         pb.finish_and_clear();
+        self.report_products_not_run(graph, order, &shared);
         if self.is_interrupted() {
             crate::output::info(&color::yellow("Interrupted, saving progress..."));
         }
@@ -685,6 +687,26 @@ impl Executor<'_> {
         }
         Self::remove_outputs_never_rebuilt(graph, object_store, classification, &shared)?;
         Self::collect_build_stats(shared, keep_going, self.is_interrupted())
+    }
+
+    /// Give every product the build never reached its completion event,
+    /// with the status `not_run`, in build order: the build was
+    /// interrupted, stopped on an error without `--keep-going`, or its
+    /// coordinator failed. They used to be a number in the summary and
+    /// nothing else, so a consumer of the stream knew how many products
+    /// were left and not which.
+    fn report_products_not_run(&self, graph: &BuildGraph, order: &[usize], shared: &SharedState) {
+        let ended = shared.ended.lock();
+        for id in order.iter().filter(|id| !ended.contains(id)) {
+            let product = graph.get_product(*id).expect(errors::INVALID_PRODUCT_ID);
+            json_output::emit_product_complete(
+                &self.product_display(product),
+                &product.processor,
+                json_output::ProductStatus::NotRun,
+                None,
+                None,
+            );
+        }
     }
 
     /// Remove the outputs of every product that was predicted to change but
@@ -2083,9 +2105,9 @@ impl Executor<'_> {
                     // blocked one used to end silently, so a consumer of
                     // the stream could not tell it from one still to come.
                     let product = graph.get_product(*id).expect(errors::INVALID_PRODUCT_ID);
-                    json_output::emit_product_complete(
-                        &self.product_display(product),
-                        &product.processor,
+                    self.complete(
+                        shared,
+                        product,
                         json_output::ProductStatus::Blocked,
                         None,
                         None,
