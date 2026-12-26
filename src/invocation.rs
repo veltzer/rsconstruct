@@ -146,26 +146,43 @@ mod tests {
     /// The declared-tools check goes with the invocation onto a thread the
     /// processor starts itself. Kept in thread-locals it stayed behind on
     /// the worker thread, and such a command ran unchecked and unsandboxed.
+    ///
+    /// The check is asked directly, not through the panic it raises: that
+    /// panic is a `debug_assert!`, which a release build leaves out, so a
+    /// test that waited for it failed under `cargo test --release`.
     #[test]
     fn a_command_on_another_thread_is_still_the_products() {
         crate::runtime_flags::init_for_test();
         let build = BuildContext::new();
         let invocation = Invocation::of_product(&build, Some(vec!["true".into()]), None, None);
-        let run = |program: &'static str| {
+        let undeclared = |program: &'static str| {
             std::thread::scope(|scope| {
                 scope
                     .spawn(|| {
-                        crate::processor::run_command_capture(&invocation, &Command::new(program))
-                            .map(|output| output.status.success())
+                        crate::processor::undeclared_tool(&invocation, &Command::new(program))
                     })
                     .join()
+                    .unwrap()
             })
         };
-        assert!(matches!(run("true"), Ok(Ok(true))));
-        assert!(
-            run("false").is_err(),
-            "an undeclared tool must trip the check on any thread"
+        assert_eq!(undeclared("true"), None);
+        assert_eq!(undeclared("/bin/true"), None);
+        assert_eq!(
+            undeclared("false"),
+            Some("false".to_string()),
+            "an undeclared tool must be seen on any thread"
         );
+        // The declared tool runs from that thread like from any other.
+        let ran = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    crate::processor::run_command_capture(&invocation, &Command::new("true"))
+                        .map(|output| output.status.success())
+                })
+                .join()
+                .unwrap()
+        });
+        assert!(matches!(ran, Ok(true)));
     }
 
     /// A command the user wrote may name any program; one outside a

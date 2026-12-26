@@ -119,21 +119,29 @@ pub fn log_command(cmd: &Command) {
     }
 }
 
+/// The program `cmd` runs, when the running processor did not declare it
+/// as a tool; `None` when it did, or when the invocation is not checked.
+pub fn undeclared_tool(ctx: &Invocation<'_>, cmd: &Command) -> Option<String> {
+    let tools = ctx.declared_tools()?;
+    let program = cmd.get_program().to_string_lossy();
+    let basename = program.rsplit('/').next().unwrap_or(&program);
+    let declared = tools
+        .iter()
+        .any(|t| t.rsplit('/').next().unwrap_or(t) == basename);
+    (!declared).then(|| basename.to_string())
+}
+
 /// In debug builds, check that the program about to run is one the running
 /// processor declared as a tool. Always compiled, no `#[cfg]` fork: only
 /// the *panic* is debug-gated, by `debug_assert!`.
 fn debug_assert_tool_declared(ctx: &Invocation<'_>, cmd: &Command) {
-    if let Some(tools) = ctx.declared_tools() {
-        let program = cmd.get_program().to_string_lossy();
-        let basename = program.rsplit('/').next().unwrap_or(&program);
-        debug_assert!(
-            tools.iter().any(|t| {
-                let t_basename = t.rsplit('/').next().unwrap_or(t);
-                t_basename == basename
-            }),
-            "Processor executed undeclared tool '{basename}'. Declared: {tools:?}",
-        );
-    }
+    let undeclared = undeclared_tool(ctx, cmd);
+    debug_assert!(
+        undeclared.is_none(),
+        "Processor executed undeclared tool '{}'. Declared: {:?}",
+        undeclared.unwrap_or_default(),
+        ctx.declared_tools(),
+    );
 }
 
 /// Wire the child's standard streams: output inherited or captured, stdin
