@@ -2499,7 +2499,7 @@ dependencies = [
 
 [[package]]
 name = "rsconstruct"
-version = "0.9.230"
+version = "0.9.231"
 dependencies = [
  "anstream",
  "anyhow",
