@@ -42,6 +42,7 @@ use std::path::{Path, PathBuf};
 
 use crate::build_context::BuildContext;
 use crate::processor::ProcessorMap;
+use crate::tools::Method;
 
 pub const LOCK_FILE: &str = "rsconstruct.lock";
 /// The file `rsconstruct tool lock` wrote before rsconstruct.lock existed.
@@ -58,7 +59,7 @@ const LOCK_HEADER: &str = "\
 
 /// The registry-backed install methods whose versions the lock records,
 /// besides `binary`.
-const VERSIONED_METHODS: [&str; 3] = ["cargo", "gem", "npm"];
+const VERSIONED_METHODS: [Method; 3] = [Method::Cargo, Method::Gem, Method::Npm];
 
 /// The parsed contents of rsconstruct.lock.
 #[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -116,26 +117,26 @@ impl ToolLock {
         }
     }
 
-    fn versions(&self, method: &str) -> &BTreeMap<String, String> {
+    fn versions(&self, method: Method) -> &BTreeMap<String, String> {
         match method {
-            "cargo" => &self.cargo,
-            "gem" => &self.gem,
-            "npm" => &self.npm,
+            Method::Cargo => &self.cargo,
+            Method::Gem => &self.gem,
+            Method::Npm => &self.npm,
             other => unreachable!("not a versioned lock method: {other}"),
         }
     }
 
-    fn versions_mut(&mut self, method: &str) -> &mut BTreeMap<String, String> {
+    fn versions_mut(&mut self, method: Method) -> &mut BTreeMap<String, String> {
         match method {
-            "cargo" => &mut self.cargo,
-            "gem" => &mut self.gem,
-            "npm" => &mut self.npm,
+            Method::Cargo => &mut self.cargo,
+            Method::Gem => &mut self.gem,
+            Method::Npm => &mut self.npm,
             other => unreachable!("not a versioned lock method: {other}"),
         }
     }
 
     /// The locked version of `name` under the versioned `method`.
-    pub fn version(&self, method: &str, name: &str) -> Option<&String> {
+    pub fn version(&self, method: Method, name: &str) -> Option<&String> {
         self.versions(method).get(name)
     }
 
@@ -144,7 +145,7 @@ impl ToolLock {
     /// Returned unchanged for a method the lock does not version, when the
     /// lock has no entry for it, or when the entry already carries its own
     /// version constraint, which then stands as written.
-    pub fn pinned(&self, method: &str, package: &str) -> String {
+    pub fn pinned(&self, method: Method, package: &str) -> String {
         if !VERSIONED_METHODS.contains(&method) || !is_bare(method, package) {
             return package.to_string();
         }
@@ -152,7 +153,7 @@ impl ToolLock {
             return package.to_string();
         };
         match method {
-            "gem" => format!("{package}:{version}"),
+            Method::Gem => format!("{package}:{version}"),
             _ => format!("{package}@{version}"),
         }
     }
@@ -160,12 +161,12 @@ impl ToolLock {
 
 /// Whether `package` is a bare name the lock can pin, rather than a request
 /// that already says which version it wants (`pkg@1.0`, `rake:13.0`).
-fn is_bare(method: &str, package: &str) -> bool {
+fn is_bare(method: Method, package: &str) -> bool {
     match method {
         // A scoped package starts with '@'; only a later '@' is a version.
-        "npm" => package.rfind('@').is_none_or(|i| i == 0),
-        "gem" => !package.contains(':'),
-        "cargo" => !package.contains('@'),
+        Method::Npm => package.rfind('@').is_none_or(|i| i == 0),
+        Method::Gem => !package.contains(':'),
+        Method::Cargo => !package.contains('@'),
         _ => false,
     }
 }
@@ -173,14 +174,14 @@ fn is_bare(method: &str, package: &str) -> bool {
 /// A cargo, npm or gem request that names its own version (`pkg@1.2.0`,
 /// `@scope/pkg@2.0.0`, `rake:13.0`), split into name and version. None for a
 /// bare name, which the lock pins instead, and for other methods.
-pub fn split_versioned(method: &str, package: &str) -> Option<(String, String)> {
+pub fn split_versioned(method: Method, package: &str) -> Option<(String, String)> {
     let (name, version) = match method {
-        "cargo" => package.split_once('@')?,
-        "npm" => match package.rfind('@') {
+        Method::Cargo => package.split_once('@')?,
+        Method::Npm => match package.rfind('@') {
             Some(i) if i > 0 => (&package[..i], &package[i + 1..]),
             _ => return None,
         },
-        "gem" => package.split_once(':')?,
+        Method::Gem => package.split_once(':')?,
         _ => return None,
     };
     (!name.is_empty() && !version.is_empty()).then(|| (name.to_string(), version.to_string()))
@@ -200,28 +201,28 @@ pub struct Wanted {
     /// config does; they are checked against what is installed all the
     /// same, or a version edited in rsconstruct.toml passed every check
     /// while the old one kept running.
-    pub versioned: BTreeMap<(String, String), String>,
+    pub versioned: BTreeMap<(Method, String), String>,
 }
 
 impl Wanted {
-    fn names(&self, method: &str) -> &BTreeSet<String> {
+    fn names(&self, method: Method) -> &BTreeSet<String> {
         match method {
-            "cargo" => &self.cargo,
-            "gem" => &self.gem,
-            "npm" => &self.npm,
-            "binary" => &self.binary,
+            Method::Cargo => &self.cargo,
+            Method::Gem => &self.gem,
+            Method::Npm => &self.npm,
+            Method::Binary => &self.binary,
             other => unreachable!("not a lock method: {other}"),
         }
     }
 
     /// Record `package` under `method` when the lock can pin it. Returns
     /// whether it was recorded.
-    fn add(&mut self, method: &str, package: &str) -> bool {
+    fn add(&mut self, method: Method, package: &str) -> bool {
         let set = match method {
-            "cargo" => &mut self.cargo,
-            "gem" => &mut self.gem,
-            "npm" => &mut self.npm,
-            "binary" => {
+            Method::Cargo => &mut self.cargo,
+            Method::Gem => &mut self.gem,
+            Method::Npm => &mut self.npm,
+            Method::Binary => {
                 if !crate::tools::binary_is_pinnable(package) {
                     return false;
                 }
@@ -279,13 +280,13 @@ pub fn collect_wanted(
                 continue;
             };
             match method.method {
-                "pip" => {
+                Method::Pip => {
                     let name = crate::config::normalized_distribution_name(method.package);
                     if !uv_owned.contains(&name) {
                         unpinned_python.insert(method.package.to_string());
                     }
                 }
-                "npm" if npm_owned.contains(method.package) => {}
+                Method::Npm if npm_owned.contains(method.package) => {}
                 _ => {
                     wanted.add(method.method, method.package);
                 }
@@ -311,15 +312,15 @@ pub fn collect_wanted(
         )));
     }
     for (method, list) in [
-        ("cargo", &deps.cargo),
-        ("gem", &deps.gem),
-        ("npm", &deps.npm),
+        (Method::Cargo, &deps.cargo),
+        (Method::Gem, &deps.gem),
+        (Method::Npm, &deps.npm),
     ] {
         for package in list {
             if !wanted.add(method, package)
                 && let Some((name, version)) = split_versioned(method, package)
             {
-                wanted.versioned.insert((method.to_string(), name), version);
+                wanted.versioned.insert((method, name), version);
             }
         }
     }
@@ -427,7 +428,7 @@ fn write_lock_file(lock: &ToolLock) -> Result<()> {
 }
 
 /// Lock entries as `(method, name)` pairs.
-type Entries = Vec<(String, String)>;
+type Entries = Vec<(Method, String)>;
 
 /// The entries `wanted` needs that `lock` lacks, and the ones `lock` holds
 /// that nothing needs any more.
@@ -441,13 +442,13 @@ fn diff(lock: &ToolLock, wanted: &Wanted) -> (Entries, Entries) {
             names
                 .iter()
                 .filter(|n| !locked.contains_key(*n))
-                .map(|n| (method.to_string(), n.clone())),
+                .map(|n| (method, n.clone())),
         );
         stale.extend(
             locked
                 .keys()
                 .filter(|n| !names.contains(*n))
-                .map(|n| (method.to_string(), n.clone())),
+                .map(|n| (method, n.clone())),
         );
     }
     missing.extend(
@@ -455,30 +456,30 @@ fn diff(lock: &ToolLock, wanted: &Wanted) -> (Entries, Entries) {
             .binary
             .iter()
             .filter(|n| !lock.binary.contains_key(*n))
-            .map(|n| ("binary".to_string(), n.clone())),
+            .map(|n| (Method::Binary, n.clone())),
     );
     stale.extend(
         lock.binary
             .keys()
             .filter(|n| !wanted.binary.contains(*n))
-            .map(|n| ("binary".to_string(), n.clone())),
+            .map(|n| (Method::Binary, n.clone())),
     );
     (missing, stale)
 }
 
 /// The latest release of `name` in `method`'s registry.
-fn resolve_version(method: &str, name: &str) -> Result<String> {
+fn resolve_version(method: Method, name: &str) -> Result<String> {
     let (url, pointer) = match method {
-        "cargo" => (
+        Method::Cargo => (
             format!("https://crates.io/api/v1/crates/{name}"),
             "/crate/max_stable_version",
         ),
-        "gem" => (
+        Method::Gem => (
             format!("https://rubygems.org/api/v1/versions/{name}/latest.json"),
             "/version",
         ),
         // A scoped name's '/' is part of the package, not a path step.
-        "npm" => (
+        Method::Npm => (
             format!(
                 "https://registry.npmjs.org/{}/latest",
                 name.replace('/', "%2F")
@@ -499,14 +500,14 @@ fn resolve_version(method: &str, name: &str) -> Result<String> {
 fn resolve_into(
     ctx: &BuildContext,
     lock: &mut ToolLock,
-    method: &str,
+    method: Method,
     name: &str,
     verbose: bool,
 ) -> Result<()> {
     if verbose {
         println!("Resolving {method} {name}");
     }
-    if method == "binary" {
+    if method == Method::Binary {
         let pin = crate::tools::lock_binary(ctx, name, verbose)
             .with_context(|| format!("Failed to lock binary {name}"))?;
         lock.binary.insert(name.to_string(), pin);
@@ -620,8 +621,8 @@ impl Synced {
     }
 }
 
-fn entry_label(lock: &ToolLock, method: &str, name: &str) -> String {
-    if method == "binary" {
+fn entry_label(lock: &ToolLock, method: Method, name: &str) -> String {
+    if method == Method::Binary {
         lock.binary
             .get(name)
             .map_or_else(String::new, |p| p.url.clone())
@@ -672,9 +673,9 @@ fn select_entries(wanted: &Wanted, names: &[String]) -> Result<Entries> {
     let mut unknown = Vec::new();
     for name in names {
         let before = targets.len();
-        for method in VERSIONED_METHODS.iter().copied().chain(["binary"]) {
+        for method in VERSIONED_METHODS.iter().copied().chain([Method::Binary]) {
             if wanted.names(method).contains(name) {
-                targets.push((method.to_string(), name.clone()));
+                targets.push((method, name.clone()));
             }
         }
         if targets.len() == before {
@@ -698,7 +699,7 @@ fn rewrite(
     wanted: &Wanted,
     existing: Option<ToolLock>,
     fresh: bool,
-    reresolve: &[(String, String)],
+    reresolve: &[(Method, String)],
     verbose: bool,
 ) -> Result<Synced> {
     let created = existing.is_none();
@@ -708,22 +709,22 @@ fn rewrite(
     } else {
         before.clone()
     };
-    for (method, name) in reresolve {
-        if method == "binary" {
+    for &(method, ref name) in reresolve {
+        if method == Method::Binary {
             lock.binary.remove(name);
         } else {
             lock.versions_mut(method).remove(name);
         }
     }
     let (missing, stale) = diff(&lock, wanted);
-    for (method, name) in &stale {
-        if method == "binary" {
+    for &(method, ref name) in &stale {
+        if method == Method::Binary {
             lock.binary.remove(name);
         } else {
             lock.versions_mut(method).remove(name);
         }
     }
-    for (method, name) in &missing {
+    for &(method, ref name) in &missing {
         resolve_into(ctx, &mut lock, method, name, verbose)?;
     }
     lock.rsconstruct = None;
@@ -751,10 +752,10 @@ fn describe_changes(before: &ToolLock, after: &ToolLock) -> Vec<String> {
             old.version
         ));
     }
-    let methods = VERSIONED_METHODS.iter().copied().chain(["binary"]);
+    let methods = VERSIONED_METHODS.iter().copied().chain([Method::Binary]);
     for method in methods {
         let keys = |l: &ToolLock| -> BTreeSet<String> {
-            if method == "binary" {
+            if method == Method::Binary {
                 l.binary.keys().cloned().collect()
             } else {
                 l.versions(method).keys().cloned().collect()
@@ -785,7 +786,7 @@ fn lock_error(msg: String) -> anyhow::Error {
 /// A locked tool whose installed copy is not the locked one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Mismatch {
-    pub method: String,
+    pub method: Method,
     pub name: String,
     pub locked: String,
     /// What is installed instead, or None when nothing is.
@@ -865,9 +866,9 @@ pub fn binary_version(pin: &BinaryPin) -> Option<String> {
 /// the project's tool directory, and `.deb` binaries by dpkg.
 pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<Mismatch> {
     let mut found = Vec::new();
-    let mut push = |method: &str, name: &str, locked: &str, installed: Option<String>| {
+    let mut push = |method: Method, name: &str, locked: &str, installed: Option<String>| {
         found.push(Mismatch {
-            method: method.to_string(),
+            method,
             name: name.to_string(),
             locked: locked.to_string(),
             installed,
@@ -875,16 +876,16 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
     };
 
     let in_project = crate::tool_store::installed_versions(Path::new("."));
-    let project_version = |method: &str, name: &str| -> Option<String> {
+    let project_version = |method: Method, name: &str| -> Option<String> {
         in_project
-            .get(&(method.to_string(), name.to_string()))
+            .get(&(method, name.to_string()))
             .map(|versions| versions.join(", "))
     };
     // The right version in `pkgs/` is not yet a tool that runs: the build
     // finds tools through `bin/`, and with an entry missing there (a sync
     // that stopped half way, a link removed by hand) the machine's copy of
     // the tool answers instead, at whatever version it has.
-    let judge = |method: &str, name: &str, locked: &str| -> Option<Option<String>> {
+    let judge = |method: Method, name: &str, locked: &str| -> Option<Option<String>> {
         let have = project_version(method, name);
         if have.as_deref() != Some(locked) {
             return Some(have);
@@ -898,7 +899,7 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
             ))
         })
     };
-    for method in ["cargo", "gem", "npm"] {
+    for method in VERSIONED_METHODS {
         for name in wanted.names(method) {
             if let Some(locked) = lock.versions(method).get(name)
                 && let Some(have) = judge(method, name, locked)
@@ -907,7 +908,7 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
             }
         }
     }
-    for ((method, name), version) in &wanted.versioned {
+    for (&(method, ref name), version) in &wanted.versioned {
         if let Some(have) = judge(method, name, version) {
             push(method, name, version, have);
         }
@@ -921,7 +922,7 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
                 (version.clone(), installed_deb_version(ctx, package))
             }
             _ => match binary_version(pin) {
-                Some(version) => match judge("binary", name, &version) {
+                Some(version) => match judge(Method::Binary, name, &version) {
                     Some(have) => (version, have),
                     None => continue,
                 },
@@ -929,7 +930,7 @@ pub fn mismatches(ctx: &BuildContext, lock: &ToolLock, wanted: &Wanted) -> Vec<M
             },
         };
         if have.as_ref() != Some(&locked) {
-            push("binary", name, &locked, have);
+            push(Method::Binary, name, &locked, have);
         }
     }
     found
@@ -1508,9 +1509,12 @@ mod tests {
     #[test]
     fn pinned_formats_each_package_manager() {
         let lock = sample_lock();
-        assert_eq!(lock.pinned("cargo", "cargo-deny"), "cargo-deny@0.18.3");
-        assert_eq!(lock.pinned("npm", "@scope/tool"), "@scope/tool@2.0.0");
-        assert_eq!(lock.pinned("gem", "mdl"), "mdl:0.13.0");
+        assert_eq!(
+            lock.pinned(Method::Cargo, "cargo-deny"),
+            "cargo-deny@0.18.3"
+        );
+        assert_eq!(lock.pinned(Method::Npm, "@scope/tool"), "@scope/tool@2.0.0");
+        assert_eq!(lock.pinned(Method::Gem, "mdl"), "mdl:0.13.0");
     }
 
     /// Unlocked names, explicit constraints and unversioned methods pass
@@ -1519,21 +1523,24 @@ mod tests {
     #[test]
     fn pinned_leaves_other_requests_alone() {
         let lock = sample_lock();
-        assert_eq!(lock.pinned("cargo", "cargo-nextest"), "cargo-nextest");
-        assert_eq!(lock.pinned("cargo", "cargo-deny@0.1.0"), "cargo-deny@0.1.0");
-        assert_eq!(lock.pinned("pip", "ruff"), "ruff");
-        assert_eq!(lock.pinned("apt", "ruff"), "ruff");
+        assert_eq!(lock.pinned(Method::Cargo, "cargo-nextest"), "cargo-nextest");
+        assert_eq!(
+            lock.pinned(Method::Cargo, "cargo-deny@0.1.0"),
+            "cargo-deny@0.1.0"
+        );
+        assert_eq!(lock.pinned(Method::Pip, "ruff"), "ruff");
+        assert_eq!(lock.pinned(Method::Apt, "ruff"), "ruff");
     }
 
     #[test]
     fn wanted_skips_constrained_and_unlocked_entries() {
         let mut wanted = Wanted::default();
-        assert!(!wanted.add("pip", "ruff"));
-        assert!(wanted.add("npm", "@scope/tool"));
-        assert!(!wanted.add("npm", "@scope/tool@1.0.0"));
-        assert!(!wanted.add("apt", "aspell"));
-        assert!(!wanted.add("binary", "google-chrome-stable"));
-        assert!(wanted.add("binary", "rumdl"));
+        assert!(!wanted.add(Method::Pip, "ruff"));
+        assert!(wanted.add(Method::Npm, "@scope/tool"));
+        assert!(!wanted.add(Method::Npm, "@scope/tool@1.0.0"));
+        assert!(!wanted.add(Method::Apt, "aspell"));
+        assert!(!wanted.add(Method::Binary, "google-chrome-stable"));
+        assert!(wanted.add(Method::Binary, "rumdl"));
         assert_eq!(wanted.npm.len(), 1);
         assert_eq!(wanted.binary.len(), 1);
     }
@@ -1542,14 +1549,11 @@ mod tests {
     fn diff_reports_missing_and_stale_entries() {
         let lock = sample_lock();
         let mut wanted = Wanted::default();
-        wanted.add("cargo", "cargo-deny");
-        wanted.add("cargo", "cargo-nextest");
-        wanted.add("binary", "rumdl");
+        wanted.add(Method::Cargo, "cargo-deny");
+        wanted.add(Method::Cargo, "cargo-nextest");
+        wanted.add(Method::Binary, "rumdl");
         let (missing, stale) = diff(&lock, &wanted);
-        assert_eq!(
-            missing,
-            vec![("cargo".to_string(), "cargo-nextest".to_string())]
-        );
+        assert_eq!(missing, vec![(Method::Cargo, "cargo-nextest".to_string())]);
         let stale: Vec<String> = stale.iter().map(|(m, n)| format!("{m} {n}")).collect();
         assert_eq!(stale, vec!["gem mdl", "npm @scope/tool"]);
     }
@@ -1560,8 +1564,8 @@ mod tests {
     #[test]
     fn select_entries_matches_names_across_methods() {
         let mut wanted = Wanted::default();
-        wanted.add("cargo", "oxlint");
-        wanted.add("binary", "oxlint");
+        wanted.add(Method::Cargo, "oxlint");
+        wanted.add(Method::Binary, "oxlint");
         let names = |list: &[&str]| list.iter().map(ToString::to_string).collect::<Vec<_>>();
 
         let targets = select_entries(&wanted, &names(&["oxlint"])).unwrap();
@@ -1598,20 +1602,20 @@ mod tests {
 
     #[test]
     fn split_versioned_takes_explicit_versions_only() {
-        let split = |m: &str, p: &str| split_versioned(m, p);
+        let split = |m: Method, p: &str| split_versioned(m, p);
         let pair = |n: &str, v: &str| Some((n.to_string(), v.to_string()));
         assert_eq!(
-            split("cargo", "cargo-deny@0.18.3"),
+            split(Method::Cargo, "cargo-deny@0.18.3"),
             pair("cargo-deny", "0.18.3")
         );
         assert_eq!(
-            split("npm", "@scope/tool@2.0.0"),
+            split(Method::Npm, "@scope/tool@2.0.0"),
             pair("@scope/tool", "2.0.0")
         );
-        assert_eq!(split("gem", "rake:13.0"), pair("rake", "13.0"));
-        assert_eq!(split("npm", "@scope/tool"), None);
-        assert_eq!(split("cargo", "cargo-deny"), None);
-        assert_eq!(split("pip", "ruff==0.1"), None);
+        assert_eq!(split(Method::Gem, "rake:13.0"), pair("rake", "13.0"));
+        assert_eq!(split(Method::Npm, "@scope/tool"), None);
+        assert_eq!(split(Method::Cargo, "cargo-deny"), None);
+        assert_eq!(split(Method::Pip, "ruff==0.1"), None);
     }
 
     /// A non-`.deb` binary is recorded by its executable's hash; a `.deb`
@@ -1690,7 +1694,7 @@ mod tests {
         .unwrap();
         let wanted = collect_wanted(&processors, &|p| p == ruff, &deps, tmp.path()).unwrap();
         let mut expected = Wanted::default();
-        expected.add("binary", "uv");
+        expected.add(Method::Binary, "uv");
         assert_eq!(wanted, expected);
     }
 
@@ -1711,7 +1715,7 @@ mod tests {
         let processors = crate::builder::create_all_default_processors().unwrap();
         let with_node = || {
             let mut want = Wanted::default();
-            want.add("binary", "node");
+            want.add(Method::Binary, "node");
             want
         };
 
@@ -1737,7 +1741,7 @@ mod tests {
         };
         let wanted = collect_wanted(&processors, &|_| false, &deps, tmp.path()).unwrap();
         let mut expected = with_node();
-        expected.add("npm", "eslint");
+        expected.add(Method::Npm, "eslint");
         assert_eq!(wanted, expected);
     }
 }

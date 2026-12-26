@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "ruff", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "ruff")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "ruff")),
+    project: Some(crate::tools::InstallMethod::pip("ruff")),
+    machine: Some(crate::tools::InstallMethod::pip("ruff")),
     alternatives: &[], prefer: None, sandbox_writable: &[".ruff_cache"], needs_network: false,
 } }

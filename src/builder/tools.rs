@@ -7,6 +7,7 @@ use crate::color;
 use crate::json_output;
 use crate::tables;
 use crate::tool_lock;
+use crate::tools::Method;
 use anyhow::{Context, Result};
 use std::fmt::Write as FmtWrite;
 use std::io::Write;
@@ -195,7 +196,7 @@ fn lock_for_install(
     verbose: bool,
 ) -> Result<(
     tool_lock::ToolLock,
-    std::collections::BTreeSet<(String, String)>,
+    std::collections::BTreeSet<(Method, String)>,
 )> {
     let mode = tool_lock::LockMode::for_environment();
     let synced = tool_lock::sync(ctx, wanted, mode, verbose)?;
@@ -203,7 +204,7 @@ fn lock_for_install(
     let in_ci = mode == tool_lock::LockMode::Locked;
     let mut drift = std::collections::BTreeSet::new();
     for m in tool_lock::mismatches(ctx, &synced.lock, wanted) {
-        if m.method != "binary" || crate::tools::binary_is_repo_local(&m.name) {
+        if m.method != Method::Binary || crate::tools::binary_is_repo_local(&m.name) {
             continue;
         }
         if in_ci {
@@ -226,7 +227,7 @@ struct ProjectTools {
 
 impl ProjectTools {
     /// Whether the tool directory installs `package` for `method`.
-    fn covers(&self, method: &str, package: &str) -> bool {
+    fn covers(&self, method: Method, package: &str) -> bool {
         self.packages
             .iter()
             .any(|p| p.method == method && p.name == package)
@@ -235,7 +236,7 @@ impl ProjectTools {
     /// The tool directory with `only`, `(method, package)` pairs, added to
     /// what it already holds and nothing else installed or removed: `tool
     /// install project NAME` (see `tool_store::only_selected`).
-    fn with_only(self, only: &[(&str, &str)]) -> Self {
+    fn with_only(self, only: &[(Method, &str)]) -> Self {
         let root = std::path::Path::new(".");
         let packages = crate::tool_store::only_selected(root, &self.packages, only);
         let plan = crate::tool_store::plan(root, &packages);
@@ -254,9 +255,9 @@ fn project_tools(
     use crate::tool_store::Package;
     let mut packages = std::collections::BTreeSet::new();
     for (method, names) in [
-        ("cargo", &wanted.cargo),
-        ("gem", &wanted.gem),
-        ("npm", &wanted.npm),
+        (Method::Cargo, &wanted.cargo),
+        (Method::Gem, &wanted.gem),
+        (Method::Npm, &wanted.npm),
     ] {
         for name in names {
             let version = lock.version(method, name).with_context(|| {
@@ -279,13 +280,13 @@ fn project_tools(
                     tool_lock::LOCK_FILE
                 )
             })?;
-        packages.insert(Package::new("binary", name, &version));
+        packages.insert(Package::new(Method::Binary, name, &version));
     }
     let deps = &builder.config.dependencies;
     for (method, list) in [
-        ("cargo", &deps.cargo),
-        ("gem", &deps.gem),
-        ("npm", &deps.npm),
+        (Method::Cargo, &deps.cargo),
+        (Method::Gem, &deps.gem),
+        (Method::Npm, &deps.npm),
     ] {
         for request in list {
             if let Some((name, version)) = tool_lock::split_versioned(method, request) {
@@ -346,14 +347,14 @@ fn apply_project_tools(
     };
     // Asked once per method however many packages it has: each answer is a
     // subprocess.
-    let abis: std::cell::RefCell<std::collections::BTreeMap<String, Option<String>>> =
+    let abis: std::cell::RefCell<std::collections::BTreeMap<Method, Option<String>>> =
         std::cell::RefCell::default();
-    let runtime = |method: &str| -> Result<Option<String>> {
-        if let Some(known) = abis.borrow().get(method) {
+    let runtime = |method: Method| -> Result<Option<String>> {
+        if let Some(known) = abis.borrow().get(&method) {
             return Ok(known.clone());
         }
         let abi = crate::tools::runtime_abi(method)?;
-        abis.borrow_mut().insert(method.to_string(), abi.clone());
+        abis.borrow_mut().insert(method, abi.clone());
         Ok(abi)
     };
     crate::tool_store::sync(
@@ -909,7 +910,7 @@ struct InstallFlags {
 /// one downloads a recorded URL and must match its recorded SHA-256.
 /// Checked before anything is installed, so a refused run changes nothing.
 fn refuse_unpinned_binaries(
-    groups: &[(&str, Vec<String>)],
+    groups: &[(Method, Vec<String>)],
     ctx: &crate::tools::InstallCtx,
 ) -> Result<()> {
     if ctx.allow_unpinned {
@@ -917,7 +918,7 @@ fn refuse_unpinned_binaries(
     }
     let unpinned: Vec<&str> = groups
         .iter()
-        .filter(|(method, _)| *method == "binary")
+        .filter(|(method, _)| *method == Method::Binary)
         .flat_map(|(_, packages)| packages.iter().map(String::as_str))
         .filter(|package| !ctx.binary_pins.contains_key(*package))
         .collect();
@@ -934,17 +935,29 @@ fn refuse_unpinned_binaries(
 /// The order machine installs run in, by method. Fixed and load-bearing:
 /// system packages go first, because language packages (pip, gem, npm)
 /// often build native extensions that link against them.
-const MACHINE_METHOD_ORDER: &[&str] = &[
-    "apt", "dnf", "pacman", "snap", "pip", "npm", "cargo", "gem", "binary",
+const MACHINE_METHOD_ORDER: &[Method] = &[
+    Method::Apt,
+    Method::Dnf,
+    Method::Pacman,
+    Method::Snap,
+    Method::Pip,
+    Method::Npm,
+    Method::Cargo,
+    Method::Gem,
+    Method::Binary,
 ];
 
 /// The install method for `[dependencies]` system packages: the first
 /// system package manager found on this machine.
-fn system_package_method() -> Option<&'static str> {
-    [("apt-get", "apt"), ("dnf", "dnf"), ("pacman", "pacman")]
-        .into_iter()
-        .find(|(program, _)| which::which(program).is_ok())
-        .map(|(_, method)| method)
+fn system_package_method() -> Option<Method> {
+    [
+        ("apt-get", Method::Apt),
+        ("dnf", Method::Dnf),
+        ("pacman", Method::Pacman),
+    ]
+    .into_iter()
+    .find(|(program, _)| which::which(program).is_ok())
+    .map(|(_, method)| method)
 }
 
 /// A tool error, reported with the tool-error exit code.
@@ -968,9 +981,9 @@ fn go_ahead(flags: &InstallFlags) -> Result<bool> {
 
 /// Run each `(method, packages)` group with `tools::run`, reporting each.
 /// Returns whether one failed; the rest still run.
-fn run_install_groups(groups: &[(&str, Vec<String>)], ctx: &crate::tools::InstallCtx) -> bool {
+fn run_install_groups(groups: &[(Method, Vec<String>)], ctx: &crate::tools::InstallCtx) -> bool {
     let mut any_failed = false;
-    for (method, packages) in groups {
+    for &(method, ref packages) in groups {
         let packages_ref: Vec<&str> = packages.iter().map(String::as_str).collect();
         match crate::tools::run(method, &packages_ref, ctx) {
             Ok(()) => println!("{} [{method}] {}", color::green("✓"), packages.join(", ")),
@@ -993,15 +1006,16 @@ fn run_install_groups(groups: &[(&str, Vec<String>)], ctx: &crate::tools::Instal
 }
 
 /// Print each `(method, packages)` group with the commands it will run.
-fn print_install_groups(groups: &[(&str, Vec<String>)], ctx: &crate::tools::InstallCtx) {
-    for (method, packages) in groups {
+fn print_install_groups(groups: &[(Method, Vec<String>)], ctx: &crate::tools::InstallCtx) {
+    let eatmydata = ctx.eatmydata();
+    for &(method, ref packages) in groups {
         let packages_ref: Vec<&str> = packages.iter().map(String::as_str).collect();
         println!(
             "  {} {}",
             color::bold(&format!("[{method}]")),
             packages.join(", ")
         );
-        for argv in crate::tools::describe(method, &packages_ref, &ctx.binary_pins) {
+        for argv in crate::tools::describe(method, &packages_ref, &ctx.binary_pins, eatmydata) {
             println!("       {}", color::dim(&argv.join(" ")));
         }
     }
@@ -1052,7 +1066,7 @@ fn missing_project_machine_tools(
     processors: &crate::processor::ProcessorMap,
     is_enabled: &dyn Fn(&str) -> bool,
     builder: &Builder,
-    drift: &std::collections::BTreeSet<(String, String)>,
+    drift: &std::collections::BTreeSet<(Method, String)>,
 ) -> Vec<&'static crate::tools::InstallMethod> {
     let mut missing = Vec::new();
     // The tools of the enabled processors. A stanza with `enabled =
@@ -1100,7 +1114,7 @@ fn missing_project_machine_tools(
         // Present on PATH counts as installed, unless it was found at
         // a version other than the locked one that may be replaced (see
         // `lock_for_install`).
-        let drifted = drift.contains(&(method.method.to_string(), method.package.to_string()));
+        let drifted = drift.contains(&(method.method, method.package.to_string()));
         if which::which(tool).is_err() || drifted {
             missing.push(method);
         }
@@ -1113,7 +1127,7 @@ fn refuse_project_venv_pip(missing: &[&crate::tools::InstallMethod]) -> Result<(
     let root = std::path::Path::new(".");
     // A machine install never goes into the project's own venv, which is
     // uv's (see `tool install project`).
-    if missing.iter().any(|m| m.method == "pip")
+    if missing.iter().any(|m| m.method == Method::Pip)
         && let Ok(pip) = which::which("pip")
         && let (Ok(pip), Ok(here)) = (pip.canonicalize(), root.canonicalize())
         && pip.starts_with(&here)
@@ -1190,7 +1204,7 @@ fn install_machine(
 
     // Grouped by method, each package at its locked version when the
     // project's lock has one, in the fixed machine order.
-    let mut by_method: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut by_method: BTreeMap<Method, Vec<String>> = BTreeMap::new();
     if !system_packages.is_empty() {
         let method = system_package_method().ok_or_else(|| {
             anyhow::anyhow!(
@@ -1218,7 +1232,7 @@ fn install_machine(
         );
         return Ok(());
     }
-    let groups: Vec<(&str, Vec<String>)> = MACHINE_METHOD_ORDER
+    let groups: Vec<(Method, Vec<String>)> = MACHINE_METHOD_ORDER
         .iter()
         .filter_map(|m| by_method.remove(m).map(|packages| (*m, packages)))
         .collect();
@@ -1247,7 +1261,7 @@ fn plan_named_tool(
     name: &str,
     root: &std::path::Path,
     tool_dir: &mut Option<ProjectTools>,
-    groups: &mut Vec<(&'static str, Vec<String>)>,
+    groups: &mut Vec<(Method, Vec<String>)>,
 ) -> Result<()> {
     let info = crate::tools::tool_info(name)
         .ok_or_else(|| tool_error(format!("Unknown tool '{name}'")))?;
@@ -1257,7 +1271,7 @@ fn plan_named_tool(
              `rsconstruct tool install machine {name}`"
         ))
     })?;
-    if method.method == "pip" {
+    if method.method == Method::Pip {
         let wanted_name = crate::config::normalized_distribution_name(method.package);
         let pinned = crate::config::python_deps(root)?
             .iter()
@@ -1269,7 +1283,7 @@ fn plan_named_tool(
                 method.package, method.package
             )));
         }
-        groups.push(("uv-sync", vec![method.package.to_string()]));
+        groups.push((Method::UvSync, vec![method.package.to_string()]));
         *tool_dir = None;
     } else {
         let dir = tool_dir.take().expect("set above");
@@ -1282,8 +1296,8 @@ fn plan_named_tool(
         }
         // An npm package runs on the project's node, so node stays.
         let mut only = vec![(method.method, method.package)];
-        if method.method == "npm" && dir.covers("binary", "node") {
-            only.push(("binary", "node"));
+        if method.method == Method::Npm && dir.covers(Method::Binary, "node") {
+            only.push((Method::Binary, "node"));
         }
         *tool_dir = Some(dir.with_only(&only));
     }
@@ -1294,12 +1308,12 @@ fn plan_named_tool(
 fn plan_environments(
     root: &std::path::Path,
     deps: &crate::config::DependenciesConfig,
-    groups: &mut Vec<(&'static str, Vec<String>)>,
+    groups: &mut Vec<(Method, Vec<String>)>,
     up_to_date: &mut Vec<String>,
 ) -> Result<()> {
     // uv audits the whole set itself in one pass, so it always runs.
     if crate::config::has_python_deps(root)? {
-        groups.push(("uv-sync", vec!["uv.lock".to_string()]));
+        groups.push((Method::UvSync, vec!["uv.lock".to_string()]));
     }
     // package.json declares the names, and in package-lock mode `npm
     // ci` installs exactly the pinned closure into ./node_modules.
@@ -1315,13 +1329,13 @@ fn plan_environments(
                     let installed = crate::config::installed_node_package_version(root, name);
                     installed.is_some() && installed == pins.get(name).cloned()
                 });
-                ("npm-ci", current)
+                (Method::NpmCi, current)
             }
             crate::config::NpmSource::PackageJson => {
                 let current = node_deps.iter().all(|name| {
                     crate::config::installed_node_package_version(root, name).is_some()
                 });
-                ("npm-install", current)
+                (Method::NpmInstall, current)
             }
         };
         if current {
@@ -1334,7 +1348,7 @@ fn plan_environments(
 }
 
 /// An installer the project does not lock must already be on the machine.
-fn require_unlocked_installers(installers: &[(&str, &str)], only: &[(&str, &str)]) -> Result<()> {
+fn require_unlocked_installers(installers: &[(&str, &str)], only: &[(Method, &str)]) -> Result<()> {
     for (package, program) in installers {
         if only.iter().any(|(_, locked)| locked == package) {
             continue;
@@ -1404,7 +1418,7 @@ fn install_project(
     let mut tool_dir = Some(project_tools(builder, &wanted, &lock)?);
     // The project's own package sets, each installed by its package manager
     // from its lockfile; the names are for display only.
-    let mut groups: Vec<(&str, Vec<String>)> = Vec::new();
+    let mut groups: Vec<(Method, Vec<String>)> = Vec::new();
     let mut up_to_date: Vec<String> = Vec::new();
 
     if let Some(name) = name {
@@ -1416,11 +1430,11 @@ fn install_project(
     // The installers the steps below run are release binaries in the
     // project's tool directory: uv for `uv sync`, and node, whose npm runs
     // `npm ci` and installs the npm packages. Those go in ahead of the rest.
-    let needs_uv = groups.iter().any(|(method, _)| *method == "uv-sync");
-    let needs_node = groups.iter().any(|(method, _)| *method != "uv-sync")
+    let needs_uv = groups.iter().any(|(method, _)| *method == Method::UvSync);
+    let needs_node = groups.iter().any(|(method, _)| *method != Method::UvSync)
         || tool_dir
             .as_ref()
-            .is_some_and(|d| d.plan.missing.iter().any(|p| p.method == "npm"));
+            .is_some_and(|d| d.plan.missing.iter().any(|p| p.method == Method::Npm));
     // (binary package, the program run from it)
     let installers: Vec<(&str, &str)> = [("uv", "uv", needs_uv), ("node", "npm", needs_node)]
         .into_iter()
@@ -1428,10 +1442,10 @@ fn install_project(
         .map(|(package, program, _)| (package, program))
         .collect();
     let all_tools = project_tools(builder, &wanted, &lock)?;
-    let only: Vec<(&str, &str)> = installers
+    let only: Vec<(Method, &str)> = installers
         .iter()
-        .filter(|(package, _)| all_tools.covers("binary", package))
-        .map(|(package, _)| ("binary", *package))
+        .filter(|(package, _)| all_tools.covers(Method::Binary, package))
+        .map(|(package, _)| (Method::Binary, *package))
         .collect();
     let installer_dir = (!only.is_empty()).then(|| all_tools.with_only(&only));
     // An installer the project does not lock is a machine install; this
@@ -1692,13 +1706,13 @@ mod dpkg_status_tests {
             allow_unpinned,
         };
         let pinned_only = [
-            ("apt", vec!["curl".to_string()]),
-            ("binary", vec!["taplo".to_string()]),
+            (crate::tools::Method::Apt, vec!["curl".to_string()]),
+            (crate::tools::Method::Binary, vec!["taplo".to_string()]),
         ];
         refuse_unpinned_binaries(&pinned_only, &ctx(false)).unwrap();
 
         let mixed = [(
-            "binary",
+            crate::tools::Method::Binary,
             vec![
                 "taplo".to_string(),
                 "hadolint".to_string(),

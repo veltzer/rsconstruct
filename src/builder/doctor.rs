@@ -1,5 +1,6 @@
 use super::{Builder, sorted_keys};
 use crate::color;
+use crate::tools::Method;
 use anyhow::Result;
 use serde::Serialize;
 use std::process::Command;
@@ -242,14 +243,14 @@ impl Builder {
         // Whether each is at its locked version is `tool check`'s job.
         let in_project = crate::tool_store::installed_versions(root);
         for (method, list) in [
-            ("cargo", &deps.cargo),
-            ("gem", &deps.gem),
-            ("npm", &deps.npm),
+            (Method::Cargo, &deps.cargo),
+            (Method::Gem, &deps.gem),
+            (Method::Npm, &deps.npm),
         ] {
             for pkg in list {
                 let name = crate::tool_lock::split_versioned(method, pkg)
                     .map_or_else(|| pkg.clone(), |(name, _)| name);
-                if in_project.contains_key(&(method.to_string(), name)) {
+                if in_project.contains_key(&(method, name)) {
                     report.ok(format!("{pkg} ({method})"), "dependency", None);
                 } else {
                     report.missing_dependency(
@@ -257,7 +258,7 @@ impl Builder {
                             "{pkg} not installed in {}",
                             crate::tool_store::REPO_TOOLS_DIR
                         ),
-                        method,
+                        method.as_str(),
                         PROJECT,
                     );
                 }

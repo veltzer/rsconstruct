@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "jslint", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "jslint")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "jslint")),
+    project: Some(crate::tools::InstallMethod::npm("jslint")),
+    machine: Some(crate::tools::InstallMethod::npm("jslint")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

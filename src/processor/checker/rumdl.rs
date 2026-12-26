@@ -48,9 +48,9 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "rumdl", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "rumdl")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "rumdl")),
-    alternatives: &[crate::tools::InstallMethod::new("cargo", "rumdl")],
+    project: Some(crate::tools::InstallMethod::binary("rumdl")),
+    machine: Some(crate::tools::InstallMethod::binary("rumdl")),
+    alternatives: &[crate::tools::InstallMethod::cargo("rumdl")],
     prefer: None,
     sandbox_writable: &[".rumdl_cache"],
     needs_network: false,

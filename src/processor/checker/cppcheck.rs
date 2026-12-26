@@ -35,6 +35,6 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 inventory::submit! { crate::tools::ToolInfo {
     name: "cppcheck", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "cppcheck")),
+    machine: Some(crate::tools::InstallMethod::apt("cppcheck")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

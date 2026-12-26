@@ -87,12 +87,12 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 inventory::submit! { crate::tools::ToolInfo {
     name: "libreoffice", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "libreoffice")),
+    machine: Some(crate::tools::InstallMethod::apt("libreoffice")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "flock", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "util-linux")),
+    machine: Some(crate::tools::InstallMethod::apt("util-linux")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

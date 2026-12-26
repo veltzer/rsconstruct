@@ -140,9 +140,9 @@ inventory::submit! {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "tectonic", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "tectonic")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "tectonic")),
-    alternatives: &[crate::tools::InstallMethod::new("cargo", "tectonic")],
+    project: Some(crate::tools::InstallMethod::binary("tectonic")),
+    machine: Some(crate::tools::InstallMethod::binary("tectonic")),
+    alternatives: &[crate::tools::InstallMethod::cargo("tectonic")],
     prefer: None,
     sandbox_writable: &[],
     // tectonic downloads the TeX files a document needs on first use.

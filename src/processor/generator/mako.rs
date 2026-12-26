@@ -159,7 +159,7 @@ inventory::submit! {
 // importable", and installing it installs the library.
 inventory::submit! { crate::tools::ToolInfo {
     name: "mako-render", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "mako")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "mako")),
+    project: Some(crate::tools::InstallMethod::pip("mako")),
+    machine: Some(crate::tools::InstallMethod::pip("mako")),
     alternatives: &[], prefer: None, sandbox_writable: &["**/__pycache__"], needs_network: false,
 } }

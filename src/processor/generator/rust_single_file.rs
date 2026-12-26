@@ -170,6 +170,6 @@ inventory::submit! {
 inventory::submit! { crate::tools::ToolInfo {
     name: "rustc", runtime: "rust",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "rustup")),
+    machine: Some(crate::tools::InstallMethod::apt("rustup")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

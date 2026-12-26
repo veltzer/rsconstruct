@@ -16,6 +16,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+
+use crate::tools::Method;
 use std::time::{Duration, SystemTime};
 
 /// What a download of a release asset showed: the binary it is for and
@@ -320,7 +322,7 @@ fn add_projects_under(refs: &mut References, dir: &Path) -> Result<()> {
 }
 
 /// The store entry name of a package.
-fn store_name(method: &str, name: &str, version: &str) -> String {
+fn store_name(method: Method, name: &str, version: &str) -> String {
     let key = crate::tool_store::Package::new(method, name, version).key();
     format!("{method}/{key}")
 }
@@ -328,14 +330,14 @@ fn store_name(method: &str, name: &str, version: &str) -> String {
 fn add_project(refs: &mut References, project: &Path) -> Result<()> {
     for ((method, name), versions) in crate::tool_store::installed_versions(project) {
         for version in versions {
-            refs.store.insert(store_name(&method, &name, &version));
+            refs.store.insert(store_name(method, &name, &version));
         }
     }
     let lock = crate::tool_lock::read_lock_at(&project.join(crate::tool_lock::LOCK_FILE))?;
     for (method, versions) in [
-        ("cargo", &lock.cargo),
-        ("gem", &lock.gem),
-        ("npm", &lock.npm),
+        (Method::Cargo, &lock.cargo),
+        (Method::Gem, &lock.gem),
+        (Method::Npm, &lock.npm),
     ] {
         for (name, version) in versions {
             refs.store.insert(store_name(method, name, version));
@@ -343,7 +345,8 @@ fn add_project(refs: &mut References, project: &Path) -> Result<()> {
     }
     for (name, pin) in &lock.binary {
         if let Some(version) = crate::tool_lock::binary_version(pin) {
-            refs.store.insert(store_name("binary", name, &version));
+            refs.store
+                .insert(store_name(Method::Binary, name, &version));
         }
         refs.urls.insert(pin.url.clone());
     }
@@ -431,7 +434,7 @@ fn is_installed_archive(entry: &Entry, store: &Path) -> Result<bool> {
         return Ok(false);
     };
     Ok(store
-        .join(store_name("binary", &record.name, &version))
+        .join(store_name(Method::Binary, &record.name, &version))
         .is_dir())
 }
 

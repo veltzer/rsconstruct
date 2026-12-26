@@ -5,10 +5,86 @@
 //! This is the data and the mechanics of "what tools exist and how do we
 //! install them", which `builder/tools.rs` orchestrates on top of.
 
+/// How a package is installed: a package manager, or one of the fixed
+/// commands that install a project's own package set.
+///
+/// The variants are in the alphabetical order of their names, so the
+/// derived `Ord` sorts a map keyed by method the way its names sort.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Method {
+    Apt,
+    /// A release binary downloaded from its project (see `binary_recipe`).
+    Binary,
+    Cargo,
+    Dnf,
+    Gem,
+    /// Nothing rsconstruct can run: the user installs it by hand.
+    Manual,
+    Npm,
+    /// `npm ci`: the project's package.json at its package-lock.json.
+    NpmCi,
+    /// `npm install`: the project's package.json, with no lockfile.
+    NpmInstall,
+    Pacman,
+    Pip,
+    Snap,
+    /// `uv sync`: the project's pyproject.toml at its uv.lock.
+    UvSync,
+}
+
+impl Method {
+    /// Every method, in order.
+    pub const ALL: [Self; 13] = [
+        Self::Apt,
+        Self::Binary,
+        Self::Cargo,
+        Self::Dnf,
+        Self::Gem,
+        Self::Manual,
+        Self::Npm,
+        Self::NpmCi,
+        Self::NpmInstall,
+        Self::Pacman,
+        Self::Pip,
+        Self::Snap,
+        Self::UvSync,
+    ];
+
+    /// The method's name: what `tool list` prints, and the name of its
+    /// directory in a project's tool directory and in the tool store.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Apt => "apt",
+            Self::Binary => "binary",
+            Self::Cargo => "cargo",
+            Self::Dnf => "dnf",
+            Self::Gem => "gem",
+            Self::Manual => "manual",
+            Self::Npm => "npm",
+            Self::NpmCi => "npm-ci",
+            Self::NpmInstall => "npm-install",
+            Self::Pacman => "pacman",
+            Self::Pip => "pip",
+            Self::Snap => "snap",
+            Self::UvSync => "uv-sync",
+        }
+    }
+
+    /// The method called `name`, if there is one.
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|m| m.as_str() == name)
+    }
+}
+
+impl std::fmt::Display for Method {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// A single way to install a tool.
 pub struct InstallMethod {
-    /// Package manager or method name (e.g., "pip", "apt", "npm", "snap", "cargo", "binary")
-    pub method: &'static str,
+    pub method: Method,
     /// Package name for the package manager (e.g., "taplo-cli" for cargo, "texlive-latex-base" for apt)
     pub package: &'static str,
 }
@@ -55,14 +131,50 @@ pub struct InstallCtx {
     pub allow_unpinned: bool,
 }
 
+impl InstallCtx {
+    /// Whether system package managers run under `eatmydata`: asked for,
+    /// and on PATH.
+    pub fn eatmydata(&self) -> bool {
+        self.use_eatmydata && which::which("eatmydata").is_ok()
+    }
+}
+
 /// What to do about a release binary the lock does not pin.
 pub const UNPINNED_HELP: &str = "An unpinned binary is whatever its URL serves today, installed with no checksum to hold it to. \
      In a project, run `rsconstruct tool lock` to pin it; \
      to install it unpinned anyway, pass --allow-unpinned to `tool install machine`.";
 
 impl InstallMethod {
-    pub const fn new(method: &'static str, package: &'static str) -> Self {
+    pub const fn new(method: Method, package: &'static str) -> Self {
         Self { method, package }
+    }
+
+    pub const fn apt(package: &'static str) -> Self {
+        Self::new(Method::Apt, package)
+    }
+
+    pub const fn binary(package: &'static str) -> Self {
+        Self::new(Method::Binary, package)
+    }
+
+    pub const fn cargo(package: &'static str) -> Self {
+        Self::new(Method::Cargo, package)
+    }
+
+    pub const fn gem(package: &'static str) -> Self {
+        Self::new(Method::Gem, package)
+    }
+
+    pub const fn npm(package: &'static str) -> Self {
+        Self::new(Method::Npm, package)
+    }
+
+    pub const fn pip(package: &'static str) -> Self {
+        Self::new(Method::Pip, package)
+    }
+
+    pub const fn snap(package: &'static str) -> Self {
+        Self::new(Method::Snap, package)
     }
 
     /// The targets this method can install to. A system package manager
@@ -71,15 +183,16 @@ impl InstallMethod {
     /// pointed at. A `.deb` binary is installed by apt, so it is machine
     /// only; a binary kept as a whole release tree needs a prefix of its
     /// own, so it is project only. Empty for `manual`, which installs
-    /// nothing, and for anything unknown.
+    /// nothing, and for a binary with no recipe.
     pub fn targets(&self) -> &'static [InstallTarget] {
         const MACHINE: &[InstallTarget] = &[InstallTarget::Machine];
+        const PROJECT: &[InstallTarget] = &[InstallTarget::Project];
         const BOTH: &[InstallTarget] = &[InstallTarget::Project, InstallTarget::Machine];
         match self.method {
-            "apt" | "dnf" | "pacman" | "snap" => MACHINE,
-            "pip" | "npm" | "cargo" | "gem" => BOTH,
-            "uv-sync" | "npm-ci" | "npm-install" => &[InstallTarget::Project],
-            "binary" => match binary_recipe(self.package) {
+            Method::Apt | Method::Dnf | Method::Pacman | Method::Snap => MACHINE,
+            Method::Pip | Method::Npm | Method::Cargo | Method::Gem => BOTH,
+            Method::UvSync | Method::NpmCi | Method::NpmInstall => PROJECT,
+            Method::Binary => match binary_recipe(self.package) {
                 Some(BinaryRecipe {
                     archive: ArchiveKind::Deb { .. },
                     ..
@@ -87,11 +200,11 @@ impl InstallMethod {
                 Some(BinaryRecipe {
                     archive: ArchiveKind::Tree { .. },
                     ..
-                }) => &[InstallTarget::Project],
+                }) => PROJECT,
                 Some(_) => BOTH,
                 None => &[],
             },
-            _ => &[],
+            Method::Manual => &[],
         }
     }
 
@@ -104,6 +217,7 @@ impl InstallMethod {
             self.method,
             &[self.package],
             &std::collections::BTreeMap::new(),
+            false,
         );
         steps.first().map_or_else(
             || format!("({}) {}", self.method, self.package),
@@ -165,100 +279,107 @@ impl ToolInfo {
     }
 }
 
+/// One step of an install.
+enum InstallStep {
+    /// Run this argv.
+    Exec(Vec<String>),
+    /// Download and install the release binary of this recipe.
+    Binary(String),
+    /// Nothing to run: the user installs this package by hand.
+    Manual(String),
+}
+
+/// The steps that install `packages` with `method`, in order (batched when
+/// the method supports it). The one place that knows what each method
+/// runs: [`describe`] prints these steps and [`run`] executes them, so a
+/// preview cannot drift from the install. `eatmydata` prefixes the system
+/// package managers that gain from it.
+fn plan(method: Method, packages: &[&str], eatmydata: bool) -> Vec<InstallStep> {
+    let sudo = sudo_argv();
+    let wrapper: &[&str] = if eatmydata { &["eatmydata"] } else { &[] };
+    let names = || packages.iter().map(|s| (*s).to_string());
+    let strs = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| (*s).to_string()).collect() };
+    // A system package manager: sudo when not root, then the wrapper.
+    let system = |head: &[&str]| -> Vec<String> {
+        sudo.iter()
+            .chain(wrapper.iter())
+            .chain(head.iter())
+            .map(|s| (*s).to_string())
+            .collect()
+    };
+    let with_names = |mut argv: Vec<String>| -> Vec<InstallStep> {
+        argv.extend(names());
+        vec![InstallStep::Exec(argv)]
+    };
+    match method {
+        // `apt-get update` first so the package index isn't stale. CI
+        // runners ship with indexes a few days old; without this, an
+        // `install` for a security-updated package 404s on the mirror.
+        Method::Apt => {
+            let mut install = system(&["apt-get", "install", "-y"]);
+            install.extend(names());
+            vec![
+                InstallStep::Exec(system(&["apt-get", "update"])),
+                InstallStep::Exec(install),
+            ]
+        }
+        Method::Dnf => with_names(system(&["dnf", "install", "-y"])),
+        Method::Pacman => with_names(system(&["pacman", "-S", "--noconfirm"])),
+        // snap doesn't need eatmydata.
+        Method::Snap => {
+            let mut argv = strs(sudo);
+            argv.extend(strs(&["snap", "install"]));
+            with_names(argv)
+        }
+        Method::Pip => with_names(strs(&["pip", "install"])),
+        Method::Npm => with_names(strs(&["npm", "install", "-g"])),
+        // The project's own package sets: these commands take no package
+        // names, they read the manifest (and lockfile) in the working
+        // directory (to `npm install` a name would mean "add this to
+        // package.json"). `packages` is the declared list, kept for the
+        // skip/preview display only.
+        Method::UvSync => vec![InstallStep::Exec(uv_sync_argv())],
+        Method::NpmCi => vec![InstallStep::Exec(strs(&["npm", "ci"]))],
+        Method::NpmInstall => vec![InstallStep::Exec(strs(&["npm", "install"]))],
+        Method::Cargo => with_names(cargo_install_argv()),
+        // The bin dir a `--user-install` creates becomes visible to the
+        // NEXT rsconstruct invocation, via the PATH augmentation at
+        // startup. Nothing in this process probes for the tool after
+        // installing it, and re-augmenting would mutate the environment
+        // with tokio threads alive (see platform::set_env).
+        Method::Gem => with_names(gem_install_argv()),
+        Method::Binary => names().map(InstallStep::Binary).collect(),
+        Method::Manual => names().map(InstallStep::Manual).collect(),
+    }
+}
+
 /// Display the steps that `run(method, packages, ctx)` would execute,
 /// without executing them. Used for logs and previews. `binary_pins` is
 /// the lock's `[binary]` table (see [`InstallCtx::binary_pins`]): a pinned
 /// recipe is described at its locked URL, exactly as `run` installs it.
+/// `eatmydata` is [`InstallCtx::eatmydata`] when previewing a run.
 pub fn describe(
-    method: &str,
+    method: Method,
     packages: &[&str],
     binary_pins: &std::collections::BTreeMap<String, crate::tool_lock::BinaryPin>,
+    eatmydata: bool,
 ) -> Vec<Vec<String>> {
-    let sudo = sudo_argv();
-    let strs = |parts: &[&str]| -> Vec<String> { parts.iter().map(|s| (*s).to_string()).collect() };
-    let prefix = |head: &[&str], tail: &[&str]| -> Vec<String> {
-        sudo.iter()
-            .chain(head.iter())
-            .chain(tail.iter())
-            .map(|s| (*s).to_string())
-            .collect()
-    };
-    match method {
-        "apt" => {
-            // Run `apt-get update` first so the package index isn't stale.
-            // CI runners ship with indexes a few days old; without this, an
-            // `install` for a security-updated package 404s on the mirror.
-            let update = prefix(&["apt-get", "update"], &[]);
-            let mut install = prefix(&["apt-get", "install", "-y"], &[]);
-            install.extend(packages.iter().map(|s| (*s).to_string()));
-            vec![update, install]
-        }
-        "dnf" => {
-            let mut argv = prefix(&["dnf", "install", "-y"], &[]);
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            vec![argv]
-        }
-        "pacman" => {
-            let mut argv = prefix(&["pacman", "-S", "--noconfirm"], &[]);
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            vec![argv]
-        }
-        "snap" => {
-            let mut argv = prefix(&["snap", "install"], &[]);
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            vec![argv]
-        }
-        "pip" => vec![{
-            let mut a = strs(&["pip", "install"]);
-            a.extend(packages.iter().map(|s| (*s).to_string()));
-            a
-        }],
-        "npm" => vec![{
-            let mut a = strs(&["npm", "install", "-g"]);
-            a.extend(packages.iter().map(|s| (*s).to_string()));
-            a
-        }],
-        // The project's own package sets: these commands take no package
-        // names, they read the manifest (and lockfile) in the working
-        // directory. `packages` is the declared list, kept for the
-        // skip/preview display only.
-        "uv-sync" => vec![uv_sync_argv()],
-        "npm-ci" => vec![strs(&["npm", "ci"])],
-        "npm-install" => vec![strs(&["npm", "install"])],
-        "cargo" => vec![{
-            let mut a = cargo_install_argv();
-            a.extend(packages.iter().map(|s| (*s).to_string()));
-            a
-        }],
-        "gem" => vec![{
-            let mut a = gem_install_argv();
-            a.extend(packages.iter().map(|s| (*s).to_string()));
-            a
-        }],
-        "binary" => packages
-            .iter()
-            .flat_map(|p| describe_binary(p, binary_pins))
-            .collect(),
-        "manual" => packages
-            .iter()
-            .map(|p| vec!["# manual:".to_string(), (*p).to_string()])
-            .collect(),
-        _ => packages
-            .iter()
-            .map(|p| vec![format!("# unknown method '{}':", method), (*p).to_string()])
-            .collect(),
-    }
+    plan(method, packages, eatmydata)
+        .into_iter()
+        .flat_map(|step| match step {
+            InstallStep::Exec(argv) => vec![argv],
+            InstallStep::Binary(pkg) => describe_binary(&pkg, binary_pins),
+            InstallStep::Manual(pkg) => vec![vec!["# manual:".to_string(), pkg]],
+        })
+        .collect()
 }
 
 /// Execute the install for `method` over `packages` (batched when the
 /// method supports it). Each subprocess runs argv-style — never via a
 /// shell. Returns Err on the first failure.
-pub fn run(method: &str, packages: &[&str], ctx: &InstallCtx) -> anyhow::Result<()> {
+pub fn run(method: Method, packages: &[&str], ctx: &InstallCtx) -> anyhow::Result<()> {
     use anyhow::Context as _;
     use std::process::Command;
-    if packages.is_empty() {
-        return Ok(());
-    }
     let exec = |argv: &[String]| -> anyhow::Result<()> {
         if ctx.verbose {
             println!("Running: {}", join_argv(argv));
@@ -284,93 +405,20 @@ pub fn run(method: &str, packages: &[&str], ctx: &InstallCtx) -> anyhow::Result<
         }
         Ok(())
     };
-    let sudo = sudo_argv();
-    let eatmydata: &[&str] = if ctx.use_eatmydata && which::which("eatmydata").is_ok() {
-        &["eatmydata"]
-    } else {
-        &[]
-    };
-    let pkgmgr_argv = |head: &[&str]| -> Vec<String> {
-        sudo.iter()
-            .chain(eatmydata.iter())
-            .chain(head.iter())
-            .map(|s| (*s).to_string())
-            .collect()
-    };
-    match method {
-        "apt" => {
-            // Refresh the package index before installing — CI runners ship
-            // with stale indexes that 404 on security-updated packages.
-            let update = pkgmgr_argv(&["apt-get", "update"]);
-            exec(&update)?;
-            let mut argv = pkgmgr_argv(&["apt-get", "install", "-y"]);
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        "dnf" => {
-            let mut argv = pkgmgr_argv(&["dnf", "install", "-y"]);
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        "pacman" => {
-            let mut argv = pkgmgr_argv(&["pacman", "-S", "--noconfirm"]);
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        "snap" => {
-            // snap doesn't need eatmydata.
-            let mut argv: Vec<String> = sudo
-                .iter()
-                .chain(["snap", "install"].iter())
-                .map(|s| (*s).to_string())
-                .collect();
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        "pip" => {
-            let mut argv = vec!["pip".to_string(), "install".to_string()];
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        "npm" => {
-            let mut argv = vec!["npm".to_string(), "install".to_string(), "-g".to_string()];
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        // See `describe`: these read the project's manifest and lock, so
-        // the declared names are not passed (to `npm install` they would
-        // mean "add these to package.json").
-        "uv-sync" => exec(&uv_sync_argv()),
-        "npm-ci" => exec(&["npm".to_string(), "ci".to_string()]),
-        "npm-install" => exec(&["npm".to_string(), "install".to_string()]),
-        "cargo" => {
-            let mut argv = cargo_install_argv();
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-        }
-        "gem" => {
-            let mut argv = gem_install_argv();
-            argv.extend(packages.iter().map(|s| (*s).to_string()));
-            exec(&argv)
-            // The bin dir a `--user-install` just created becomes visible to
-            // the NEXT rsconstruct invocation, via the PATH augmentation at
-            // startup. Nothing in this process probes for the tool after
-            // installing it, and re-augmenting here would mutate the
-            // environment with tokio threads alive (see platform::set_env).
-        }
-        "binary" => {
-            for pkg in packages {
-                run_binary(pkg, ctx)?;
-            }
-            Ok(())
-        }
-        "manual" => anyhow::bail!(
-            "method '{}' is manual-only — install these packages by hand: {}",
-            method,
-            packages.join(", ")
-        ),
-        other => anyhow::bail!("unknown install method '{other}'"),
+    if packages.is_empty() {
+        return Ok(());
     }
+    for step in plan(method, packages, ctx.eatmydata()) {
+        match step {
+            InstallStep::Exec(argv) => exec(&argv)?,
+            InstallStep::Binary(pkg) => run_binary(&pkg, ctx)?,
+            InstallStep::Manual(_) => anyhow::bail!(
+                "method '{method}' is manual-only — install these packages by hand: {}",
+                packages.join(", ")
+            ),
+        }
+    }
+    Ok(())
 }
 
 /// Install `pkg` into the empty directory `prefix`, the way a project's
@@ -385,17 +433,17 @@ pub fn install_into_prefix(
     let root = prefix.to_string_lossy();
     let (name, version) = (pkg.name.as_str(), pkg.version.as_str());
     let request = format!("{name}@{version}");
-    match pkg.method.as_str() {
+    match pkg.method {
         // --locked for the reason given at `cargo_install_argv`; no --force,
         // the root is empty.
-        "cargo" => exec_inherited_env(
+        Method::Cargo => exec_inherited_env(
             &["cargo", "install", "--locked", "--root", &root, &request],
             &[],
             ctx.verbose,
         ),
         // --global with --prefix: the global layout (lib/node_modules plus
         // bin/ shims) under a prefix of our choosing.
-        "npm" => exec_inherited_env(
+        Method::Npm => exec_inherited_env(
             &["npm", "install", "--global", "--prefix", &root, &request],
             &[],
             ctx.verbose,
@@ -404,7 +452,7 @@ pub fn install_into_prefix(
         // installed into it rather than satisfied by whatever gems this
         // machine happens to have; the result runs anywhere GEM_PATH
         // includes it (see `tool_store::augment_env`).
-        "gem" => {
+        Method::Gem => {
             let bin = prefix.join("bin");
             exec_inherited_env(
                 &[
@@ -424,7 +472,7 @@ pub fn install_into_prefix(
             )?;
             keep_own_gem_executables(name, version, &root, &bin)
         }
-        "binary" => install_binary_into_prefix(name, version, prefix, ctx),
+        Method::Binary => install_binary_into_prefix(name, version, prefix, ctx),
         other => anyhow::bail!("install method '{other}' does not install into a project"),
     }
 }
@@ -1091,14 +1139,14 @@ fn exec_inherited_env(argv: &[&str], env: &[(&str, &str)], verbose: bool) -> any
 /// The runtime the packages of `method` are built against, for the tool
 /// store's entry names (see `tool_store::RuntimeAbi`): Ruby's ABI version
 /// for gems, Node's module ABI for npm packages, None for the rest.
-pub fn runtime_abi(method: &str) -> anyhow::Result<Option<String>> {
+pub fn runtime_abi(method: Method) -> anyhow::Result<Option<String>> {
     use anyhow::Context as _;
     let (prefix, argv): (&str, &[&str]) = match method {
-        "gem" => (
+        Method::Gem => (
             "ruby",
             &["ruby", "-e", "print RbConfig::CONFIG['ruby_version']"],
         ),
-        "npm" => ("node", &["node", "-p", "process.versions.modules"]),
+        Method::Npm => ("node", &["node", "-p", "process.versions.modules"]),
         _ => return Ok(None),
     };
     let out = std::process::Command::new(argv[0])
@@ -1962,7 +2010,7 @@ pub static TOOLS: &[ToolInfo] = &[
         runtime: "python",
         project: None,
         // `python-is-python3` provides `/usr/bin/python` and pulls in `python3`.
-        machine: Some(InstallMethod::new("apt", "python-is-python3")),
+        machine: Some(InstallMethod::apt("python-is-python3")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &["**/__pycache__"],
@@ -1973,7 +2021,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "python3",
         runtime: "python",
         project: None,
-        machine: Some(InstallMethod::new("apt", "python3")),
+        machine: Some(InstallMethod::apt("python3")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &["**/__pycache__"],
@@ -1986,8 +2034,8 @@ pub static TOOLS: &[ToolInfo] = &[
     ToolInfo {
         name: "node",
         runtime: "node",
-        project: Some(InstallMethod::new("binary", "node")),
-        machine: Some(InstallMethod::new("apt", "nodejs")),
+        project: Some(InstallMethod::binary("node")),
+        machine: Some(InstallMethod::apt("nodejs")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -1998,7 +2046,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "ruby",
         runtime: "ruby",
         project: None,
-        machine: Some(InstallMethod::new("apt", "ruby")),
+        machine: Some(InstallMethod::apt("ruby")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2015,7 +2063,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "cargo",
         runtime: "rust",
         project: None,
-        machine: Some(InstallMethod::new("apt", "rustup")),
+        machine: Some(InstallMethod::apt("rustup")),
         alternatives: &[],
         prefer: None,
         // Cargo's build directory at its default place (bound straight to the
@@ -2033,7 +2081,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "perl",
         runtime: "perl",
         project: None,
-        machine: Some(InstallMethod::new("apt", "perl")),
+        machine: Some(InstallMethod::apt("perl")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2043,7 +2091,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "perltidy",
         runtime: "perl",
         project: None,
-        machine: Some(InstallMethod::new("apt", "perltidy")),
+        machine: Some(InstallMethod::apt("perltidy")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2056,7 +2104,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "bwrap",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "bubblewrap")),
+        machine: Some(InstallMethod::apt("bubblewrap")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2068,7 +2116,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "strace",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "strace")),
+        machine: Some(InstallMethod::apt("strace")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2079,8 +2127,8 @@ pub static TOOLS: &[ToolInfo] = &[
     ToolInfo {
         name: "ffmpeg",
         runtime: "system",
-        project: Some(InstallMethod::new("binary", "ffmpeg")),
-        machine: Some(InstallMethod::new("apt", "ffmpeg")),
+        project: Some(InstallMethod::binary("ffmpeg")),
+        machine: Some(InstallMethod::apt("ffmpeg")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2089,8 +2137,8 @@ pub static TOOLS: &[ToolInfo] = &[
     ToolInfo {
         name: "lilypond",
         runtime: "system",
-        project: Some(InstallMethod::new("binary", "lilypond")),
-        machine: Some(InstallMethod::new("apt", "lilypond")),
+        project: Some(InstallMethod::binary("lilypond")),
+        machine: Some(InstallMethod::apt("lilypond")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2103,7 +2151,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "arm-none-eabi-gcc",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "gcc-arm-none-eabi")),
+        machine: Some(InstallMethod::apt("gcc-arm-none-eabi")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2113,7 +2161,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "arm-none-eabi-ar",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "binutils-arm-none-eabi")),
+        machine: Some(InstallMethod::apt("binutils-arm-none-eabi")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2123,7 +2171,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "arm-none-eabi-objcopy",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "binutils-arm-none-eabi")),
+        machine: Some(InstallMethod::apt("binutils-arm-none-eabi")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2133,7 +2181,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "gcc",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "gcc")),
+        machine: Some(InstallMethod::apt("gcc")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2143,7 +2191,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "g++",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "g++")),
+        machine: Some(InstallMethod::apt("g++")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2153,7 +2201,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "clang",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "clang")),
+        machine: Some(InstallMethod::apt("clang")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2163,7 +2211,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "clang++",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "clang")),
+        machine: Some(InstallMethod::apt("clang")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2173,7 +2221,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "make",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "make")),
+        machine: Some(InstallMethod::apt("make")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2183,7 +2231,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "pdflatex",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "texlive-latex-base")),
+        machine: Some(InstallMethod::apt("texlive-latex-base")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2193,7 +2241,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "dot",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "graphviz")),
+        machine: Some(InstallMethod::apt("graphviz")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2206,7 +2254,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "go",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "golang-go")),
+        machine: Some(InstallMethod::apt("golang-go")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2216,7 +2264,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "gofmt",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "golang-go")),
+        machine: Some(InstallMethod::apt("golang-go")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2225,8 +2273,8 @@ pub static TOOLS: &[ToolInfo] = &[
     ToolInfo {
         name: "terraform",
         runtime: "system",
-        project: Some(InstallMethod::new("binary", "terraform")),
-        machine: Some(InstallMethod::new("binary", "terraform")),
+        project: Some(InstallMethod::binary("terraform")),
+        machine: Some(InstallMethod::binary("terraform")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2239,7 +2287,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "clojure",
         runtime: "jvm",
         project: None,
-        machine: Some(InstallMethod::new("apt", "clojure")),
+        machine: Some(InstallMethod::apt("clojure")),
         alternatives: &[],
         prefer: None,
         // The CLI caches the resolved classpath in the project.
@@ -2251,7 +2299,7 @@ pub static TOOLS: &[ToolInfo] = &[
         name: "true",
         runtime: "system",
         project: None,
-        machine: Some(InstallMethod::new("apt", "coreutils")),
+        machine: Some(InstallMethod::apt("coreutils")),
         alternatives: &[],
         prefer: None,
         sandbox_writable: &[],
@@ -2452,7 +2500,7 @@ mod registry_tests {
                 .collect();
         let mut missing: Vec<&str> = all_tools()
             .filter_map(|tool| tool.project.as_ref())
-            .filter(|method| method.method == "pip")
+            .filter(|method| method.method == Method::Pip)
             .map(|method| method.package)
             .filter(|package| {
                 !declared.contains(&crate::config::normalized_distribution_name(package))
@@ -2482,6 +2530,82 @@ pub fn tool_runtime(tool: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every method parses back from its own name, the names are unique,
+    /// and `ALL` is in name order, which is what makes the derived `Ord`
+    /// sort a map keyed by method the way the names sort.
+    #[test]
+    fn methods_round_trip_through_their_names_in_name_order() {
+        let names: Vec<&str> = Method::ALL.iter().map(|m| m.as_str()).collect();
+        let mut sorted = names.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(names, sorted);
+        for method in Method::ALL {
+            assert_eq!(Method::parse(method.as_str()), Some(method));
+        }
+        let mut by_ord = Method::ALL;
+        by_ord.sort();
+        assert_eq!(by_ord, Method::ALL);
+        assert_eq!(Method::parse("brew"), None);
+    }
+
+    /// `eatmydata` wraps the system package managers that gain from it and
+    /// nothing else, in the preview exactly as in the run: both read the
+    /// one `plan`.
+    #[test]
+    fn eatmydata_wraps_system_package_managers_only() {
+        for method in [Method::Apt, Method::Dnf, Method::Pacman] {
+            for argv in describe(method, &["cowsay"], &no_pins(), true) {
+                assert!(
+                    argv.contains(&"eatmydata".to_string()),
+                    "{method}: {argv:?}"
+                );
+            }
+            for argv in describe(method, &["cowsay"], &no_pins(), false) {
+                assert!(
+                    !argv.contains(&"eatmydata".to_string()),
+                    "{method}: {argv:?}"
+                );
+            }
+        }
+        for method in [
+            Method::Snap,
+            Method::Pip,
+            Method::Npm,
+            Method::Cargo,
+            Method::Gem,
+        ] {
+            for argv in describe(method, &["cowsay"], &no_pins(), true) {
+                assert!(
+                    !argv.contains(&"eatmydata".to_string()),
+                    "{method}: {argv:?}"
+                );
+            }
+        }
+    }
+
+    /// A manual package is described, and refused by `run`.
+    #[test]
+    fn a_manual_method_is_described_and_never_run() {
+        assert_eq!(
+            describe(Method::Manual, &["thing"], &no_pins(), false),
+            vec![vec!["# manual:".to_string(), "thing".to_string()]]
+        );
+        let ctx = InstallCtx {
+            verbose: false,
+            use_eatmydata: false,
+            binary_pins: no_pins(),
+            allow_unpinned: false,
+        };
+        let err = run(Method::Manual, &["thing"], &ctx)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.contains("manual-only") && err.contains("thing"),
+            "{err}"
+        );
+    }
 
     /// `sudo_argv()` returns either `["sudo"]` or `[]` based on runtime
     /// state. Empty when running as root or when `sudo` isn't on PATH.
@@ -2580,7 +2704,7 @@ mod tests {
     /// state.
     #[test]
     fn apt_describe_shape_is_correct() {
-        let steps = describe("apt", &["cowsay"], &no_pins());
+        let steps = describe(Method::Apt, &["cowsay"], &no_pins(), false);
         assert_eq!(steps.len(), 2);
 
         let update = &steps[0];
@@ -2610,7 +2734,7 @@ mod tests {
     /// install call (still preceded by a single `apt-get update`).
     #[test]
     fn apt_batch_describe_collapses() {
-        let steps = describe("apt", &["foo", "bar", "baz"], &no_pins());
+        let steps = describe(Method::Apt, &["foo", "bar", "baz"], &no_pins(), false);
         assert_eq!(steps.len(), 2);
         let install = &steps[1];
         let pkgmgr_idx = install
@@ -2626,7 +2750,7 @@ mod tests {
     /// prebuilt tarball in a CI cache) is replaced instead of refused.
     #[test]
     fn cargo_describe_is_locked_and_forced_without_sudo() {
-        let steps = describe("cargo", &["cargo-deny", "mdbook"], &no_pins());
+        let steps = describe(Method::Cargo, &["cargo-deny", "mdbook"], &no_pins(), false);
         assert_eq!(steps.len(), 1);
         assert_eq!(
             steps[0],
@@ -2718,7 +2842,7 @@ mod tests {
     /// `pip` describe never uses sudo, regardless of runtime state.
     #[test]
     fn pip_describe_never_has_sudo() {
-        let steps = describe("pip", &["ruff"], &no_pins());
+        let steps = describe(Method::Pip, &["ruff"], &no_pins(), false);
         assert_eq!(steps.len(), 1);
         let argv = &steps[0];
         assert_eq!(argv[0], "pip");
@@ -2730,7 +2854,7 @@ mod tests {
     /// project itself to the build, and never uses sudo.
     #[test]
     fn uv_sync_describe_is_a_locked_sync() {
-        let steps = describe("uv-sync", &["ruff", "pytest"], &no_pins());
+        let steps = describe(Method::UvSync, &["ruff", "pytest"], &no_pins(), false);
         assert_eq!(
             steps,
             vec![
@@ -2763,7 +2887,7 @@ mod tests {
             "lilypond",
             "ffmpeg",
         ] {
-            let steps = describe("binary", &[pkg], &no_pins());
+            let steps = describe(Method::Binary, &[pkg], &no_pins(), false);
             assert!(steps.len() >= 3, "binary {pkg} should have >=3 steps");
             for step in &steps {
                 for arg in step {
@@ -2808,7 +2932,7 @@ mod tests {
             },
         );
 
-        let steps = describe("binary", &["taplo"], &pins);
+        let steps = describe(Method::Binary, &["taplo"], &pins, false);
         assert_eq!(
             steps[0].last().map(String::as_str),
             Some(pinned),
@@ -2819,7 +2943,7 @@ mod tests {
             "the locked hash is part of the plan: {steps:?}"
         );
 
-        let steps = describe("binary", &["taplo"], &no_pins());
+        let steps = describe(Method::Binary, &["taplo"], &no_pins(), false);
         assert_eq!(
             steps[0].last().map(String::as_str),
             Some(latest),
@@ -2839,7 +2963,7 @@ mod tests {
         assert!(dir.ends_with(&format!("rsconstruct-install-{}", std::process::id())));
         let at = |name: &str| format!("{dir}/{name}");
 
-        let steps = describe("binary", &["taplo"], &no_pins());
+        let steps = describe(Method::Binary, &["taplo"], &no_pins(), false);
         assert_eq!(steps.len(), 6, "{steps:?}");
         assert_eq!(steps[0][0], "curl");
         assert_eq!(
@@ -2856,7 +2980,7 @@ mod tests {
             "{steps:?}"
         );
 
-        let steps = describe("binary", &["oxlint"], &no_pins());
+        let steps = describe(Method::Binary, &["oxlint"], &no_pins(), false);
         assert!(
             steps.contains(&argv(&[
                 "mv",
@@ -2871,7 +2995,7 @@ mod tests {
         );
 
         // A member already named after the tool is not renamed onto itself.
-        let steps = describe("binary", &["rumdl"], &no_pins());
+        let steps = describe(Method::Binary, &["rumdl"], &no_pins(), false);
         assert!(
             !steps.contains(&argv(&["mv", &at("rumdl"), &at("rumdl")])),
             "{steps:?}"
@@ -3130,7 +3254,7 @@ mod tests {
         );
         for info in all_tools() {
             for method in [&info.project, &info.machine].into_iter().flatten() {
-                if method.method != "binary" {
+                if method.method != Method::Binary {
                     continue;
                 }
                 let Some(BinaryRecipe {
@@ -3154,7 +3278,7 @@ mod tests {
     fn tree_binaries_install_only_into_a_project() {
         for pkg in ["protoc", "qpdf", "node", "lilypond", "ffmpeg"] {
             assert_eq!(
-                InstallMethod::new("binary", pkg).targets(),
+                InstallMethod::binary(pkg).targets(),
                 &[InstallTarget::Project],
                 "{pkg}"
             );

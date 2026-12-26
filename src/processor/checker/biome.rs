@@ -51,9 +51,9 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 // crates.io (the `biome_*` crates there are its internal libraries).
 inventory::submit! { crate::tools::ToolInfo {
     name: "biome", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "biome")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "biome")),
-    alternatives: &[crate::tools::InstallMethod::new("npm", "@biomejs/biome")],
+    project: Some(crate::tools::InstallMethod::binary("biome")),
+    machine: Some(crate::tools::InstallMethod::binary("biome")),
+    alternatives: &[crate::tools::InstallMethod::npm("@biomejs/biome")],
     prefer: None,
     sandbox_writable: &[],
     needs_network: false,

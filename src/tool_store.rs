@@ -38,6 +38,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use crate::tools::Method;
+
 /// The project's tool directory, relative to the project root.
 pub const REPO_TOOLS_DIR: &str = crate::state::TOOLS_DIR;
 const PKGS_DIR: &str = "pkgs";
@@ -59,7 +61,7 @@ const SYNC_LOCK: &str = ".sync.lock";
 /// One package as the project's tool directory holds it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Package {
-    pub method: String,
+    pub method: Method,
     pub name: String,
     /// The release installed: the locked version, the version an explicit
     /// request names, or for a binary `sha256-<hex>` of its executable.
@@ -67,9 +69,9 @@ pub struct Package {
 }
 
 impl Package {
-    pub fn new(method: &str, name: &str, version: &str) -> Self {
+    pub fn new(method: Method, name: &str, version: &str) -> Self {
         Self {
-            method: method.to_string(),
+            method,
             name: name.to_string(),
             version: version.to_string(),
         }
@@ -90,12 +92,12 @@ impl std::fmt::Display for Package {
 
 /// Split a package directory name back into its name and version: the
 /// version follows the last `@` (a scoped npm name starts with one).
-fn parse_key(method: &str, key: &str) -> Option<(String, String)> {
+fn parse_key(method: Method, key: &str) -> Option<(String, String)> {
     let (name, version) = key.rsplit_once('@')?;
     if name.is_empty() || version.is_empty() {
         return None;
     }
-    let name = if method == "npm" {
+    let name = if method == Method::Npm {
         name.replace('+', "/")
     } else {
         name.to_string()
@@ -156,22 +158,26 @@ fn tools_dir(root: &Path) -> PathBuf {
 fn package_dir(root: &Path, pkg: &Package) -> PathBuf {
     tools_dir(root)
         .join(PKGS_DIR)
-        .join(&pkg.method)
+        .join(pkg.method.as_str())
         .join(pkg.key())
 }
 
 /// What the project's tool directory holds: every installed version, by
 /// `(method, name)`. Normally one version each; a leftover from an
 /// interrupted sync can add another.
-pub fn installed_versions(root: &Path) -> BTreeMap<(String, String), Vec<String>> {
-    let mut found: BTreeMap<(String, String), Vec<String>> = BTreeMap::new();
+pub fn installed_versions(root: &Path) -> BTreeMap<(Method, String), Vec<String>> {
+    let mut found: BTreeMap<(Method, String), Vec<String>> = BTreeMap::new();
     let pkgs = tools_dir(root).join(PKGS_DIR);
     let Ok(methods) = fs::read_dir(&pkgs) else {
         return found;
     };
-    for method in methods.flatten() {
-        let method_name = method.file_name().to_string_lossy().into_owned();
-        let Ok(entries) = fs::read_dir(method.path()) else {
+    for dir in methods.flatten() {
+        // A directory no method owns holds no package; `plan` lists what
+        // is in it as stale.
+        let Some(method) = Method::parse(&dir.file_name().to_string_lossy()) else {
+            continue;
+        };
+        let Ok(entries) = fs::read_dir(dir.path()) else {
             continue;
         };
         for entry in entries.flatten() {
@@ -179,11 +185,8 @@ pub fn installed_versions(root: &Path) -> BTreeMap<(String, String), Vec<String>
             if key.starts_with(TMP_PREFIX) || !entry.path().is_dir() {
                 continue;
             }
-            if let Some((name, version)) = parse_key(&method_name, &key) {
-                found
-                    .entry((method_name.clone(), name))
-                    .or_default()
-                    .push(version);
+            if let Some((name, version)) = parse_key(method, &key) {
+                found.entry((method, name)).or_default().push(version);
             }
         }
     }
@@ -202,7 +205,7 @@ pub fn package_path(in_tools: &Path) -> Option<String> {
     let mut parts = in_pkgs.components();
     let method = parts.next()?.as_os_str().to_str()?;
     let key = parts.next()?.as_os_str().to_str()?;
-    parse_key(method, key)?;
+    parse_key(Method::parse(method)?, key)?;
     let rest = parts.as_path();
     if rest.as_os_str().is_empty() {
         return None;
@@ -266,7 +269,7 @@ pub fn plan(root: &Path, packages: &BTreeSet<Package>) -> Plan {
     }
     let wanted: BTreeSet<(String, String)> = packages
         .iter()
-        .map(|p| (p.method.clone(), p.key()))
+        .map(|p| (p.method.as_str().to_string(), p.key()))
         .collect();
     let pkgs = tools_dir(root).join(PKGS_DIR);
     if let Ok(methods) = fs::read_dir(&pkgs) {
@@ -305,16 +308,16 @@ pub fn plan(root: &Path, packages: &BTreeSet<Package>) -> Plan {
 pub fn only_selected(
     root: &Path,
     wanted: &BTreeSet<Package>,
-    only: &[(&str, &str)],
+    only: &[(Method, &str)],
 ) -> BTreeSet<Package> {
-    let selected = |method: &str, name: &str| only.iter().any(|&(m, n)| m == method && n == name);
+    let selected = |method: Method, name: &str| only.iter().any(|&(m, n)| m == method && n == name);
     let mut packages: BTreeSet<Package> = wanted
         .iter()
-        .filter(|p| selected(&p.method, &p.name))
+        .filter(|p| selected(p.method, &p.name))
         .cloned()
         .collect();
     for ((method, name), versions) in installed_versions(root) {
-        if selected(&method, &name) {
+        if selected(method, &name) {
             continue;
         }
         // The wanted version when it is among the installed ones; else the
@@ -326,7 +329,7 @@ pub fn only_selected(
             .map(|p| &p.version)
             .or_else(|| versions.last());
         if let Some(version) = version {
-            packages.insert(Package::new(&method, &name, version));
+            packages.insert(Package::new(method, &name, version));
         }
     }
     packages
@@ -346,7 +349,7 @@ pub type Installer<'a> = dyn Fn(&Package, &Path) -> Result<()> + 'a;
 /// this tag ([`store_entry_name`]): an entry built under the old Ruby was
 /// otherwise linked into projects running the new one, where its
 /// extension fails to load.
-pub type RuntimeAbi<'a> = dyn Fn(&str) -> Result<Option<String>> + 'a;
+pub type RuntimeAbi<'a> = dyn Fn(Method) -> Result<Option<String>> + 'a;
 
 /// What separates a store entry's package key from its runtime tag. No
 /// package name or version contains it.
@@ -354,7 +357,7 @@ pub const ABI_SEPARATOR: char = '~';
 
 /// The directory name of `pkg` in the store, under its method's directory.
 fn store_entry_name(pkg: &Package, runtime: &RuntimeAbi<'_>) -> Result<String> {
-    Ok(runtime(&pkg.method)?.map_or_else(
+    Ok(runtime(pkg.method)?.map_or_else(
         || pkg.key(),
         |abi| format!("{}{ABI_SEPARATOR}{abi}", pkg.key()),
     ))
@@ -431,7 +434,7 @@ fn ensure_in_store(
     runtime: &RuntimeAbi<'_>,
 ) -> Result<(PathBuf, bool)> {
     let dir = store
-        .join(&pkg.method)
+        .join(pkg.method.as_str())
         .join(store_entry_name(pkg, runtime)?);
     if dir.is_dir() {
         // `tool cache prune --older-than` goes by this.
@@ -542,14 +545,14 @@ pub fn unlinked_executables(root: &Path, pkg: &Package) -> Vec<String> {
     let bin = tools_dir(root).join(BIN_DIR);
     let package = Path::new("..")
         .join(PKGS_DIR)
-        .join(&pkg.method)
+        .join(pkg.method.as_str())
         .join(pkg.key());
     let mut unlinked: Vec<String> = entries
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|exe| {
             let entry = bin.join(exe);
-            let linked = if pkg.method == "gem" {
+            let linked = if pkg.method == Method::Gem {
                 fs::read(&entry).is_ok_and(|text| text == gem_launcher(&package, exe).as_bytes())
             } else {
                 fs::read_link(&entry).is_ok_and(|target| target == package.join(BIN_DIR).join(exe))
@@ -604,10 +607,10 @@ fn rebuild_bin(root: &Path, packages: &BTreeSet<Package>) -> Result<()> {
             }
             let package = Path::new("..")
                 .join(PKGS_DIR)
-                .join(&pkg.method)
+                .join(pkg.method.as_str())
                 .join(pkg.key());
             let entry = tmp.join(&exe);
-            if pkg.method == "gem" {
+            if pkg.method == Method::Gem {
                 // An unchanged launcher is carried over as the same file,
                 // mtime included, so the mtime cache does not read it again
                 // (its identity in cache keys is its content, see
@@ -743,9 +746,9 @@ mod tests {
     #[test]
     fn keys_round_trip_including_scoped_npm_names() {
         for (method, name) in [
-            ("cargo", "cargo-deny"),
-            ("npm", "@scope/tool"),
-            ("gem", "mdl"),
+            (Method::Cargo, "cargo-deny"),
+            (Method::Npm, "@scope/tool"),
+            (Method::Gem, "mdl"),
         ] {
             let pkg = Package::new(method, name, "1.2.3");
             assert_eq!(
@@ -753,7 +756,7 @@ mod tests {
                 Some((name.to_string(), "1.2.3".to_string()))
             );
         }
-        assert_eq!(parse_key("cargo", "noversion"), None);
+        assert_eq!(parse_key(Method::Cargo, "noversion"), None);
     }
 
     /// `bin` is a link to one generation directory, replaced whole: after
@@ -782,7 +785,7 @@ mod tests {
         };
         let mut seen = Vec::new();
         for version in ["0.1.0", "0.2.0", "0.2.0"] {
-            let pkgs = set(&[Package::new("cargo", "rssite", version)]);
+            let pkgs = set(&[Package::new(Method::Cargo, "rssite", version)]);
             sync(&root, &store, &pkgs, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
             let target = fs::read_link(tools.join("bin")).expect("bin must be a link");
             let live = generations();
@@ -812,21 +815,21 @@ mod tests {
         fs::create_dir_all(&root).unwrap();
         let calls = std::cell::Cell::new(0);
         let install = fake_installer(&calls);
-        let old = set(&[Package::new("cargo", "cargo-deny", "0.18.0")]);
+        let old = set(&[Package::new(Method::Cargo, "cargo-deny", "0.18.0")]);
         sync(&root, &store, &old, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
 
         // The lock moved cargo-deny on and added mdbook; only mdbook is
         // being installed.
         let wanted = set(&[
-            Package::new("cargo", "cargo-deny", "0.19.0"),
-            Package::new("cargo", "mdbook", "0.5.0"),
+            Package::new(Method::Cargo, "cargo-deny", "0.19.0"),
+            Package::new(Method::Cargo, "mdbook", "0.5.0"),
         ]);
-        let packages = only_selected(&root, &wanted, &[("cargo", "mdbook")]);
+        let packages = only_selected(&root, &wanted, &[(Method::Cargo, "mdbook")]);
         assert_eq!(
             packages,
             set(&[
-                Package::new("cargo", "cargo-deny", "0.18.0"),
-                Package::new("cargo", "mdbook", "0.5.0"),
+                Package::new(Method::Cargo, "cargo-deny", "0.18.0"),
+                Package::new(Method::Cargo, "mdbook", "0.5.0"),
             ])
         );
         assert_eq!(plan(&root, &packages).stale, Vec::<String>::new());
@@ -847,9 +850,9 @@ mod tests {
         assert!(bin.join("mdbook").exists());
 
         // Selecting the moved tool itself does replace it.
-        let packages = only_selected(&root, &wanted, &[("cargo", "cargo-deny")]);
-        assert!(packages.contains(&Package::new("cargo", "cargo-deny", "0.19.0")));
-        assert!(!packages.contains(&Package::new("cargo", "cargo-deny", "0.18.0")));
+        let packages = only_selected(&root, &wanted, &[(Method::Cargo, "cargo-deny")]);
+        assert!(packages.contains(&Package::new(Method::Cargo, "cargo-deny", "0.19.0")));
+        assert!(!packages.contains(&Package::new(Method::Cargo, "cargo-deny", "0.18.0")));
     }
 
     /// The first sync installs into the store and links into the project;
@@ -864,7 +867,7 @@ mod tests {
         fs::create_dir_all(&b).unwrap();
         let calls = std::cell::Cell::new(0);
         let install = fake_installer(&calls);
-        let v1 = set(&[Package::new("cargo", "rssite", "0.1.14")]);
+        let v1 = set(&[Package::new(Method::Cargo, "rssite", "0.1.14")]);
 
         let mut fresh = Vec::new();
         sync(&a, &store, &v1, &install, NO_RUNTIME, &mut |p, f| {
@@ -895,7 +898,7 @@ mod tests {
         let again = plan(&a, &v1);
         assert!(!again.has_work(), "{again:?}");
 
-        let v2 = set(&[Package::new("cargo", "rssite", "0.1.15")]);
+        let v2 = set(&[Package::new(Method::Cargo, "rssite", "0.1.15")]);
         assert_eq!(plan(&a, &v2).stale, vec!["cargo rssite@0.1.14"]);
         sync(&a, &store, &v2, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         assert_eq!(calls.get(), 2);
@@ -905,7 +908,7 @@ mod tests {
         );
         let installed = installed_versions(&a);
         assert_eq!(
-            installed.get(&("cargo".to_string(), "rssite".to_string())),
+            installed.get(&(Method::Cargo, "rssite".to_string())),
             Some(&vec!["0.1.15".to_string()])
         );
         // The other project still has its own version.
@@ -925,14 +928,14 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let install = fake_installer(&calls);
         let both = set(&[
-            Package::new("cargo", "mdbook", "1.0.0"),
-            Package::new("npm", "@scope/tool", "2.0.0"),
+            Package::new(Method::Cargo, "mdbook", "1.0.0"),
+            Package::new(Method::Npm, "@scope/tool", "2.0.0"),
         ]);
         sync(&root, &store, &both, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         let bin = root.join(REPO_TOOLS_DIR).join("bin");
         assert!(bin.join("mdbook").exists());
 
-        let one = set(&[Package::new("cargo", "mdbook", "1.0.0")]);
+        let one = set(&[Package::new(Method::Cargo, "mdbook", "1.0.0")]);
         sync(&root, &store, &one, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
         assert!(bin.join("mdbook").exists());
         assert!(
@@ -952,7 +955,7 @@ mod tests {
         let store = tmp.path().join("store");
         let root = tmp.path().join("p");
         fs::create_dir_all(&root).unwrap();
-        let pkgs = set(&[Package::new("cargo", "broken", "1.0.0")]);
+        let pkgs = set(&[Package::new(Method::Cargo, "broken", "1.0.0")]);
         let failing = |_: &Package, prefix: &Path| -> Result<()> {
             fs::write(prefix.join("partial"), "x")?;
             anyhow::bail!("compile error")
@@ -975,8 +978,8 @@ mod tests {
             Ok(())
         };
         let pkgs = set(&[
-            Package::new("cargo", "one", "1.0.0"),
-            Package::new("npm", "two", "1.0.0"),
+            Package::new(Method::Cargo, "one", "1.0.0"),
+            Package::new(Method::Npm, "two", "1.0.0"),
         ]);
         let err = sync(&root, &store, &pkgs, &same_exe, NO_RUNTIME, &mut |_, _| {}).unwrap_err();
         assert!(
@@ -1002,7 +1005,7 @@ mod tests {
             crate::platform::set_permissions_mode(&stub, 0o755)?;
             Ok(())
         };
-        let pkgs = set(&[Package::new("gem", "mdl", "0.12.0")]);
+        let pkgs = set(&[Package::new(Method::Gem, "mdl", "0.12.0")]);
         sync(&root, &store, &pkgs, &install, NO_RUNTIME, &mut |_, _| {}).unwrap();
 
         let launcher = root.join(REPO_TOOLS_DIR).join("bin/mdl");

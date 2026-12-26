@@ -165,8 +165,8 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "pandoc", runtime: "system",
-    project: Some(crate::tools::InstallMethod::new("binary", "pandoc")),
-    machine: Some(crate::tools::InstallMethod::new("apt", "pandoc")),
+    project: Some(crate::tools::InstallMethod::binary("pandoc")),
+    machine: Some(crate::tools::InstallMethod::apt("pandoc")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 // rspandoc is the Rust replacement: `rspandoc convert` takes pandoc's
@@ -174,9 +174,9 @@ inventory::submit! { crate::tools::ToolInfo {
 // `command = "rspandoc"` and nothing else.
 inventory::submit! { crate::tools::ToolInfo {
     name: "rspandoc", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "rspandoc")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "rspandoc")),
-    alternatives: &[crate::tools::InstallMethod::new("cargo", "rspandoc")],
+    project: Some(crate::tools::InstallMethod::binary("rspandoc")),
+    machine: Some(crate::tools::InstallMethod::binary("rspandoc")),
+    alternatives: &[crate::tools::InstallMethod::cargo("rspandoc")],
     prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 // xelatex ships in texlive-xetex, not in a package of its own; pandoc's
@@ -185,7 +185,7 @@ inventory::submit! { crate::tools::ToolInfo {
 inventory::submit! { crate::tools::ToolInfo {
     name: "xelatex", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "texlive-xetex")),
+    machine: Some(crate::tools::InstallMethod::apt("texlive-xetex")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 

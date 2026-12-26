@@ -37,7 +37,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "pylint", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "pylint")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "pylint")),
+    project: Some(crate::tools::InstallMethod::pip("pylint")),
+    machine: Some(crate::tools::InstallMethod::pip("pylint")),
     alternatives: &[], prefer: None, sandbox_writable: &["**/__pycache__"], needs_network: false,
 } }

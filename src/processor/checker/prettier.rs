@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "prettier", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "prettier")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "prettier")),
+    project: Some(crate::tools::InstallMethod::npm("prettier")),
+    machine: Some(crate::tools::InstallMethod::npm("prettier")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

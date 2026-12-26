@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "svglint", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "svglint")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "svglint")),
+    project: Some(crate::tools::InstallMethod::npm("svglint")),
+    machine: Some(crate::tools::InstallMethod::npm("svglint")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "jq", runtime: "system",
-    project: Some(crate::tools::InstallMethod::new("binary", "jq")),
-    machine: Some(crate::tools::InstallMethod::new("apt", "jq")),
+    project: Some(crate::tools::InstallMethod::binary("jq")),
+    machine: Some(crate::tools::InstallMethod::apt("jq")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

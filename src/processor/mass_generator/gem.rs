@@ -199,8 +199,8 @@ inventory::submit! {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "bundle", runtime: "ruby",
-    project: Some(crate::tools::InstallMethod::new("gem", "bundler")),
-    machine: Some(crate::tools::InstallMethod::new("gem", "bundler")),
+    project: Some(crate::tools::InstallMethod::gem("bundler")),
+    machine: Some(crate::tools::InstallMethod::gem("bundler")),
     // `bundle install` downloads the gems it installs (into `gem_home`, which
     // the gem processor adds itself), and writes `Gemfile.lock` when there
     // is none or the Gemfile moved past it.

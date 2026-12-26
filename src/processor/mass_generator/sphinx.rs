@@ -523,8 +523,8 @@ inventory::submit! {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "sphinx-build", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "sphinx")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "sphinx")),
+    project: Some(crate::tools::InstallMethod::pip("sphinx")),
+    machine: Some(crate::tools::InstallMethod::pip("sphinx")),
     alternatives: &[], prefer: None, sandbox_writable: &["**/__pycache__"], needs_network: false,
 } }
 

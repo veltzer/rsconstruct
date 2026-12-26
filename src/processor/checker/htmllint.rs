@@ -36,7 +36,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "htmllint", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "htmllint-cli")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "htmllint-cli")),
+    project: Some(crate::tools::InstallMethod::npm("htmllint-cli")),
+    machine: Some(crate::tools::InstallMethod::npm("htmllint-cli")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

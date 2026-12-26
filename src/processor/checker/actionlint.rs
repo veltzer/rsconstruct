@@ -36,8 +36,8 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "actionlint", runtime: "system",
-    project: Some(crate::tools::InstallMethod::new("binary", "actionlint")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "actionlint")),
+    project: Some(crate::tools::InstallMethod::binary("actionlint")),
+    machine: Some(crate::tools::InstallMethod::binary("actionlint")),
     alternatives: &[],
     prefer: None,
     sandbox_writable: &[],

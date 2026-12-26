@@ -36,7 +36,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "cmakelint", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "cmakelint")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "cmakelint")),
+    project: Some(crate::tools::InstallMethod::pip("cmakelint")),
+    machine: Some(crate::tools::InstallMethod::pip("cmakelint")),
     alternatives: &[], prefer: None, sandbox_writable: &["**/__pycache__"], needs_network: false,
 } }

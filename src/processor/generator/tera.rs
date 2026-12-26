@@ -1097,13 +1097,13 @@ inventory::submit! {
 inventory::submit! { crate::tools::ToolInfo {
     name: "sh", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "dash")),
+    machine: Some(crate::tools::InstallMethod::apt("dash")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "git", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "git")),
+    machine: Some(crate::tools::InstallMethod::apt("git")),
     // Read-only commands still refresh the index's stat cache.
     alternatives: &[], prefer: None, sandbox_writable: &[".git"], needs_network: false,
 } }

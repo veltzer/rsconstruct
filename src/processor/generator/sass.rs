@@ -74,7 +74,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "sass", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "sass")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "sass")),
+    project: Some(crate::tools::InstallMethod::npm("sass")),
+    machine: Some(crate::tools::InstallMethod::npm("sass")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

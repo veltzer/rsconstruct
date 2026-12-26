@@ -151,8 +151,8 @@ inventory::submit! {
 // tool directory, installed ahead of the sync.
 inventory::submit! { crate::tools::ToolInfo {
     name: "uv", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("binary", "uv")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "uv")),
+    project: Some(crate::tools::InstallMethod::binary("uv")),
+    machine: Some(crate::tools::InstallMethod::pip("uv")),
     alternatives: &[], prefer: None,
     // `uv sync` builds the project's environment.
     sandbox_writable: &[".venv"],

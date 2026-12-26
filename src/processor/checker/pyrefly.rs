@@ -39,7 +39,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 // interpreter writes bytecode at startup (setuptools' _distutils_hack .pth).
 inventory::submit! { crate::tools::ToolInfo {
     name: "pyrefly", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "pyrefly")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "pyrefly")),
+    project: Some(crate::tools::InstallMethod::pip("pyrefly")),
+    machine: Some(crate::tools::InstallMethod::pip("pyrefly")),
     alternatives: &[], prefer: None, sandbox_writable: &["**/__pycache__"], needs_network: false,
 } }

@@ -236,8 +236,8 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "marp", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "@marp-team/marp-cli")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "@marp-team/marp-cli")),
+    project: Some(crate::tools::InstallMethod::npm("@marp-team/marp-cli")),
+    machine: Some(crate::tools::InstallMethod::npm("@marp-team/marp-cli")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 

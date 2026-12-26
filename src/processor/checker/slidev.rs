@@ -34,8 +34,8 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "slidev", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "@slidev/cli")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "@slidev/cli")),
+    project: Some(crate::tools::InstallMethod::npm("@slidev/cli")),
+    machine: Some(crate::tools::InstallMethod::npm("@slidev/cli")),
     // `slidev build` writes the built deck to `dist/`. The processor is a
     // checker, so nothing declares those files; natively they are written
     // untracked, and this keeps that true under the sandbox. Its Vite build

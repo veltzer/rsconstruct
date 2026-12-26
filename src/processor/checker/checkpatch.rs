@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "checkpatch.pl", runtime: "perl",
-    project: Some(crate::tools::InstallMethod::new("binary", "checkpatch.pl")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "checkpatch.pl")),
+    project: Some(crate::tools::InstallMethod::binary("checkpatch.pl")),
+    machine: Some(crate::tools::InstallMethod::binary("checkpatch.pl")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

@@ -44,9 +44,9 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 // crate. The binary comes first so a repo needs no Rust toolchain to lint Lua.
 inventory::submit! { crate::tools::ToolInfo {
     name: "selene", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "selene")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "selene")),
-    alternatives: &[crate::tools::InstallMethod::new("cargo", "selene")],
+    project: Some(crate::tools::InstallMethod::binary("selene")),
+    machine: Some(crate::tools::InstallMethod::binary("selene")),
+    alternatives: &[crate::tools::InstallMethod::cargo("selene")],
     prefer: None,
     sandbox_writable: &[],
     needs_network: false,

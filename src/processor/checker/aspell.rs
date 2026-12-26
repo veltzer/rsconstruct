@@ -244,6 +244,6 @@ inventory::submit! {
 inventory::submit! { crate::tools::ToolInfo {
     name: "aspell", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "aspell")),
+    machine: Some(crate::tools::InstallMethod::apt("aspell")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

@@ -107,7 +107,7 @@ inventory::submit! {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "markdownlint", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "markdownlint-cli")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "markdownlint-cli")),
+    project: Some(crate::tools::InstallMethod::npm("markdownlint-cli")),
+    machine: Some(crate::tools::InstallMethod::npm("markdownlint-cli")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

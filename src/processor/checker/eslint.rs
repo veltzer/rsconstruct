@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "eslint", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "eslint")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "eslint")),
+    project: Some(crate::tools::InstallMethod::npm("eslint")),
+    machine: Some(crate::tools::InstallMethod::npm("eslint")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

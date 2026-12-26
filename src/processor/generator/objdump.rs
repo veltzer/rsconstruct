@@ -66,6 +66,6 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 inventory::submit! { crate::tools::ToolInfo {
     name: "objdump", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "binutils")),
+    machine: Some(crate::tools::InstallMethod::apt("binutils")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

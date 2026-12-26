@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "shellcheck", runtime: "system",
-    project: Some(crate::tools::InstallMethod::new("binary", "shellcheck")),
-    machine: Some(crate::tools::InstallMethod::new("apt", "shellcheck")),
+    project: Some(crate::tools::InstallMethod::binary("shellcheck")),
+    machine: Some(crate::tools::InstallMethod::apt("shellcheck")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

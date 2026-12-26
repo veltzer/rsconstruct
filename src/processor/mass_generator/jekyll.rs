@@ -467,7 +467,7 @@ inventory::submit! {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "jekyll", runtime: "ruby",
-    project: Some(crate::tools::InstallMethod::new("gem", "jekyll")),
-    machine: Some(crate::tools::InstallMethod::new("gem", "jekyll")),
+    project: Some(crate::tools::InstallMethod::gem("jekyll")),
+    machine: Some(crate::tools::InstallMethod::gem("jekyll")),
     alternatives: &[], prefer: None, sandbox_writable: &[".jekyll-cache"], needs_network: false,
 } }

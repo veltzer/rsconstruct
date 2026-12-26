@@ -35,6 +35,6 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 inventory::submit! { crate::tools::ToolInfo {
     name: "php", runtime: "system",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "php-cli")),
+    machine: Some(crate::tools::InstallMethod::apt("php-cli")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

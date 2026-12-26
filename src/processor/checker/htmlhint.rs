@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "htmlhint", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "htmlhint")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "htmlhint")),
+    project: Some(crate::tools::InstallMethod::npm("htmlhint")),
+    machine: Some(crate::tools::InstallMethod::npm("htmlhint")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

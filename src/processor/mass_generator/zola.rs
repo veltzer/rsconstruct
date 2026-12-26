@@ -1618,8 +1618,8 @@ inventory::submit! {
 // automatable route.
 inventory::submit! { crate::tools::ToolInfo {
     name: "zola", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "zola")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "zola")),
+    project: Some(crate::tools::InstallMethod::binary("zola")),
+    machine: Some(crate::tools::InstallMethod::binary("zola")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 

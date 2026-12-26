@@ -34,11 +34,11 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "yq", runtime: "system",
-    project: Some(crate::tools::InstallMethod::new("pip", "yq")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "yq")),
+    project: Some(crate::tools::InstallMethod::pip("yq")),
+    machine: Some(crate::tools::InstallMethod::pip("yq")),
     alternatives: &[
-        crate::tools::InstallMethod::new("snap", "yq"),
-        crate::tools::InstallMethod::new("apt", "yq"),
+        crate::tools::InstallMethod::snap("yq"),
+        crate::tools::InstallMethod::apt("yq"),
     ],
     prefer: None,
     sandbox_writable: &[],

@@ -170,7 +170,7 @@ inventory::submit! {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "mdl", runtime: "ruby",
-    project: Some(crate::tools::InstallMethod::new("gem", "mdl")),
-    machine: Some(crate::tools::InstallMethod::new("gem", "mdl")),
+    project: Some(crate::tools::InstallMethod::gem("mdl")),
+    machine: Some(crate::tools::InstallMethod::gem("mdl")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

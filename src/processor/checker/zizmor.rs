@@ -46,9 +46,9 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "zizmor", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "zizmor")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "zizmor")),
-    alternatives: &[crate::tools::InstallMethod::new("cargo", "zizmor")],
+    project: Some(crate::tools::InstallMethod::binary("zizmor")),
+    machine: Some(crate::tools::InstallMethod::binary("zizmor")),
+    alternatives: &[crate::tools::InstallMethod::cargo("zizmor")],
     prefer: None,
     sandbox_writable: &[],
     needs_network: false,

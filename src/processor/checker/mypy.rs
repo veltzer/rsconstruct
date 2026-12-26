@@ -37,7 +37,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "mypy", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "mypy")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "mypy")),
+    project: Some(crate::tools::InstallMethod::pip("mypy")),
+    machine: Some(crate::tools::InstallMethod::pip("mypy")),
     alternatives: &[], prefer: None, sandbox_writable: &[".mypy_cache", "**/__pycache__"], needs_network: false,
 } }

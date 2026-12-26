@@ -150,8 +150,8 @@ inventory::submit! {
 // npm ships inside the Node.js release, so the project's npm is its node.
 inventory::submit! { crate::tools::ToolInfo {
     name: "npm", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("binary", "node")),
-    machine: Some(crate::tools::InstallMethod::new("apt", "npm")),
+    project: Some(crate::tools::InstallMethod::binary("node")),
+    machine: Some(crate::tools::InstallMethod::apt("npm")),
     // npm downloads the project's packages into `node_modules` (bound
     // straight to the real tree at the root; beside each package.json for
     // one in a subdirectory), and writes `package-lock.json` when there is

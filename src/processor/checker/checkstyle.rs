@@ -35,6 +35,6 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 inventory::submit! { crate::tools::ToolInfo {
     name: "checkstyle", runtime: "jvm",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "checkstyle")),
+    machine: Some(crate::tools::InstallMethod::apt("checkstyle")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

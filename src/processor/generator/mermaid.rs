@@ -126,7 +126,7 @@ mod tests {
 }
 inventory::submit! { crate::tools::ToolInfo {
     name: "mmdc", runtime: "node",
-    project: Some(crate::tools::InstallMethod::new("npm", "@mermaid-js/mermaid-cli")),
-    machine: Some(crate::tools::InstallMethod::new("npm", "@mermaid-js/mermaid-cli")),
+    project: Some(crate::tools::InstallMethod::npm("@mermaid-js/mermaid-cli")),
+    machine: Some(crate::tools::InstallMethod::npm("@mermaid-js/mermaid-cli")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

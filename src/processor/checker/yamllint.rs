@@ -34,7 +34,7 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "yamllint", runtime: "python",
-    project: Some(crate::tools::InstallMethod::new("pip", "yamllint")),
-    machine: Some(crate::tools::InstallMethod::new("pip", "yamllint")),
+    project: Some(crate::tools::InstallMethod::pip("yamllint")),
+    machine: Some(crate::tools::InstallMethod::pip("yamllint")),
     alternatives: &[], prefer: None, sandbox_writable: &["**/__pycache__"], needs_network: false,
 } }

@@ -94,12 +94,6 @@ The 18 in-process checkers repeat one shape, and so do nine
 builtin checkers and a `MassTool` adapter for mass generators would absorb
 most of it.
 
-### Install methods are strings
-
-The install method of a tool is a string matched in about a dozen places.
-An enum with one `plan()` function would serve both the preview and the
-execution, and a new method would be added in one place.
-
 ### Parity tests for the engines
 
 Only 4 of the 12 engines have a committed differential test against the real

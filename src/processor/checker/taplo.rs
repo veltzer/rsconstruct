@@ -34,9 +34,9 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "taplo", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "taplo")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "taplo")),
-    alternatives: &[crate::tools::InstallMethod::new("cargo", "taplo-cli")],
+    project: Some(crate::tools::InstallMethod::binary("taplo")),
+    machine: Some(crate::tools::InstallMethod::binary("taplo")),
+    alternatives: &[crate::tools::InstallMethod::cargo("taplo-cli")],
     prefer: None,
     sandbox_writable: &[],
     // Fetches the JSON schemas its schema catalog associates with a file.

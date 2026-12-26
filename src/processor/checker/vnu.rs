@@ -102,14 +102,14 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 } }
 inventory::submit! { crate::tools::ToolInfo {
     name: "vnu.jar", runtime: "jvm",
-    project: Some(crate::tools::InstallMethod::new("binary", "vnu.jar")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "vnu.jar")),
+    project: Some(crate::tools::InstallMethod::binary("vnu.jar")),
+    machine: Some(crate::tools::InstallMethod::binary("vnu.jar")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }
 // The headless runtime: the checker draws nothing.
 inventory::submit! { crate::tools::ToolInfo {
     name: "java", runtime: "jvm",
     project: None,
-    machine: Some(crate::tools::InstallMethod::new("apt", "default-jre-headless")),
+    machine: Some(crate::tools::InstallMethod::apt("default-jre-headless")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: false,
 } }

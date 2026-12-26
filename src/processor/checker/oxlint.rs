@@ -46,11 +46,11 @@ inventory::submit! { crate::registries::ProcessorPlugin {
 // node nor a Rust toolchain to lint JavaScript.
 inventory::submit! { crate::tools::ToolInfo {
     name: "oxlint", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("binary", "oxlint")),
-    machine: Some(crate::tools::InstallMethod::new("binary", "oxlint")),
+    project: Some(crate::tools::InstallMethod::binary("oxlint")),
+    machine: Some(crate::tools::InstallMethod::binary("oxlint")),
     alternatives: &[
-        crate::tools::InstallMethod::new("npm", "oxlint"),
-        crate::tools::InstallMethod::new("cargo", "oxlint"),
+        crate::tools::InstallMethod::npm("oxlint"),
+        crate::tools::InstallMethod::cargo("oxlint"),
     ],
     prefer: None,
     sandbox_writable: &[],

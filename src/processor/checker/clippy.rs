@@ -255,7 +255,7 @@ inventory::submit! {
 // advisory database on every run.
 inventory::submit! { crate::tools::ToolInfo {
     name: "cargo-deny", runtime: "rust",
-    project: Some(crate::tools::InstallMethod::new("cargo", "cargo-deny")),
-    machine: Some(crate::tools::InstallMethod::new("cargo", "cargo-deny")),
+    project: Some(crate::tools::InstallMethod::cargo("cargo-deny")),
+    machine: Some(crate::tools::InstallMethod::cargo("cargo-deny")),
     alternatives: &[], prefer: None, sandbox_writable: &[], needs_network: true,
 } }
