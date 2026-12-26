@@ -373,6 +373,69 @@ project's 2.6k directories. About 5.4k are `.svg` paths that do not exist.
 A build with a cold page cache was not measured: dropping the cache needs
 root.
 
+## Run: 2026-12-26 — classification on `-j` threads against a remote cache
+
+### Target (2026-12-26)
+
+A build with an empty local cache that restores everything from the
+[remote cache](../remote-caching.md). Deciding a product's fate there is
+a round trip: the descriptor, and for a generator its objects.
+
+### Change (2026-12-26)
+
+Shipped in 0.9.235. Before it, a product was classified in parallel only
+in the up-front pass, and only in a dependency level of at least 128
+products (64 per thread). Everything else was one round trip after
+another on the coordinator, with the `-j` workers idle:
+
+- a level of fewer than 128 products;
+- every product downstream of one that is built or restored, which the
+  up-front pass cannot decide and the executor classifies when its wave
+  is dispatched (`prepare_level_work`).
+
+Both now run on up to `-j` threads, and with a remote cache to pull from
+a thread may take a single product (`classify_grain`).
+
+### Method
+
+Three synthetic projects of in-process processors, so no tool's run time
+is in the numbers:
+
+- `wide`: 500 Markdown files, `checker.ascii` and
+  `generator.imarkdown2html` over them. 1000 products in one level.
+- `small`: the same with 30 files. 60 products in one level.
+- `chain`: 500 Markdown files through `generator.imarkdown2html`, and
+  `checker.ascii` over the 500 HTML files it writes. Two levels of 500.
+
+The remote is the HTTP backend (one `curl` process per request) against
+a threaded server on the same machine, once as is and once sleeping 25 ms
+before each answer to stand for a network. Each run removes
+`.rsconstruct` and `out`, then times `rsconstruct build -j16`, which
+restores every product and builds none. Mean of 5 runs, the release
+binaries of 0.9.234 and 0.9.235, 16 hardware threads.
+
+### Result
+
+| Project | Delay | 0.9.234 | 0.9.235 | Speedup |
+| --- | --- | --- | --- | --- |
+| `wide` | 0 ms | 0.89 s | 0.95 s | none |
+| `small` | 0 ms | 0.62 s | 0.10 s | 6x |
+| `chain` | 0 ms | 4.58 s | 0.79 s | 5.8x |
+| `wide` | 25 ms | 4.76 s | 4.48 s | 1.06x |
+| `small` | 25 ms | 3.18 s | 0.30 s | 10.6x |
+| `chain` | 25 ms | 22.66 s | 3.52 s | 6.4x |
+
+`wide` was already classified on 15 threads and gains nothing; its 0 ms
+difference is within the spread of the runs. `small` and `chain` were
+serial and now use all 16 threads. The gain is bounded by `-j` and grows
+with the cost of a round trip.
+
+A build that does not touch the remote is unchanged: restoring `chain`'s
+500 outputs from the local cache takes 0.02 to 0.03 s with either
+version.
+
+Not measured: an S3 remote, a real network, and a fleet repository.
+
 ## See also
 
 - [Path Interning](path-interning.md) — the optimization applied in the
