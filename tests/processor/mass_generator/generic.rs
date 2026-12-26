@@ -650,6 +650,44 @@ fn generic_clean_product_keeps_its_output_through_a_run() {
     assert_eq!(result.count_status("restored"), 0, "{:?}", result.products);
 }
 
+/// The same run, with the cache unable to give `b.html` back: its objects
+/// were deleted, though the cache still lists the product. Then what the
+/// tool wrote is `b`'s output. It is kept and cached as built, and the
+/// build after finds nothing to do.
+#[test]
+fn generic_clean_product_the_cache_lost_keeps_the_tools_copy() {
+    let temp_dir = setup_site_project(CONFIG);
+    let root = temp_dir.path();
+    write_file(root, ".stamp_b", "");
+
+    build_ok(root);
+    assert_eq!(
+        fs::read_to_string(root.join("_site/b.html")).unwrap(),
+        "<h1>b</h1>\npage b\ntitle = \"Demo\"\n1\n"
+    );
+
+    fs::remove_dir_all(root.join(".rsconstruct/objects")).unwrap();
+    write_file(root, "docs/a.md", "page a, revised\n");
+    let result = build_ok(root);
+    assert_eq!(tool_runs(root), 2);
+    assert_eq!(result.count_status("success"), 2, "{:?}", result.products);
+    let second = "<h1>b</h1>\npage b\ntitle = \"Demo\"\n2\n";
+    assert_eq!(
+        fs::read_to_string(root.join("_site/b.html")).unwrap(),
+        second
+    );
+
+    // Cached as built: nothing runs, and b.html stays.
+    let result = build_ok(root);
+    assert_eq!(tool_runs(root), 2);
+    assert_eq!(result.count_status("success"), 0, "{:?}", result.products);
+    assert_eq!(result.count_status("restored"), 0, "{:?}", result.products);
+    assert_eq!(
+        fs::read_to_string(root.join("_site/b.html")).unwrap(),
+        second
+    );
+}
+
 /// Several predicted files can depend on exactly the same sources (a tag's
 /// index page, its `page/1/` redirect and its feed, say). The cache key must
 /// still tell them apart: the first run of this scenario "restored" the

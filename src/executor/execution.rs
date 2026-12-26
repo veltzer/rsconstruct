@@ -2226,6 +2226,114 @@ impl Executor<'_> {
 mod tests {
     use super::*;
 
+    /// A checker for [`a_panic_in_a_batch_of_a_build_fails_one_product`]:
+    /// it panics on `bad`, alone or in a batch, and records each call.
+    struct PanicsOn {
+        scan: crate::config::StandardConfig,
+        bad: PathBuf,
+        calls: Arc<Mutex<Vec<usize>>>,
+    }
+
+    impl crate::processor::Processor for PanicsOn {
+        fn scan_config(&self) -> &crate::config::StandardConfig {
+            &self.scan
+        }
+
+        fn config_json(&self) -> Option<String> {
+            None
+        }
+
+        fn execute(&self, ctx: &Invocation<'_>, product: &Product) -> anyhow::Result<()> {
+            self.execute_batch(ctx, &[product])
+                .pop()
+                .expect("one result for one product")
+        }
+
+        fn execute_batch(
+            &self,
+            _ctx: &Invocation<'_>,
+            products: &[&Product],
+        ) -> Vec<anyhow::Result<()>> {
+            self.calls.lock().push(products.len());
+            assert!(
+                products.iter().all(|p| p.inputs[0] != self.bad),
+                "cannot read the report"
+            );
+            products.iter().map(|_| Ok(())).collect()
+        }
+    }
+
+    /// The same through a build: three files of a batching checker go to it
+    /// in one batch, which panics because of one of them. The build runs
+    /// the three singly, fails that one alone with its name and the panic's
+    /// message, and records the other two as checked.
+    #[test]
+    fn a_panic_in_a_batch_of_a_build_fails_one_product() {
+        crate::runtime_flags::init_for_test();
+        // A plugin that can batch, which is what lets its instance batch.
+        let name = "processor.checker.prettier";
+        let files = ["Cargo.toml", "LICENSE", "README.md"];
+        let mut scan = crate::config::StandardConfig::default();
+        scan.batching.batch = true;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let mut processors = crate::processor::ProcessorMap::new();
+        processors.insert(
+            name.to_string(),
+            Box::new(PanicsOn {
+                scan,
+                bad: PathBuf::from("LICENSE"),
+                calls: Arc::clone(&calls),
+            }),
+        );
+        let mut graph = BuildGraph::new();
+        for file in files {
+            graph
+                .add_product(vec![PathBuf::from(file)], Vec::new(), name, None)
+                .unwrap();
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let store = ObjectStore::new_in(tmp.path());
+        let ctx = crate::build_context::BuildContext::new();
+        ctx.set_mtime_check(false);
+        let policy = crate::executor::IncrementalPolicy;
+        let run = crate::executor::RunFlags {
+            force: false,
+            keep_going: true,
+            timings: false,
+        };
+        let executor = Executor::new(
+            &processors,
+            &ctx,
+            &policy,
+            crate::executor::ExecutorOptions {
+                parallel: 1,
+                verbose: false,
+                display_opts: crate::display::DisplayOptions::default(),
+                batch_size: Some(0),
+                explain: false,
+                retry: 0,
+                run,
+                worker_stack_bytes: 8 * 1024 * 1024,
+                builtin_setup: crate::sandbox::BuiltinSetup::default(),
+                sandbox_builtin_children: 0,
+            },
+        );
+        let order = graph.topological_sort().unwrap();
+        let classification =
+            crate::executor::classify_products(&ctx, &policy, &graph, &order, &store, false, 1);
+        let stats = executor
+            .execute(&mut graph, &store, &classification, None)
+            .unwrap();
+
+        assert_eq!(*calls.lock(), [3, 1, 1, 1], "the batch, then each alone");
+        assert_eq!(stats.failed_count, 1, "{:?}", stats.failed_messages);
+        assert_eq!(stats.total_processed(), 2);
+        let message = &stats.failed_messages[0];
+        assert!(message.contains("LICENSE"), "{message}");
+        assert!(message.contains("cannot read the report"), "{message}");
+        assert!(!message.contains("Cargo.toml"), "{message}");
+    }
+
     /// `0` means the whole group in one chunk; an explicit size wins.
     /// A batch that panics is run again product by product: the one whose
     /// own run panics fails, with its name, and the others get the result

@@ -247,7 +247,13 @@ fn completions(project: &Path, extra: &[&str]) -> (Vec<(String, String)>, u64) {
         .env("PATH", path_env)
         .output()
         .expect("run rsconstruct");
-    let events = crate::common::json_lines(&output.stdout);
+    completions_in(&output.stdout)
+}
+
+/// The completion events in a `--json` build's output, as (product,
+/// status) in the order they came, and the summary's `not_run`.
+fn completions_in(stdout: &[u8]) -> (Vec<(String, String)>, u64) {
+    let events = crate::common::json_lines(stdout);
     let ended = events
         .iter()
         .filter(|event| event["event"] == "product_complete")
@@ -333,4 +339,94 @@ src_dirs = ["late"]
         ]
     );
     assert_eq!(not_run, 0);
+}
+
+/// Ctrl+C: the product whose tool was running is `interrupted`, and the two
+/// behind it, never reached, are listed as `not_run`. The summary counts
+/// all three as not run.
+#[test]
+fn products_an_interrupted_build_never_reached_are_listed() {
+    let temp_dir = TempDir::new().unwrap();
+    let project = temp_dir.path();
+    // `exec`, so the signal the build passes on ends the sleep itself.
+    write_tool(project, "hang", "touch started\nexec sleep 60\n");
+    write_tool(project, "copy", "cp \"$1\" \"$2\"\n");
+    fs::write(
+        project.join("rsconstruct.toml"),
+        r#"[build]
+hash_tool_versions = false
+execution_model = "native"
+
+[processor.generator.generic.first]
+command = "hang"
+output_dir = "mid"
+output_extension = "b"
+batch = false
+src_extensions = [".first"]
+src_dirs = ["src"]
+
+[processor.generator.generic.second]
+command = "copy"
+output_dir = "late"
+output_extension = "c"
+batch = false
+src_extensions = [".b"]
+src_dirs = ["mid"]
+
+[processor.generator.generic.third]
+command = "copy"
+output_dir = "last"
+output_extension = "d"
+batch = false
+src_extensions = [".c"]
+src_dirs = ["late"]
+"#,
+    )
+    .unwrap();
+    fs::create_dir_all(project.join("src")).unwrap();
+    fs::write(project.join("src/a.first"), "a\n").unwrap();
+
+    let path_env = format!(
+        "{}:{}",
+        project.join("toolbin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let child = crate::common::rsconstruct_command(project)
+        .args(["--json", "build", "-j", "1"])
+        .env("NO_COLOR", "1")
+        .env("PATH", path_env)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("start rsconstruct");
+    let started = project.join("started");
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while !started.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first tool never started"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let signalled = std::process::Command::new("kill")
+        .args(["-INT", &child.id().to_string()])
+        .status()
+        .expect("run kill");
+    assert!(signalled.success());
+    let output = child.wait_with_output().expect("wait for rsconstruct");
+    assert!(!output.status.success(), "an interrupted build fails");
+
+    let pair = |product: &str, status: &str| (product.to_string(), status.to_string());
+    let (ended, not_run) = completions_in(&output.stdout);
+    assert_eq!(
+        ended,
+        [
+            pair("src/a.first", "interrupted"),
+            pair("mid/a.b", "not_run"),
+            pair("late/a.c", "not_run"),
+        ],
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(not_run, 3);
 }
