@@ -52,8 +52,8 @@ pub fn walk_files(dir: &Path) -> Result<Vec<PathBuf>> {
                 // a crash) are included deliberately: `trim` collects
                 // them as unreferenced garbage — a filter here once made
                 // crash-orphaned temp files permanently unreclaimable by
-                // every management command. redb's exclusive lock means
-                // no second process is mid-write while we walk.
+                // every management command. The project's lock means no
+                // other process is mid-write while we walk.
                 result.push(path);
             }
         }

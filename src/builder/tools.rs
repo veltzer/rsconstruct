@@ -357,6 +357,7 @@ fn apply_project_tools(
         abis.borrow_mut().insert(method, abi.clone());
         Ok(abi)
     };
+    crate::state::lock()?;
     crate::tool_store::sync(
         std::path::Path::new("."),
         &store,

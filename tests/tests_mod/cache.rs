@@ -299,14 +299,17 @@ fn cache_clear_removes_the_cache_and_keeps_the_output_record() {
     let clear = run_rsconstruct(project_path, &["cache", "clear"]);
     assert!(clear.status.success());
 
-    let left: Vec<String> = fs::read_dir(project_path.join(".rsconstruct"))
+    // The lock file stays for as long as the directory does: see
+    // `state::clear_state_dir`.
+    let mut left: Vec<String> = fs::read_dir(project_path.join(".rsconstruct"))
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
+    left.sort();
     assert_eq!(
         left,
-        ["outputs.json"],
-        "only the output record should be left after cache clear"
+        ["lock", "outputs.json"],
+        "only the output record and the lock file should be left after cache clear"
     );
 
     // The template is gone: its output is an orphan the next build must
@@ -842,4 +845,61 @@ fn json_build_reports_removed_orphan_outputs() {
     let output = run_rsconstruct(project_path, &["--json", "build"]);
     let events = crate::common::json_lines(&output.stdout);
     assert!(events.iter().all(|e| e["event"] != "orphan_outputs"));
+}
+
+/// rsconstruct is single-process per project: while one process holds the
+/// project's lock, every command that reads or writes the project's state
+/// is refused at once and changes nothing, a command that needs no state
+/// still runs, and the refused commands work once the lock is free.
+#[test]
+fn a_second_process_in_a_project_is_refused() {
+    let temp_dir = setup_test_project();
+    let project_path = temp_dir.path();
+    fs::write(project_path.join("tera.templates/a.txt.tera"), "a").unwrap();
+    let output = run_rsconstruct(project_path, &["build"]);
+    assert!(output.status.success());
+
+    let lock_path = project_path.join(".rsconstruct/lock");
+    assert!(lock_path.is_file(), "the build left its lock file");
+    let held = fs::File::open(&lock_path).unwrap();
+    held.try_lock()
+        .expect("no process holds the lock after the build");
+
+    let stateful: [&[&str]; 5] = [
+        &["build"],
+        &["status"],
+        &["clean", "outputs"],
+        &["cache", "clear"],
+        &["cache", "compact"],
+    ];
+    for args in stateful {
+        let output = run_rsconstruct(project_path, args);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{args:?} ran beside a holder");
+        assert!(
+            stderr.contains("Another rsconstruct process is running in this project"),
+            "{args:?}: {stderr}"
+        );
+    }
+    assert!(project_path.join(".rsconstruct/db.redb").exists());
+    assert!(project_path.join("a.txt").exists());
+
+    for args in [&["processor", "list"][..], &["version"][..]] {
+        let output = run_rsconstruct(project_path, args);
+        assert!(
+            output.status.success(),
+            "{args:?} needs no state: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    drop(held);
+    for args in stateful {
+        let output = run_rsconstruct(project_path, args);
+        assert!(
+            output.status.success(),
+            "{args:?} after the holder left: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

@@ -41,9 +41,9 @@ once complete, so an interrupted install never leaves a half-written entry.
 **How projects use it.** `tool install project` gives each project exactly the
 versions its lock names, in `.rsconstruct/tools/pkgs/`, as hard links to the
 store's files (copies when the project is on another filesystem). A version is
-therefore installed once per machine, however many projects lock it. One
-`tool install project` runs at a time in a project (a lock on
-`.rsconstruct/tools/.sync.lock`); a second one waits for the first.
+therefore installed once per machine, however many projects lock it.
+`tool install project` holds the project's lock, as a build does, so it is
+refused while another rsconstruct runs in the project.
 `tool check` and the build's lock check look at `bin/` as well as `pkgs/`: a
 tool whose right version is installed but not linked into `bin/` is reported,
 since the machine's copy would run in its place. Store

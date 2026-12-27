@@ -1332,9 +1332,9 @@ fn real_files_under(root: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> Result<(
 /// overlayfs's `work/work` has mode 000, so a plain `rm -rf` fails on it.
 ///
 /// Called at the start of a build, when nothing can be using them: the
-/// build holds the project's cache database open, which redb locks
-/// exclusively, so no other rsconstruct process is running in this project,
-/// and this one has not started a run yet. Nothing in a leftover run is
+/// build holds the project's lock (`state::lock`), so no other rsconstruct
+/// process is running in this project, and this one has not started a run
+/// yet. Nothing in a leftover run is
 /// worth keeping: a run reaches the tree only once it is accepted.
 pub fn remove_leftover_runs(root: &Path) -> Result<usize> {
     remove_sandbox_dir(&root.join(SANDBOX_DIR))

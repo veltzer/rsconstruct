@@ -7,8 +7,8 @@ use super::ObjectStore;
 use crate::checksum;
 use crate::config::RestoreMethod;
 
-/// Distinguishes concurrent temp files within one process; combined with the
-/// pid so concurrent rsconstruct invocations never collide either.
+/// Distinguishes the temp files of the threads of a build. The project's
+/// lock (`state::lock`) means no other process writes the store.
 pub(super) static NEXT_TMP_ID: AtomicU64 = AtomicU64::new(0);
 
 impl ObjectStore {
@@ -54,9 +54,10 @@ impl ObjectStore {
     /// so cache keys remain stable regardless of compression setting.
     /// Objects are made read-only to prevent accidental modification via hardlinks.
     ///
-    /// The blob is written to a unique temp file and renamed into place: a
-    /// crash can never leave a truncated object at the content-addressed path,
-    /// and concurrent stores of identical content don't collide.
+    /// The blob is written to a temp file and renamed into place: a crash
+    /// can never leave a truncated object at the content-addressed path, and
+    /// two threads storing identical content each rename a whole file over
+    /// the same name.
     pub(super) fn store_object(&self, content: &[u8]) -> Result<String> {
         let checksum = Self::calculate_checksum_bytes(content);
         // Short-circuit only when the object exists in the CURRENT format:
@@ -83,10 +84,23 @@ impl ObjectStore {
         };
 
         let tmp_path = parent.join(format!(
-            ".tmp-{}-{}",
-            std::process::id(),
+            ".tmp-{}",
             NEXT_TMP_ID.fetch_add(1, Ordering::Relaxed)
         ));
+        // A killed build may have left a temp file of this name, read-only:
+        // writing over it would be refused.
+        match fs::remove_file(&tmp_path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| {
+                    format!(
+                        "Failed to remove a leftover object temp file: {}",
+                        tmp_path.display()
+                    )
+                });
+            }
+        }
         fs::write(&tmp_path, &blob)
             .with_context(|| format!("Failed to write object temp file: {}", tmp_path.display()))?;
         let mut perms = fs::metadata(&tmp_path)
@@ -106,22 +120,13 @@ impl ObjectStore {
         })?;
 
         if let Err(e) = fs::rename(&tmp_path, &object_path) {
-            // A concurrent store may have placed the identical object first;
-            // that's success. Otherwise clean up the temp file and fail.
-            let mut writable = fs::metadata(&tmp_path).map(|m| m.permissions());
-            if let Ok(ref mut perms) = writable {
-                perms.set_readonly(false);
-                let _ = fs::set_permissions(&tmp_path, perms.clone());
-            }
             let _ = fs::remove_file(&tmp_path);
-            if !object_path.exists() {
-                return Err(e).with_context(|| {
-                    format!(
-                        "Failed to move object into place: {}",
-                        object_path.display()
-                    )
-                });
-            }
+            return Err(e).with_context(|| {
+                format!(
+                    "Failed to move object into place: {}",
+                    object_path.display()
+                )
+            });
         }
 
         Ok(checksum)

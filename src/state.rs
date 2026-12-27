@@ -7,14 +7,21 @@
 //! generators. Each used to spell the directory's name itself (twelve
 //! modules held a `".rsconstruct"` literal), open its own database with its
 //! own error text, and decide alone what a damaged entry means. This module
-//! holds the three things they must agree on:
+//! holds the four things they must agree on:
 //!
+//! - **One process.** rsconstruct is single-process per project: whatever
+//!   reads or writes the project's state holds [`lock`] from its first use
+//!   of the directory until it exits, and a second process is refused. No
+//!   store defends itself against another process: temp names carry no
+//!   process id, and nothing waits for, or recovers from, a rival writer.
+//!   The sandboxed children of a build (`sandbox::sandbox_run`) are part of
+//!   the build that started them and take no lock.
 //! - **The layout.** Every path below the directory is a constant here, so
 //!   the list of what `.rsconstruct/` contains is this file.
 //! - **Opening a database.** [`open`] is the only way a store's database is
 //!   opened. A database that cannot be opened is an error that says which
-//!   of three things happened (see `db::open`): another process holds it,
-//!   the file system refused, or the file is damaged and `rsconstruct cache
+//!   of three things happened (see `db::open`): it is already open, the
+//!   file system refused, or the file is damaged and `rsconstruct cache
 //!   clear` removes it. No store deletes or recreates a database by itself.
 //! - **A damaged entry.** [`decode`] is the only way a stored entry is
 //!   parsed. An entry that does not parse is a miss, so the build computes
@@ -27,6 +34,7 @@
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// The state directory, relative to the project root.
@@ -53,6 +61,10 @@ pub const READ_TRACE_DIR: &str = ".rsconstruct/read-trace";
 
 /// Staging and state directories of the mass generators.
 pub const MASS_GENERATOR_DIR: &str = ".rsconstruct/mass_generator";
+
+/// The name, inside the state directory, of the file whose lock makes
+/// rsconstruct single-process per project (see [`lock`]).
+const LOCK_NAME: &str = "lock";
 
 /// The record of the outputs the last full build wrote (see `orphans`).
 pub const OUTPUT_RECORD: &str = ".rsconstruct/outputs.json";
@@ -120,14 +132,63 @@ impl Db {
     }
 }
 
+/// Take the lock of the project at `root`, creating the state directory
+/// and the lock file when they do not exist. The lock is held until the
+/// returned file is dropped. A lock another process holds is an error, at
+/// once: nothing waits for it.
+pub fn lock_in(root: &Path) -> Result<fs::File> {
+    let dir = root.join(DIR);
+    fs::create_dir_all(&dir)
+        .with_context(|| format!("Failed to create the state directory {}", dir.display()))?;
+    let path = dir.join(LOCK_NAME);
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("Failed to open the project lock {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "Another rsconstruct process is running in this project (it holds {}).\n\
+             rsconstruct is single-process per project: wait for it to finish, or check for \
+             stale processes.",
+            path.display()
+        ),
+        Err(fs::TryLockError::Error(e)) => {
+            Err(e).with_context(|| format!("Failed to lock {}", path.display()))
+        }
+    }
+}
+
+/// Make this process the one rsconstruct process of the project in the
+/// current directory: take its lock ([`lock_in`]) and hold it until the
+/// process exits. Taking it again is free. Called by whatever reads or
+/// writes the project's state: [`open`] does it for every store, and the
+/// commands that work on the directory without opening a database (`cache
+/// clear`, `cache compact`, a tool sync, a write of rsconstruct.lock) call
+/// it themselves.
+pub fn lock() -> Result<()> {
+    static HELD: Mutex<Option<fs::File>> = Mutex::new(None);
+    let mut held = HELD
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if held.is_none() {
+        *held = Some(lock_in(Path::new(""))?);
+    }
+    drop(held);
+    Ok(())
+}
+
 /// Open a database of the project in the current directory, creating the
-/// state directory and the database when they do not exist.
+/// state directory and the database when they do not exist. Takes the
+/// project's [`lock`] first.
 pub fn open(db: Db) -> Result<redb::Database> {
+    lock()?;
     open_in(db, Path::new(""))
 }
 
-/// [`open`] for the project at `root`. Lets tests use a tempdir without
-/// changing the process-wide current directory.
+/// [`open`] for the project at `root`, without its lock. Lets tests use a
+/// tempdir without changing the process-wide current directory.
 pub fn open_in(db: Db, root: &Path) -> Result<redb::Database> {
     let dir = root.join(DIR);
     fs::create_dir_all(&dir)
@@ -178,47 +239,16 @@ fn survives_clear(name: &std::ffi::OsStr, clear: Clear) -> bool {
     name == TOOLS_NAME || (clear == Clear::Cache && name == OUTPUT_RECORD_NAME)
 }
 
-/// Take the lock redb holds on each database in `dir`, so that the
-/// directory is cleared only when no other rsconstruct process is using
-/// it. The files are locked, not opened as databases: clearing must work
-/// on a corrupted one. The returned files hold the locks until dropped.
-fn lock_databases(dir: &Path) -> Result<Vec<fs::File>> {
-    let entries =
-        fs::read_dir(dir).with_context(|| format!("Failed to read directory {}", dir.display()))?;
-    let mut locked = Vec::new();
-    for entry in entries {
-        let path = entry
-            .with_context(|| format!("Failed to read directory {}", dir.display()))?
-            .path();
-        if path.extension().is_none_or(|ext| ext != "redb") || !path.is_file() {
-            continue;
-        }
-        let file =
-            fs::File::open(&path).with_context(|| format!("Failed to open {}", path.display()))?;
-        match file.try_lock() {
-            Ok(()) => locked.push(file),
-            Err(fs::TryLockError::WouldBlock) => anyhow::bail!(
-                "Another rsconstruct process is using {}: not clearing {} under it.\n\
-                 Wait for it to finish, or check for stale processes.",
-                path.display(),
-                dir.display()
-            ),
-            Err(fs::TryLockError::Error(e)) => {
-                return Err(e).with_context(|| format!("Failed to lock {}", path.display()));
-            }
-        }
-    }
-    Ok(locked)
-}
-
 /// Remove the `.rsconstruct` state directory `dir`, except for its `tools/`
 /// and, for `cache clear`, the record of the last build's outputs (see
 /// [`Clear`]). Returns whether anything was removed.
 ///
-/// `cache clear` is refused while another rsconstruct process has a
-/// database in `dir` open: it used to delete the cache from under a running
-/// build, which then failed on, or wrote into, a directory that was half
-/// gone.
+/// The caller holds the project's [`lock`], so no build is running in the
+/// directory: `cache clear` used to delete the cache from under one, which
+/// then failed on, or wrote into, a directory that was half gone. The lock
+/// file is the last thing removed, and only when the directory itself
+/// goes: removed any earlier, a process starting then would take a new
+/// lock and have its databases deleted by the rest of this clear.
 ///
 /// The sandbox directory goes first, through the sandbox's own removal: a
 /// build killed mid-run leaves overlayfs `work/work` directories with mode
@@ -227,13 +257,6 @@ pub fn clear_state_dir(dir: &Path, clear: Clear) -> Result<bool> {
     if !dir.exists() {
         return Ok(false);
     }
-    // `clean all` runs with a `Builder`, which has the cache database open
-    // and so holds its lock already; taking it again here would only
-    // collide with ourselves.
-    let _databases = match clear {
-        Clear::Cache => lock_databases(dir)?,
-        Clear::Everything => Vec::new(),
-    };
     let sandbox = dir.join(SANDBOX_NAME);
     let mut removed = sandbox.exists();
     crate::sandbox::remove_sandbox_dir(&sandbox)?;
@@ -242,6 +265,9 @@ pub fn clear_state_dir(dir: &Path, clear: Clear) -> Result<bool> {
     let mut kept = false;
     for entry in entries {
         let entry = entry.with_context(|| format!("Failed to read directory {}", dir.display()))?;
+        if entry.file_name() == LOCK_NAME {
+            continue;
+        }
         if survives_clear(&entry.file_name(), clear) {
             kept = true;
             continue;
@@ -257,6 +283,14 @@ pub fn clear_state_dir(dir: &Path, clear: Clear) -> Result<bool> {
         removed = true;
     }
     if !kept {
+        let lock = dir.join(LOCK_NAME);
+        match fs::remove_file(&lock) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                return Err(e).with_context(|| format!("Failed to remove {}", lock.display()));
+            }
+        }
         fs::remove_dir(dir).with_context(|| format!("Failed to remove {}", dir.display()))?;
         removed = true;
     }
@@ -289,7 +323,7 @@ mod tests {
             assert_eq!(
                 Path::new(db.file_name()).extension(),
                 Some(std::ffi::OsStr::new("redb")),
-                "`cache compact` and the clear lock find databases by this extension"
+                "`cache compact` finds databases by this extension"
             );
         }
     }
@@ -303,17 +337,14 @@ mod tests {
     }
 
     /// Opening creates the state directory, and a second open of the same
-    /// database is refused with the message that names the other process.
+    /// database is refused: redb allows one handle.
     #[test]
     fn open_creates_the_directory_and_reports_a_held_lock() {
         let tmp = tempfile::TempDir::new().unwrap();
         let db = open_in(Db::Deps, tmp.path()).unwrap();
         assert!(tmp.path().join(DIR).join("deps.redb").is_file());
         let err = open_in(Db::Deps, tmp.path()).unwrap_err().to_string();
-        assert!(
-            err.contains("Another rsconstruct process is using"),
-            "{err}"
-        );
+        assert!(err.contains("is already open"), "{err}");
         drop(db);
         open_in(Db::Deps, tmp.path()).unwrap();
     }
@@ -350,25 +381,40 @@ mod tests {
         assert!(!clear_state_dir(&bare, Clear::Everything).unwrap());
     }
 
-    /// A clear does not delete the cache from under a process that has it
-    /// open, and goes through once that process is done.
+    /// The project lock is held by one holder at a time: a second is
+    /// refused at once, with the message that says why, and gets it when
+    /// the first is done. A clear keeps the lock file while anything else
+    /// is kept, and removes it with the directory.
     #[test]
-    fn clear_state_dir_refuses_a_cache_in_use() {
+    fn the_project_lock_admits_one_holder() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let state = tmp.path().join(".rsconstruct");
-        fs::create_dir_all(state.join("objects")).unwrap();
-        let db = open_in(Db::Mtime, tmp.path()).unwrap();
-        let err = clear_state_dir(&state, Clear::Cache)
-            .unwrap_err()
-            .to_string();
+        let state = tmp.path().join(DIR);
+        let held = lock_in(tmp.path()).unwrap();
+        assert!(state.join(LOCK_NAME).is_file());
+        let err = lock_in(tmp.path()).unwrap_err().to_string();
         assert!(
-            err.contains("Another rsconstruct process is using"),
+            err.contains("Another rsconstruct process is running in this project"),
             "{err}"
         );
-        assert!(state.join("objects").is_dir(), "nothing was removed");
-        drop(db);
+        assert!(err.contains("single-process per project"), "{err}");
+        drop(held);
+        let held = lock_in(tmp.path()).unwrap();
+
+        fs::create_dir_all(state.join("tools/bin")).unwrap();
+        fs::create_dir_all(state.join("objects")).unwrap();
         assert!(clear_state_dir(&state, Clear::Cache).unwrap());
-        assert!(!state.exists());
+        assert!(!state.join("objects").exists());
+        assert!(state.join(LOCK_NAME).is_file(), "kept beside the tools");
+        assert!(
+            lock_in(tmp.path()).is_err(),
+            "the clear did not release the lock"
+        );
+
+        fs::remove_dir_all(state.join("tools")).unwrap();
+        fs::create_dir_all(state.join("objects")).unwrap();
+        assert!(clear_state_dir(&state, Clear::Cache).unwrap());
+        assert!(!state.exists(), "the lock file goes with the directory");
+        drop(held);
     }
 
     /// A run a killed build left in the sandbox has a mode-000 overlayfs

@@ -58,19 +58,18 @@ pub fn compact_all(state_dir: &Path) -> Result<Vec<Compacted>> {
 ///
 /// The error says which of three things happened, decided from redb's
 /// error type rather than from the text of its message:
-/// - another rsconstruct process holds the lock;
+/// - the database is already open. redb allows one handle per file; the
+///   project's lock (`state::lock`) keeps other processes out before any
+///   database is opened, so this is a second open in this process;
 /// - the file could not be read or written (permissions, a full disk);
 /// - anything else: the file itself is bad, and `rsconstruct cache clear`
 ///   is the remedy. An IO failure used to be reported this way too, sending
 ///   the user to delete a healthy cache.
 pub fn open(db_path: &Path, label: &str) -> Result<Database> {
     Database::create(db_path).map_err(|e| match e {
-        redb::DatabaseError::DatabaseAlreadyOpen => anyhow::anyhow!(
-            "Another rsconstruct process is using {}: {}\n\
-             Wait for it to finish, or check for stale processes.",
-            db_path.display(),
-            e
-        ),
+        redb::DatabaseError::DatabaseAlreadyOpen => {
+            anyhow::anyhow!("{} at {} is already open: {}", label, db_path.display(), e)
+        }
         redb::DatabaseError::Storage(redb::StorageError::Io(io)) => {
             anyhow::anyhow!("Failed to open {} at {}: {}", label, db_path.display(), io)
         }

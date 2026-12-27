@@ -246,7 +246,7 @@ fn write_stamps(root: &Path, stamps: &BTreeMap<PathBuf, Stamp>) -> Result<()> {
     // Written beside the record and renamed over it: a build killed, or a
     // disk filled, in the middle of a plain write left half a JSON
     // document, and every full build after that failed reading it.
-    let tmp = record.with_extension(format!("json.tmp-{}", std::process::id()));
+    let tmp = record.with_extension("json.tmp");
     fs::write(&tmp, text).with_context(|| format!("Failed to write {}", tmp.display()))?;
     fs::rename(&tmp, &record)
         .with_context(|| format!("Failed to move {} to {}", tmp.display(), record.display()))

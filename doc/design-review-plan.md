@@ -19,8 +19,6 @@ not to do an item stays, with the reason.
 ### The state directory: what section 5 still asks for (finding 14)
 
 `src/state.rs` owns the layout, the opening of databases and the meaning of
-a damaged entry. Three parts of section 5 of the appendix of
+a damaged entry. Two parts of section 5 of the appendix of
 `doc/ARCHITECTURE.md` are still open: the descriptor format has no schema
-version, the single-process decision has not been taken (so the
-multi-process scaffolding stays), and the remote backends have no shared
-conformance tests.
+version, and the remote backends have no shared conformance tests.

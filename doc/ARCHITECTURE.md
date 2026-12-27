@@ -122,8 +122,9 @@ src/
 
   object_store/        the cache under .rsconstruct/: blobs, descriptors, restore, trim, remote
   remote_cache.rs      s3 / http / file backends
-  state.rs             the one owner of .rsconstruct/: its layout, opening a database,
-                       what a damaged entry means, clearing the directory
+  state.rs             the one owner of .rsconstruct/: the project lock (one process
+                       per project), its layout, opening a database, what a damaged
+                       entry means, clearing the directory
   db.rs, deps_cache.rs, webcache.rs   redb stores (opened through state.rs)
   orphans.rs           removing outputs no product declares any more
 
@@ -900,9 +901,21 @@ damaged file that names `cache clear`), and is the only place a stored
 entry is parsed: a damaged entry of any store is a miss that the build
 rewrites, reported once per store and run. `cache trim` still refuses to
 run over a damaged descriptor, deliberately: skipping it would collect
-live blobs. Still open from this section: a schema version on the
-descriptor format, the single-process decision, and the remote backend
-conformance suite.
+live blobs.
+
+**Update (2026-12-27): single-process, decided.** rsconstruct is
+single-process per project, enforced by one lock (`state::lock`, a `flock`
+on `.rsconstruct/lock`) taken at the first use of the project's state. The
+scaffolding to the contrary is gone from the project's own files: the
+process id in the temp names of the object store, the output record,
+`rsconstruct.lock` and the tool directory; the rename-race branch of
+`store_object`; the tool sync's own lock; the per-database locking of
+`cache clear`. What is shared beyond the project (the tool store, the
+download cache, the remote cache) still expects other writers. See
+`docs/src/internal/cache.md`, "One process per project".
+
+Still open from this section: a schema version on the descriptor format
+and the remote backend conformance suite.
 
 #### Fix shape for problem 5
 
@@ -987,7 +1000,7 @@ and a structurally second-class plugin system.
    (5 tests vs 31 entry points today).
 4. **§3 — one home for config-dependent capabilities.** Contained; small
    since the Lua half of the section went with the Lua processor type.
-5. **§5 — persistence `Store` trait + single-process decision + backend
-   conformance suite.** Contained; mostly subtraction.
+5. **§5 — persistence `Store` trait + backend conformance suite.**
+   Contained. (The single-process decision was taken on 2026-12-27.)
 6. **§6 — widen the cache model** (per-file batch results, negative space
    in trees) — do after §2, which supplies the vocabulary it needs.

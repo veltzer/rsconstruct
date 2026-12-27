@@ -415,12 +415,14 @@ fn render_lock(lock: &ToolLock) -> Result<String> {
     Ok(format!("{LOCK_HEADER}\n{body}"))
 }
 
-/// Write rsconstruct.lock atomically (temp file + rename), so a crash or
-/// concurrent reader never observes a truncated lock.
+/// Write rsconstruct.lock atomically (temp file + rename), so a crash
+/// never leaves a truncated lock. Under the project's lock: the tools a
+/// running build was started with do not change beneath it.
 fn write_lock_file(lock: &ToolLock) -> Result<()> {
+    crate::state::lock()?;
     let path = Path::new(LOCK_FILE);
     let text = render_lock(lock)?;
-    let tmp = format!("{LOCK_FILE}.tmp-{}", std::process::id());
+    let tmp = format!("{LOCK_FILE}.tmp");
     fs::write(&tmp, text).with_context(|| format!("Failed to write {tmp}"))?;
     fs::rename(&tmp, path)
         .with_context(|| format!("Failed to move {tmp} into place as {}", path.display()))?;

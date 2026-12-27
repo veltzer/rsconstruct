@@ -104,14 +104,58 @@ on. The layout: every path below the directory is a constant there
 (`db.redb`, `deps.redb`, `mtime.redb`, `webcache.redb`, `objects/`,
 `outputs.json`, `tools/`, `sandbox/`, `read-trace/`, `mass_generator/`).
 Opening: `state::open` is the only way a store's database is opened, and a
-database that cannot be opened is an error that says whether another
-process holds it, the file system refused, or the file is damaged (in which
+database that cannot be opened is an error that says whether it is already
+open, the file system refused, or the file is damaged (in which
 case it names `rsconstruct cache clear`); no store deletes or recreates a
 database by itself. Entries: `state::decode` is the only way a stored entry
 is parsed. A damaged entry is a miss, so the build computes the value again
 and writes it over, and it is reported once per store and run. The one
 deliberate exception is `cache trim`, which refuses to run over a damaged
 descriptor because skipping it would collect blobs that are still in use.
+
+### One process per project
+
+rsconstruct is single-process per project. This was decided on 2026-12-27;
+before it the code was single-process in effect (redb locks each database
+exclusively) and written as if it were not (temp names tagged with the
+process id, branches recovering from a rename another process won, a lock
+of its own for the tool sync).
+
+The rule is one lock: an exclusive `flock` on `.rsconstruct/lock`, taken by
+`state::lock` the first time a process touches the project's state and
+held until it exits. A second process is refused at once, with an error
+that names the file; nothing waits. What takes it:
+
+- every store, since `state::open` takes it before opening a database: so
+  `build`, `watch`, `status`, `clean`, the `cache`, `graph`, `product` and
+  `analyzer` commands that read the project;
+- `cache clear` and `cache compact`, which work on the files without
+  opening a store;
+- `tool install project`, and any command that rewrites `rsconstruct.lock`.
+
+What does not: a command that reads only `rsconstruct.toml` or nothing at
+all (`processor list`, `config show`, `complete`, `version`), so those run
+beside a build.
+
+The sandboxed children of a build (`rsconstruct sandbox-run`) are part of
+the build that started them. They take no lock, write nothing into the
+state directory, and read the web cache through a read-only handle.
+
+Because of the rule, nothing under `.rsconstruct/` or beside
+`rsconstruct.lock` defends itself against another process. A temp file is
+still written and renamed into place, but that is for a crash, and its name
+carries no process id. `cache clear` removes the lock file last, and only
+when the whole directory goes.
+
+The rule stops at the project. The tool store and the download cache are
+shared by every project on the machine, the remote cache by every machine,
+and the system temp directory by everything; code that writes there still
+expects other writers (`tool_store::ensure_in_store`, `tool_cache`,
+`remote_cache`).
+
+Daemon mode and a local cache shared between checkouts are not ruled out
+by this, but either would have to be built as one process serving the
+project, not as several sharing its files.
 
 ## Cache keys
 

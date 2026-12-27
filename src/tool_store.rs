@@ -54,10 +54,6 @@ const GENERATION_PREFIX: &str = "bin.gen-";
 /// The prefix of a directory something is still being installed into.
 pub const TMP_PREFIX: &str = ".tmp-";
 
-/// The file in the project's tool directory a [`sync`] holds an exclusive
-/// lock on for as long as it runs.
-const SYNC_LOCK: &str = ".sync.lock";
-
 /// One package as the project's tool directory holds it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Package {
@@ -280,12 +276,9 @@ pub fn plan(root: &Path, packages: &BTreeSet<Package>) -> Plan {
             };
             for entry in entries.flatten() {
                 let key = entry.file_name().to_string_lossy().into_owned();
-                // A package another sync is still linking in, not a
-                // leftover: it carries that process's id and is renamed
-                // into place when complete.
-                if key.starts_with(TMP_PREFIX) {
-                    continue;
-                }
+                // A `.tmp-` entry is what an interrupted sync was still
+                // linking in. It is stale like any other directory no
+                // package names: nothing else is syncing this project.
                 if !wanted.contains(&(method_name.clone(), key.clone())) {
                     out.stale.push(format!("{method_name} {key}"));
                 }
@@ -367,6 +360,12 @@ fn store_entry_name(pkg: &Package, runtime: &RuntimeAbi<'_>) -> Result<String> {
 /// is missing (installing it into `store` first when the store lacks it),
 /// remove what nothing wants, and rebuild `bin/`. Calls `on_linked` after
 /// each package is in place.
+///
+/// The caller holds the project's lock (`state::lock`), so this is the
+/// only sync of the project. Two at once took each other's work apart: one
+/// listed the package the other was still linking as stale and removed it,
+/// or swept the other's new `bin` generation away before it was linked,
+/// leaving `bin` dangling and every tool gone.
 pub fn sync(
     root: &Path,
     store: &Path,
@@ -375,18 +374,7 @@ pub fn sync(
     runtime: &RuntimeAbi<'_>,
     on_linked: &mut dyn FnMut(&Package, bool),
 ) -> Result<()> {
-    // One sync at a time in a project. Two at once took each other's work
-    // apart: one listed the package the other was still linking as stale
-    // and removed it, or swept the other's new `bin` generation away before
-    // it was linked, leaving `bin` dangling and every tool gone.
     let tools = tools_dir(root);
-    fs::create_dir_all(&tools).with_context(|| format!("Failed to create {}", tools.display()))?;
-    let lock_path = tools.join(SYNC_LOCK);
-    let lock = fs::File::create(&lock_path)
-        .with_context(|| format!("Failed to create {}", lock_path.display()))?;
-    lock.lock()
-        .with_context(|| format!("Failed to lock {}", lock_path.display()))?;
-
     let todo = plan(root, packages);
     for pkg in &todo.missing {
         let (stored, fresh) = ensure_in_store(store, pkg, install, runtime)?;
@@ -396,7 +384,7 @@ pub fn sync(
             .context("a package directory always has a parent")?;
         fs::create_dir_all(parent)
             .with_context(|| format!("Failed to create {}", parent.display()))?;
-        let tmp = parent.join(format!("{TMP_PREFIX}{}-{}", pkg.key(), std::process::id()));
+        let tmp = parent.join(format!("{TMP_PREFIX}{}", pkg.key()));
         remove_if_present(&tmp)?;
         link_tree(&stored, &tmp)?;
         fs::rename(&tmp, &dest).with_context(|| {
@@ -571,17 +559,17 @@ pub fn unlinked_executables(root: &Path, pkg: &Package) -> Vec<String> {
 ///
 /// `bin` is a symbolic link to a generation directory beside it
 /// (`bin.gen-…`). The new generation is built complete and the link is
-/// replaced with one `rename`, so a build starting at any moment finds
+/// replaced with one `rename`, so a sync killed at any moment leaves
 /// either the old tools or the new ones. `bin` used to be a directory that
-/// was removed and then renamed into place: in between there was no `bin`,
-/// and a build starting then ran the machine's tools or found none.
+/// was removed and then renamed into place: a sync killed in between left
+/// no `bin`, and the next build ran the machine's tools or found none.
 fn rebuild_bin(root: &Path, packages: &BTreeSet<Package>) -> Result<()> {
     let tools = tools_dir(root);
     fs::create_dir_all(&tools).with_context(|| format!("Failed to create {}", tools.display()))?;
-    // A name no generation has: the live one may be this process's own
-    // from an earlier sync, so the process id alone is not enough.
+    // A name no generation has: the live one keeps its own until the
+    // link below moves off it.
     let (generation_name, tmp) = (0..u32::MAX)
-        .map(|n| format!("{GENERATION_PREFIX}{}-{n}", std::process::id()))
+        .map(|n| format!("{GENERATION_PREFIX}{n}"))
         .map(|name| {
             let path = tools.join(&name);
             (name, path)
@@ -638,7 +626,7 @@ fn rebuild_bin(root: &Path, packages: &BTreeSet<Package>) -> Result<()> {
     if fs::symlink_metadata(&bin).is_ok_and(|m| m.is_dir()) {
         remove_if_present(&bin)?;
     }
-    let link = tools.join(format!("{TMP_PREFIX}bin-link-{}", std::process::id()));
+    let link = tools.join(format!("{TMP_PREFIX}bin-link"));
     match fs::remove_file(&link) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

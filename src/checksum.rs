@@ -47,9 +47,8 @@ struct MtimeEntry {
 /// `stored`. Lookups see a staged entry at once. An entry lost to a crash
 /// only costs a re-hash on the next run.
 ///
-/// Another process writing the database meanwhile cannot make `stored`
-/// wrong, only stale: every entry is checked against the file's stamp, so a
-/// stale one is a miss and a re-hash.
+/// Every entry is checked against the file's stamp, so one that no longer
+/// describes the file is a miss and a re-hash.
 #[derive(Default)]
 pub struct MtimeState {
     stored: Option<HashMap<String, MtimeEntry>>,

@@ -14,7 +14,11 @@ use crate::{checksum, color, json_output, webcache};
 fn clear() -> Result<()> {
     // Delete .rsconstruct directly — must work even if the database
     // is corrupted and Builder::new() would fail. Its tools/ and the
-    // record of the last build's outputs stay: neither is cache.
+    // record of the last build's outputs stay: neither is cache. Under
+    // the project's lock, so not from under a running build.
+    if std::path::Path::new(crate::state::DIR).exists() {
+        crate::state::lock()?;
+    }
     crate::state::clear_state_dir(
         std::path::Path::new(crate::state::DIR),
         crate::state::Clear::Cache,
@@ -31,6 +35,9 @@ fn clear() -> Result<()> {
 fn compact() -> Result<()> {
     // Works on the files directly, without a Builder: compacting
     // needs no configuration, as clearing does not.
+    if std::path::Path::new(crate::state::DIR).exists() {
+        crate::state::lock()?;
+    }
     let compacted = crate::db::compact_all(std::path::Path::new(crate::state::DIR))?;
     let before: u64 = compacted.iter().map(|c| c.before).sum();
     let after: u64 = compacted.iter().map(|c| c.after).sum();
