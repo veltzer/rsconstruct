@@ -3,7 +3,7 @@
 A whole-codebase design review in December 2026 produced 15 findings and a
 list of opportunities. Findings 1-5 shipped in 0.9.228, findings 6-10 in
 0.9.229 and findings 11-15 in 0.9.230; the opportunities were taken up
-after 0.9.234, and the fleet was moved to 0.9.236 on 2026-12-26. This file
+after 0.9.234, and the fleet was moved to 0.9.237 on 2026-12-28. This file
 holds what was not done: the follow-ups the shipped fixes left open.
 
 Each item says what is wrong, what the fix would be, and how sure the claim
