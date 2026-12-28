@@ -41,6 +41,12 @@ pub struct BuildConfig {
     /// Number of parallel jobs (1 = sequential, 0 = auto-detect CPU cores)
     #[serde(default = "default_parallel")]
     pub parallel: usize,
+    /// Number of threads classifying products: checksumming inputs and
+    /// asking the cache whether each product is skipped, restored or built
+    /// (1 = one thread, 0 = one per CPU core). Independent of `parallel`,
+    /// which only counts the threads that build.
+    #[serde(default = "default_classify_parallel")]
+    pub classify_parallel: usize,
     /// Maximum files per batch for batch-capable processors.
     /// 0 = no limit (all files in one batch). To disable batching use
     /// `--batch-size -1` on the CLI or `batch = false` per processor.
@@ -247,6 +253,10 @@ const fn default_parallel() -> usize {
     0
 }
 
+const fn default_classify_parallel() -> usize {
+    0
+}
+
 fn default_output_dir() -> String {
     "out".into()
 }
@@ -392,6 +402,7 @@ impl Default for BuildConfig {
     fn default() -> Self {
         Self {
             parallel: 0,
+            classify_parallel: default_classify_parallel(),
             batch_size: 0, // Default: batching enabled, no size limit
             output_dir: "out".into(),
             max_arg_len: default_max_arg_len(),

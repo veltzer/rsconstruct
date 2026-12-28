@@ -435,15 +435,15 @@ impl Builder {
     }
 
     /// The classify phase: decide for every product whether it is skipped,
-    /// restored or built. Returns the build order, the classification and the
-    /// number of threads the build will use.
+    /// restored or built, on the classify threads. Returns the build order
+    /// and the classification.
     fn classify_phase(
         &self,
         ctx: &crate::build_context::BuildContext,
         opts: &BuildOptions,
         graph: &crate::graph::BuildGraph,
         phase_timings: &mut Vec<(String, Duration)>,
-    ) -> Result<(Vec<usize>, crate::executor::Classification, usize)> {
+    ) -> Result<(Vec<usize>, crate::executor::Classification)> {
         // Phase: Classify products (skip/restore/build). Printed in two lines,
         // matching the dep-scan phase style:
         //   - forward-looking total before classify runs (this is the checksum
@@ -460,7 +460,6 @@ impl Builder {
             }
             println!("[build] {} products to check for updates", order.len());
         }
-        let effective_parallel = self.effective_parallel(opts);
         let policy = crate::executor::IncrementalPolicy;
         let classification = crate::executor::classify_products(
             ctx,
@@ -469,7 +468,7 @@ impl Builder {
             &order,
             &self.object_store,
             opts.run.force,
-            effective_parallel,
+            self.effective_classify_parallel(opts),
         );
         // Classify checksummed every input; write those entries before the
         // long phase starts, so an interrupted build keeps them.
@@ -482,11 +481,12 @@ impl Builder {
             );
         }
         print_graph_stats(GraphSnapshot::AfterClassify, graph);
-        Ok((order, classification, effective_parallel))
+        Ok((order, classification))
     }
 
     /// The executor's settings for this build: the command line over the config.
     fn executor_options(&self, opts: &BuildOptions, effective_parallel: usize) -> ExecutorOptions {
+        let classify_parallel = self.effective_classify_parallel(opts);
         // CLI overrides config for batch_size (CLI -1 maps to None = disable)
         let batch_size = match opts.batch_size {
             Some(crate::cli::BatchSizeOverride::Disabled) => None,
@@ -495,6 +495,7 @@ impl Builder {
         };
         ExecutorOptions {
             parallel: effective_parallel,
+            classify_parallel,
             verbose: opts.verbose,
             display_opts: opts.display_opts,
             batch_size,
@@ -561,8 +562,9 @@ impl Builder {
         }
 
         let policy = crate::executor::IncrementalPolicy;
-        let (_order, classification, effective_parallel) =
+        let (_order, classification) =
             self.classify_phase(ctx, opts, &graph, &mut phase_timings)?;
+        let effective_parallel = self.effective_parallel(opts);
 
         if opts.stop_after == BuildPhase::Classify {
             return Ok(());
@@ -789,24 +791,39 @@ fn output_dir_files(
         .collect()
 }
 
+/// A thread-count setting resolved: 0 means one thread per CPU core.
+fn threads_or_one_per_core(threads: usize) -> usize {
+    if threads == 0 {
+        std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
+    } else {
+        threads
+    }
+}
+
 impl Builder {
-    /// Worker threads for this build: `-j`, else `RSCONSTRUCT_THREADS`, else
-    /// `[build] parallel`, where 0 means one per core. Classify and the
-    /// executor both use it.
+    /// Worker threads building products: `-j`, else `RSCONSTRUCT_THREADS`,
+    /// else `[build] parallel`, where 0 means one per core.
     fn effective_parallel(&self, opts: &BuildOptions) -> usize {
-        let parallel = opts
-            .jobs
-            .or_else(|| {
-                std::env::var("RSCONSTRUCT_THREADS")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-            })
-            .unwrap_or(self.config.build.parallel);
-        if parallel == 0 {
-            std::thread::available_parallelism().map_or(1, std::num::NonZero::get)
-        } else {
-            parallel
-        }
+        threads_or_one_per_core(
+            opts.jobs
+                .or_else(|| {
+                    std::env::var("RSCONSTRUCT_THREADS")
+                        .ok()
+                        .and_then(|v| v.parse().ok())
+                })
+                .unwrap_or(self.config.build.parallel),
+        )
+    }
+
+    /// Threads classifying products, up front and again at dispatch:
+    /// `--classify-jobs`, else `[build] classify_parallel`, where 0 means
+    /// one per core. Not derived from the build's thread count: `-j 1`
+    /// leaves classification as parallel as this says.
+    fn effective_classify_parallel(&self, opts: &BuildOptions) -> usize {
+        threads_or_one_per_core(
+            opts.classify_jobs
+                .unwrap_or(self.config.build.classify_parallel),
+        )
     }
 
     /// Show what a build with these options would do, without executing
@@ -837,7 +854,7 @@ impl Builder {
             &order,
             &self.object_store,
             opts.run.force,
-            self.effective_parallel(opts),
+            self.effective_classify_parallel(opts),
         );
         let entries: Vec<_> = classification
             .products

@@ -2119,7 +2119,7 @@ impl Executor<'_> {
         // Second pass: determine work items for non-skipped products.
         //
         // Each product's checksum and the policy's decision are taken on
-        // up to `parallel` threads, then acted on here in wave order. On
+        // up to `classify_parallel` threads, then acted on here in wave order. On
         // this thread alone, as it used to be, the coordinator read every
         // input an upstream product had just written and asked the policy
         // about every product one after another — and asking the policy
@@ -2133,7 +2133,7 @@ impl Executor<'_> {
         let (build_ctx, policy, force) = (self.build_ctx, self.policy, self.run.force);
         let classified = super::map_in_parallel(
             &to_classify,
-            self.parallel,
+            self.classify_parallel,
             super::classify_grain(object_store),
             |&id| {
                 let product = graph.get_product(id).expect(errors::INVALID_PRODUCT_ID);
@@ -2307,6 +2307,7 @@ mod tests {
             &policy,
             crate::executor::ExecutorOptions {
                 parallel: 1,
+                classify_parallel: 1,
                 verbose: false,
                 display_opts: crate::display::DisplayOptions::default(),
                 batch_size: Some(0),

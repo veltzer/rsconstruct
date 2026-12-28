@@ -71,6 +71,7 @@ Incremental build — only rebuilds products whose inputs have changed.
 rsconstruct build                              # Incremental build
 rsconstruct build --force                      # Force full rebuild
 rsconstruct build -j4                          # Build with 4 parallel jobs
+rsconstruct build --classify-jobs 1            # Classify products (skip/restore/build) on one thread; independent of -j
 rsconstruct build --dry-run                    # Show what would be built without executing (honors -p/-x/-t)
 rsconstruct build --keep-going                 # Continue after errors
 rsconstruct build --timings                    # Show per-product and total timing info
@@ -359,7 +360,7 @@ rsconstruct watch -j4                          # Watch with 4 parallel jobs
 rsconstruct watch -p processor.checker.ruff                      # Watch and only run the ruff processor
 ```
 
-The watch command accepts the same build flags as `rsconstruct build` (e.g., `--jobs`, `--keep-going`, `--timings`, `--processor`, `--batch-size`, `--explain`, `--retry`, `--no-mtime`, `--no-summary`).
+The watch command accepts the same build flags as `rsconstruct build` (e.g., `--jobs`, `--classify-jobs`, `--keep-going`, `--timings`, `--processor`, `--batch-size`, `--explain`, `--retry`, `--no-mtime`, `--no-summary`).
 
 Each rebuild is a fresh incremental build:
 

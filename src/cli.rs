@@ -933,6 +933,11 @@ pub struct SharedBuildArgs {
     #[arg(short, long)]
     pub jobs: Option<usize>,
 
+    /// Number of threads classifying products as skip, restore or build
+    /// (0 = one per CPU core; overrides config file; independent of --jobs)
+    #[arg(long, value_name = "N")]
+    pub classify_jobs: Option<usize>,
+
     #[command(flatten)]
     pub flow: BuildFlowArgs,
 
@@ -1034,6 +1039,7 @@ impl SharedBuildArgs {
             verbose: cli.verbose,
             display_opts: cli.display_options(),
             jobs: self.jobs,
+            classify_jobs: self.classify_jobs,
             summary: !self.flow.no_summary,
             batch_size: self.batch_size.map(|n| {
                 usize::try_from(n).map_or(BatchSizeOverride::Disabled, |size| {
@@ -1078,6 +1084,8 @@ pub struct BuildOptions {
     pub verbose: bool,
     pub display_opts: DisplayOptions,
     pub jobs: Option<usize>,
+    /// `--classify-jobs`; `None` falls back to `[build] classify_parallel`.
+    pub classify_jobs: Option<usize>,
     pub summary: bool,
     /// `None` = not set on the CLI (fall back to `[build] batch_size`),
     /// otherwise what `--batch-size` said.

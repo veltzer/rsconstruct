@@ -111,7 +111,10 @@ pub struct RunFlags {
 /// Options for configuring an Executor instance.
 #[derive(Debug)]
 pub struct ExecutorOptions {
+    /// Worker threads building products.
     pub parallel: usize,
+    /// Threads re-classifying a wave of products at dispatch.
+    pub classify_parallel: usize,
     pub verbose: bool,
     pub display_opts: DisplayOptions,
     pub batch_size: Option<usize>,
@@ -357,6 +360,7 @@ pub struct Executor<'a> {
     build_ctx: &'a crate::build_context::BuildContext,
     policy: &'a dyn BuildPolicy,
     parallel: usize,
+    classify_parallel: usize,
     verbose: bool,
     display_opts: DisplayOptions,
     batch_size: Option<usize>,
@@ -380,6 +384,7 @@ impl<'a> Executor<'a> {
             build_ctx,
             policy,
             parallel: opts.parallel,
+            classify_parallel: opts.classify_parallel,
             // Verbose progress lines are human output: under --json (or
             // --quiet) they would corrupt the machine-readable stream, so
             // verbosity is forced off there rather than gated at each of

@@ -33,6 +33,7 @@ impl Builder {
     fn clean_executor_options(&self) -> ExecutorOptions {
         ExecutorOptions {
             parallel: 1,
+            classify_parallel: 1,
             verbose: false,
             display_opts: DisplayOptions::minimal(),
             batch_size: None,

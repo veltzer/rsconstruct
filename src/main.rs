@@ -935,6 +935,8 @@ fn init_project() -> Result<()> {
 [build]
 # Number of parallel jobs (0 = auto-detect CPU cores, 1 = sequential)
 # parallel = 0
+# Number of threads classifying products as skip/restore/build (0 = auto-detect CPU cores, 1 = one thread)
+# classify_parallel = 0
 # Max files per batch for batch-capable processors (0 = no limit, the default; batching is on unless --batch-size -1)
 # batch_size = 0
 

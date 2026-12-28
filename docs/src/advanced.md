@@ -18,6 +18,18 @@ parallel = 4   # 0 = auto-detect
 
 The `-j` flag on the command line overrides the config file setting.
 
+Classification — checksumming every input and asking the cache whether each
+product is skipped, restored or built — has a thread count of its own, which
+`-j` does not touch:
+
+```toml
+[build]
+classify_parallel = 1   # 0 = auto-detect (the default)
+```
+
+`--classify-jobs N` overrides it on the command line. The classification is
+the same for any value; only how long it takes changes.
+
 ## Watch mode
 
 Watch source files and automatically rebuild on changes:

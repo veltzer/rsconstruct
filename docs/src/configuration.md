@@ -11,6 +11,8 @@ choose the columns the CLI's tables show — see
 [build]
 parallel = 0          # Number of parallel jobs (0 = one per CPU core, 1 = sequential)
                       # Also settable via RSCONSTRUCT_THREADS env var (CLI -j takes precedence)
+classify_parallel = 0 # Threads classifying products as skip/restore/build (0 = one per CPU core,
+                      # 1 = one thread). Independent of parallel; CLI --classify-jobs overrides it
 batch_size = 0        # Max files per batch for batch-capable processors (0 = no limit)
 output_dir = "out"    # Global output directory prefix for generator processors
 
@@ -287,6 +289,7 @@ reported without a location: the files are fine.
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
 | `parallel` | integer | `0` | Number of parallel jobs. `0` = one per CPU core, `1` = sequential. Can also be set via the `RSCONSTRUCT_THREADS` environment variable (CLI `-j` takes precedence). |
+| `classify_parallel` | integer | `0` | Number of threads classifying products: checksumming inputs and asking the cache (the remote cache included) whether each product is skipped, restored or built. `0` = one per CPU core, `1` = one thread. Independent of `parallel`, so `-j 1` does not make classification single-threaded; the CLI `--classify-jobs` flag overrides it. The answer is the same for any value. |
 | `batch_size` | integer | `0` | Maximum files per batch for batch-capable processors. `0` = no limit (all files in one batch). To disable batching, pass `--batch-size -1` on the CLI or set `batch = false` on individual processors. |
 | `output_dir` | string | `"out"` | Global output directory prefix. Processor `output_dir` defaults that start with `out/` are remapped to use this prefix (e.g., setting `"build"` changes `out/processor.generator.marp` to `build/processor.generator.marp`). Individual processors can still override their `output_dir` explicitly. |
 | `max_arg_len` | integer | `1000000` | Maximum total length, in bytes, of the file arguments of one checker invocation; a longer list is split over several invocations. Linux's `ARG_MAX` is about 2 MB, and the default leaves room for the environment and the tool's own arguments. |

@@ -586,6 +586,53 @@ fn keep_going_continues_after_error() {
     );
 }
 
+/// Classification has a thread count of its own: `--classify-jobs` and
+/// `[build] classify_parallel` set it, `-j` does not, and the verdict is the
+/// same for any value. 200 products, so that several threads really share a
+/// level (below 128 it stays on one thread whatever the setting).
+#[test]
+fn classify_threads_are_set_apart_from_build_threads() {
+    let temp_dir = setup_test_project();
+    let project_path = temp_dir.path();
+    for n in 0..200 {
+        fs::write(
+            project_path.join(format!("tera.templates/t{n}.txt.tera")),
+            format!("content {n}"),
+        )
+        .unwrap();
+    }
+
+    let built = run_rsconstruct_json(project_path, &["build", "-j1", "--classify-jobs", "4"]);
+    assert!(built.exit_success);
+    assert_eq!(built.success, 200);
+
+    // One thread, from the command line, sees the same up-to-date build.
+    let one = run_rsconstruct_json(project_path, &["build", "-j4", "--classify-jobs", "1"]);
+    assert!(one.exit_success);
+    assert_eq!(one.skipped, 200);
+
+    // And from the config, in both directions.
+    for threads in [1, 8] {
+        fs::write(
+            project_path.join("rsconstruct.toml"),
+            format!(
+                "[build]\nclassify_parallel = {threads}\n\n[processor.generator.tera]\nsrc_dirs = [\"tera.templates\"]\n"
+            ),
+        )
+        .unwrap();
+        let again = run_rsconstruct_json(project_path, &["build", "-j1"]);
+        assert!(again.exit_success);
+        assert_eq!(again.skipped, 200, "classify_parallel = {threads}");
+    }
+
+    // A changed input is found by any number of classify threads.
+    fs::write(project_path.join("tera.templates/t7.txt.tera"), "changed").unwrap();
+    let changed = run_rsconstruct_json(project_path, &["build", "-j1", "--classify-jobs", "0"]);
+    assert!(changed.exit_success);
+    assert_eq!(changed.success, 1);
+    assert_eq!(changed.skipped, 199);
+}
+
 #[test]
 fn parallel_build_with_j_flag() {
     // Verify -j flag enables parallel execution and all products are built
