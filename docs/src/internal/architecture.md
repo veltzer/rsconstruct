@@ -307,6 +307,11 @@ Input checksums are computed by hashing all input files (SHA-256). The mtime
 pre-check (`mtime_check = true`, default) skips rehashing files whose mtime
 hasn't changed since the last build.
 
+This phase is a prediction; each product is classified again when it is
+dispatched. Both passes run on their own thread count (`[build]
+classify_parallel` / `--classify-jobs`), not on `-j`. See
+[Classification](classification.md).
+
 ### Phase 7: Execute
 
 Products are executed in topological order, respecting dependency edges.

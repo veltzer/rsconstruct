@@ -165,6 +165,7 @@ The chapters below cover the internal design and implementation of rsconstruct. 
 - [Processor Contract](internal/processor-contract.md)
 - [Cache System](internal/cache.md)
 - [Checksum Cache](internal/checksum-cache.md)
+- [Classification](internal/classification.md)
 - [Dependency Caching](internal/dependency-caching.md)
 - [Processor Versioning](internal/processor-versioning.md)
 - [Python Environment Fingerprint](internal/python-env-fingerprint.md)

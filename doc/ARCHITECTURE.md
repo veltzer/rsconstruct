@@ -202,7 +202,9 @@ SIGHUP), then dispatches on
 
 5. **Classify** (`executor::classify_products`): an up-front prediction of
    skip / restore / build per product. It sizes the progress bar and prints
-   the counts; it does not decide anything.
+   the counts; it does not decide anything. Its threads are `[build]
+   classify_parallel` / `--classify-jobs`, not `-j`; see
+   `docs/src/internal/classification.md`.
 
 6. **Execute** (`executor/execution.rs`). A coordinator thread owns a
    `ReadyTracker`; a pool of exactly `-j` workers runs units. A product is

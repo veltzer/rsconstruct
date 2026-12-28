@@ -53,6 +53,7 @@ See the table of contents in the sidebar. Brief one-line summaries:
 - **Processor Contract** — what every processor must implement and uphold.
 - **Cache System** — content-addressed object store, descriptor keys.
 - **Checksum Cache** — mtime-based content hash caching.
+- **Classification** — how skip/restore/build is decided, up front and at dispatch, and on how many threads.
 - **Dependency Caching** — caching of source-file dependency scans (e.g. C/C++ headers).
 - **Processor Versioning** — how processors invalidate caches when their behavior changes.
 - **Cross-Processor Dependencies** — how one processor's outputs become another's inputs.
