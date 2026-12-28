@@ -442,6 +442,7 @@ impl Builder {
         ctx: &crate::build_context::BuildContext,
         opts: &BuildOptions,
         graph: &crate::graph::BuildGraph,
+        classify_parallel: usize,
         phase_timings: &mut Vec<(String, Duration)>,
     ) -> Result<(Vec<usize>, crate::executor::Classification)> {
         // Phase: Classify products (skip/restore/build). Printed in two lines,
@@ -468,7 +469,7 @@ impl Builder {
             &order,
             &self.object_store,
             opts.run.force,
-            self.effective_classify_parallel(opts),
+            classify_parallel,
         );
         // Classify checksummed every input; write those entries before the
         // long phase starts, so an interrupted build keeps them.
@@ -485,8 +486,12 @@ impl Builder {
     }
 
     /// The executor's settings for this build: the command line over the config.
-    fn executor_options(&self, opts: &BuildOptions, effective_parallel: usize) -> ExecutorOptions {
-        let classify_parallel = self.effective_classify_parallel(opts);
+    fn executor_options(
+        &self,
+        opts: &BuildOptions,
+        effective_parallel: usize,
+        classify_parallel: usize,
+    ) -> ExecutorOptions {
         // CLI overrides config for batch_size (CLI -1 maps to None = disable)
         let batch_size = match opts.batch_size {
             Some(crate::cli::BatchSizeOverride::Disabled) => None,
@@ -562,9 +567,9 @@ impl Builder {
         }
 
         let policy = crate::executor::IncrementalPolicy;
+        let (effective_parallel, classify_parallel) = self.thread_counts(opts)?;
         let (_order, classification) =
-            self.classify_phase(ctx, opts, &graph, &mut phase_timings)?;
-        let effective_parallel = self.effective_parallel(opts);
+            self.classify_phase(ctx, opts, &graph, classify_parallel, &mut phase_timings)?;
 
         if opts.stop_after == BuildPhase::Classify {
             return Ok(());
@@ -577,13 +582,15 @@ impl Builder {
         // it blocked keep their outputs.
 
         if crate::json_output::human_output_enabled() {
-            println!("[rsconstruct] using {effective_parallel} threads");
+            println!(
+                "[rsconstruct] threads: {effective_parallel} build, {classify_parallel} classify"
+            );
         }
         let executor = Executor::new(
             &processors,
             ctx,
             &policy,
-            self.executor_options(opts, effective_parallel),
+            self.executor_options(opts, effective_parallel, classify_parallel),
         );
 
         // A product that regenerates a source some analyzer scans makes the
@@ -800,30 +807,50 @@ fn threads_or_one_per_core(threads: usize) -> usize {
     }
 }
 
+/// The environment variable that sets the build's thread count.
+const THREADS_ENV: &str = "RSCONSTRUCT_THREADS";
+
+/// The thread count `RSCONSTRUCT_THREADS` asks for, `None` when it is unset.
+fn threads_from_env(value: Option<&std::ffi::OsStr>) -> Result<Option<usize>> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    value
+        .to_str()
+        .and_then(|v| v.trim().parse().ok())
+        .map(Some)
+        .with_context(|| {
+            format!(
+                "{THREADS_ENV}={} is not a thread count: expected a non-negative integer (0 = one per CPU core)",
+                value.to_string_lossy()
+            )
+        })
+}
+
 impl Builder {
     /// Worker threads building products: `-j`, else `RSCONSTRUCT_THREADS`,
-    /// else `[build] parallel`, where 0 means one per core.
-    fn effective_parallel(&self, opts: &BuildOptions) -> usize {
-        threads_or_one_per_core(
-            opts.jobs
-                .or_else(|| {
-                    std::env::var("RSCONSTRUCT_THREADS")
-                        .ok()
-                        .and_then(|v| v.parse().ok())
-                })
-                .unwrap_or(self.config.build.parallel),
-        )
+    /// else `[build] parallel`, where 0 means one per core. A value of
+    /// `RSCONSTRUCT_THREADS` that is not a number is an error even when
+    /// `-j` overrides it: it used to be ignored without a word.
+    fn effective_parallel(&self, opts: &BuildOptions) -> Result<usize> {
+        let from_env = threads_from_env(std::env::var_os(THREADS_ENV).as_deref())?;
+        Ok(threads_or_one_per_core(
+            opts.jobs.or(from_env).unwrap_or(self.config.build.parallel),
+        ))
     }
 
-    /// Threads classifying products, up front and again at dispatch:
-    /// `--classify-jobs`, else `[build] classify_parallel`, where 0 means
-    /// one per core. Not derived from the build's thread count: `-j 1`
-    /// leaves classification as parallel as this says.
-    fn effective_classify_parallel(&self, opts: &BuildOptions) -> usize {
-        threads_or_one_per_core(
-            opts.classify_jobs
-                .unwrap_or(self.config.build.classify_parallel),
-        )
+    /// The build's two thread counts: (building, classifying). Products
+    /// are classified, up front and again at dispatch, on
+    /// `--classify-jobs` threads, else `[build] classify_parallel`, where 0
+    /// means one per core. With neither set it is the building count, so
+    /// `-j` alone still bounds what a build uses.
+    fn thread_counts(&self, opts: &BuildOptions) -> Result<(usize, usize)> {
+        let build = self.effective_parallel(opts)?;
+        let classify = opts
+            .classify_jobs
+            .or(self.config.build.classify_parallel)
+            .map_or(build, threads_or_one_per_core);
+        Ok((build, classify))
     }
 
     /// Show what a build with these options would do, without executing
@@ -847,6 +874,7 @@ impl Builder {
         }
 
         let policy = crate::executor::IncrementalPolicy;
+        let (_, classify_parallel) = self.thread_counts(opts)?;
         let classification = crate::executor::classify_products(
             ctx,
             &policy,
@@ -854,7 +882,7 @@ impl Builder {
             &order,
             &self.object_store,
             opts.run.force,
-            self.effective_classify_parallel(opts),
+            classify_parallel,
         );
         let entries: Vec<_> = classification
             .products

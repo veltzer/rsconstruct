@@ -71,7 +71,7 @@ Incremental build — only rebuilds products whose inputs have changed.
 rsconstruct build                              # Incremental build
 rsconstruct build --force                      # Force full rebuild
 rsconstruct build -j4                          # Build with 4 parallel jobs
-rsconstruct build --classify-jobs 1            # Classify products (skip/restore/build) on one thread; independent of -j
+rsconstruct build --classify-jobs 1            # Classify products (skip/restore/build) on one thread, whatever -j says
 rsconstruct build --dry-run                    # Show what would be built without executing (honors -p/-x/-t)
 rsconstruct build --keep-going                 # Continue after errors
 rsconstruct build --timings                    # Show per-product and total timing info

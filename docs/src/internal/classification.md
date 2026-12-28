@@ -63,8 +63,11 @@ builds.
 ## How the work is spread over threads
 
 Both passes hand their work to `map_in_parallel`, which runs a function over
-a list on scoped threads, each thread taking one contiguous chunk, and
-returns the results in list order. It takes two limits:
+a list on scoped threads and returns the results in list order. Each thread
+takes the next item nobody has taken, so a thread that drew slow items (a
+remote round trip, a large file to hash) does not hold a fixed share of the
+list while the others sit finished. A panic in the function is raised again
+on the calling thread with its own message. It takes two limits:
 
 - a ceiling on the number of threads, which is the classify thread count
   described below;
@@ -116,33 +119,39 @@ many times over, so there every product may have a thread of its own.
 
 ## The thread count
 
-The ceiling is its own setting, apart from the number of threads that
-build:
+The ceiling is the number of threads that build, unless it is given a count
+of its own:
 
 | Where | Setting | Meaning |
 | --- | --- | --- |
-| `rsconstruct.toml` | `[build] classify_parallel` | `0` (the default) is one thread per CPU core, `1` is one thread. |
+| `rsconstruct.toml` | `[build] classify_parallel` | `0` is one thread per CPU core, `1` is one thread. Unset, the default: the build's thread count. |
 | Command line | `--classify-jobs N` on `build` and `watch` | Overrides the config; same meaning of `0`. |
 
-It covers both passes and `--dry-run`. It does not follow `-j`,
-`RSCONSTRUCT_THREADS` or `[build] parallel`, and they do not follow it:
+It covers both passes and `--dry-run`. Once set, it does not follow `-j`,
+`RSCONSTRUCT_THREADS` or `[build] parallel`, and they never follow it:
 
 ```bash
-rsconstruct build -j1                      # one build thread, classification on every core
+rsconstruct build -j4                      # four build threads, four classify threads
+rsconstruct build -j1 --classify-jobs 0    # one build thread, classification on every core
 rsconstruct build --classify-jobs 1        # the one-thread walk, under a parallel build
-rsconstruct build -j1 --classify-jobs 1    # nothing runs in parallel
+rsconstruct build -j1                      # nothing runs in parallel
 ```
 
-Until 2026-12-28 classification used the build's thread count; the knob was
-split off so that either side can be made single-threaded without the
-other.
+A build prints both counts after the classify phase:
+`[rsconstruct] threads: 4 build, 1 classify`.
+
+The default follows the build so that `-j` alone still bounds what a build
+uses. The bound is loose in one place: while the workers build, the
+coordinator classifies each wave as it becomes ready, so for the length of
+that classification up to `build + classify` threads are busy. To hold a
+build to N threads throughout, give `-jN --classify-jobs 1`.
 
 The verdicts are the same for any thread count; only the time taken
 changes. Two tests hold that: `parallel_classify_matches_the_one_thread_walk`
 in `src/executor/mod.rs` compares the walk on one thread and on eight, and
 `classify_threads_are_set_apart_from_build_threads` in
 `tests/tests_mod/build.rs` drives both knobs through the command line and
-the config.
+the config and reads the counts off the `threads:` line.
 
 ## Measurements
 

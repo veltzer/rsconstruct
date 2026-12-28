@@ -934,7 +934,8 @@ pub struct SharedBuildArgs {
     pub jobs: Option<usize>,
 
     /// Number of threads classifying products as skip, restore or build
-    /// (0 = one per CPU core; overrides config file; independent of --jobs)
+    /// (0 = one per CPU core; overrides config file; follows --jobs when
+    /// neither says)
     #[arg(long, value_name = "N")]
     pub classify_jobs: Option<usize>,
 
@@ -1084,7 +1085,8 @@ pub struct BuildOptions {
     pub verbose: bool,
     pub display_opts: DisplayOptions,
     pub jobs: Option<usize>,
-    /// `--classify-jobs`; `None` falls back to `[build] classify_parallel`.
+    /// `--classify-jobs`; `None` falls back to `[build] classify_parallel`,
+    /// and that unset to the build's thread count.
     pub classify_jobs: Option<usize>,
     pub summary: bool,
     /// `None` = not set on the CLI (fall back to `[build] batch_size`),

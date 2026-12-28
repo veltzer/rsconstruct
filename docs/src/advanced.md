@@ -19,16 +19,17 @@ parallel = 4   # 0 = auto-detect
 The `-j` flag on the command line overrides the config file setting.
 
 Classification — checksumming every input and asking the cache whether each
-product is skipped, restored or built — has a thread count of its own, which
-`-j` does not touch:
+product is skipped, restored or built — runs on as many threads as the
+build unless it is given a count of its own, which `-j` then does not touch:
 
 ```toml
 [build]
-classify_parallel = 1   # 0 = auto-detect (the default)
+classify_parallel = 1   # 0 = auto-detect; leave it out to follow the build
 ```
 
 `--classify-jobs N` overrides it on the command line. The classification is
-the same for any value; only how long it takes changes.
+the same for any value; only how long it takes changes. The build prints
+both counts: `[rsconstruct] threads: 4 build, 1 classify`.
 
 ## Watch mode
 

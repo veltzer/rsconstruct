@@ -397,8 +397,8 @@ Both now run on up to `-j` threads, and with a remote cache to pull from
 a thread may take a single product (`classify_grain`).
 
 Since 2026-12-28 the thread count is a knob of its own, `[build]
-classify_parallel` / `--classify-jobs` (0, the default, is one per core),
-no longer `-j`: the runs below had both at 16.
+classify_parallel` / `--classify-jobs`, which follows `-j` when unset: the
+runs below had both at 16.
 
 ### Method
 

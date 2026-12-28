@@ -327,9 +327,14 @@ pub fn classify_grain(object_store: &ObjectStore) -> usize {
     }
 }
 
-/// `f` applied to every item, on up to `parallel` scoped threads of at
-/// least `min_per_thread` items each, results in item order. Each thread
-/// takes one contiguous chunk.
+/// `f` applied to every item, on up to `parallel` scoped threads, results
+/// in item order. `min_per_thread` sets how many threads the items are
+/// worth: one per that many items.
+///
+/// Each thread takes the next item nobody has taken, so a thread that drew
+/// slow items (a remote round trip, a large file to hash) does not hold a
+/// fixed share of the list while the others sit finished. A panic in `f`
+/// is raised again here with its own message.
 pub fn map_in_parallel<T: Sync, R: Send>(
     items: &[T],
     parallel: usize,
@@ -340,17 +345,34 @@ pub fn map_in_parallel<T: Sync, R: Send>(
     if threads == 1 {
         return items.iter().map(&f).collect();
     }
-    let chunk = items.len().div_ceil(threads);
+    let next = AtomicUsize::new(0);
+    let take = || {
+        let mut taken: Vec<(usize, R)> = Vec::new();
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            let Some(item) = items.get(index) else {
+                return taken;
+            };
+            taken.push((index, f(item)));
+        }
+    };
+    let mut slots: Vec<Option<R>> = Vec::new();
+    slots.resize_with(items.len(), || None);
     std::thread::scope(|scope| {
-        let handles: Vec<_> = items
-            .chunks(chunk)
-            .map(|part| scope.spawn(|| part.iter().map(&f).collect::<Vec<R>>()))
-            .collect();
-        handles
-            .into_iter()
-            .flat_map(|h| h.join().expect("a map_in_parallel thread panicked"))
-            .collect()
-    })
+        let handles: Vec<_> = (0..threads).map(|_| scope.spawn(take)).collect();
+        for handle in handles {
+            let taken = handle
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+            for (index, result) in taken {
+                slots[index] = Some(result);
+            }
+        }
+    });
+    slots
+        .into_iter()
+        .map(|slot| slot.expect("every item is taken by exactly one thread"))
+        .collect()
 }
 
 /// Executor handles running products through their processors
@@ -1093,8 +1115,12 @@ mod tests {
     fn map_in_parallel_honours_the_grain() {
         let items: Vec<usize> = (0..6).collect();
         let on = |grain: usize| -> (Vec<usize>, usize) {
-            let results =
-                map_in_parallel(&items, 4, grain, |&i| (i * 2, std::thread::current().id()));
+            // Slow enough that no one thread takes every item before the
+            // others have started.
+            let results = map_in_parallel(&items, 4, grain, |&i| {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                (i * 2, std::thread::current().id())
+            });
             let threads: HashSet<_> = results.iter().map(|(_, thread)| *thread).collect();
             (
                 results.iter().map(|(doubled, _)| *doubled).collect(),
@@ -1108,6 +1134,47 @@ mod tests {
         assert!(fine_threads > 1, "a grain of one spreads six items out");
         assert_eq!(coarse_threads, 1, "six local items stay on one thread");
         assert!(!on(0).0.is_empty(), "a grain of zero is taken as one");
+    }
+
+    /// A thread that drew a slow item does not keep a fixed share of the
+    /// list: the others take what is left while it is busy.
+    #[test]
+    fn map_in_parallel_hands_items_out_as_threads_free_up() {
+        let items: Vec<usize> = (0..40).collect();
+        let results = map_in_parallel(&items, 2, 1, |&i| {
+            if i == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+            }
+            (i, std::thread::current().id())
+        });
+        assert_eq!(
+            results.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            items,
+            "results in item order"
+        );
+        let slow = results[0].1;
+        let by_the_slow_thread = results.iter().filter(|(_, t)| *t == slow).count();
+        assert!(
+            by_the_slow_thread < 20,
+            "the thread stuck on item 0 took {by_the_slow_thread} of 40 items; a fixed half would be 20"
+        );
+    }
+
+    /// A panic in the mapped function reaches the caller with its message.
+    #[test]
+    fn map_in_parallel_reraises_a_panic_with_its_message() {
+        let items: Vec<usize> = (0..4).collect();
+        let panic = std::panic::catch_unwind(|| {
+            map_in_parallel(&items, 4, 1, |&i| {
+                assert!(i != 2, "item {i} cannot be classified");
+                i
+            })
+        })
+        .expect_err("the panic is raised again");
+        let message = panic
+            .downcast_ref::<String>()
+            .expect("the original payload");
+        assert!(message.contains("item 2 cannot be classified"), "{message}");
     }
 
     /// A store that pulls from a remote cache is classified one product

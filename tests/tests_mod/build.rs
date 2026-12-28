@@ -587,9 +587,12 @@ fn keep_going_continues_after_error() {
 }
 
 /// Classification has a thread count of its own: `--classify-jobs` and
-/// `[build] classify_parallel` set it, `-j` does not, and the verdict is the
-/// same for any value. 200 products, so that several threads really share a
-/// level (below 128 it stays on one thread whatever the setting).
+/// `[build] classify_parallel` set it apart from `-j`, with neither it is
+/// the build's count, and the verdict is the same for any value. The
+/// `threads:` line is what shows the setting reached the build: the verdicts
+/// cannot, being the same by design. 200 products, so that several threads
+/// really share a level (below 128 it stays on one thread whatever the
+/// setting).
 #[test]
 fn classify_threads_are_set_apart_from_build_threads() {
     let temp_dir = setup_test_project();
@@ -601,6 +604,22 @@ fn classify_threads_are_set_apart_from_build_threads() {
         )
         .unwrap();
     }
+    let config = |build: &str| {
+        fs::write(
+            project_path.join("rsconstruct.toml"),
+            format!("{build}[processor.generator.tera]\nsrc_dirs = [\"tera.templates\"]\n"),
+        )
+        .unwrap();
+    };
+    let threads_line = |args: &[&str]| -> String {
+        let output = run_rsconstruct(project_path, args);
+        assert!(output.status.success(), "{args:?}");
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .find(|line| line.starts_with("[rsconstruct] threads:"))
+            .unwrap_or_else(|| panic!("no threads line for {args:?}"))
+            .to_string()
+    };
 
     let built = run_rsconstruct_json(project_path, &["build", "-j1", "--classify-jobs", "4"]);
     assert!(built.exit_success);
@@ -611,19 +630,34 @@ fn classify_threads_are_set_apart_from_build_threads() {
     assert!(one.exit_success);
     assert_eq!(one.skipped, 200);
 
-    // And from the config, in both directions.
-    for threads in [1, 8] {
-        fs::write(
-            project_path.join("rsconstruct.toml"),
-            format!(
-                "[build]\nclassify_parallel = {threads}\n\n[processor.generator.tera]\nsrc_dirs = [\"tera.templates\"]\n"
-            ),
-        )
-        .unwrap();
-        let again = run_rsconstruct_json(project_path, &["build", "-j1"]);
-        assert!(again.exit_success);
-        assert_eq!(again.skipped, 200, "classify_parallel = {threads}");
-    }
+    // The command line sets each count on its own.
+    assert_eq!(
+        threads_line(&["build", "-j1", "--classify-jobs", "4"]),
+        "[rsconstruct] threads: 1 build, 4 classify"
+    );
+    assert_eq!(
+        threads_line(&["build", "-j4", "--classify-jobs", "1"]),
+        "[rsconstruct] threads: 4 build, 1 classify"
+    );
+    // With neither knob set, classification follows the build.
+    assert_eq!(
+        threads_line(&["build", "-j3"]),
+        "[rsconstruct] threads: 3 build, 3 classify"
+    );
+    // The config sets it, and the command line overrides the config.
+    config("[build]\nparallel = 2\nclassify_parallel = 5\n\n");
+    assert_eq!(
+        threads_line(&["build"]),
+        "[rsconstruct] threads: 2 build, 5 classify"
+    );
+    assert_eq!(
+        threads_line(&["build", "-j1"]),
+        "[rsconstruct] threads: 1 build, 5 classify"
+    );
+    assert_eq!(
+        threads_line(&["build", "--classify-jobs", "7"]),
+        "[rsconstruct] threads: 2 build, 7 classify"
+    );
 
     // A changed input is found by any number of classify threads.
     fs::write(project_path.join("tera.templates/t7.txt.tera"), "changed").unwrap();
@@ -631,6 +665,30 @@ fn classify_threads_are_set_apart_from_build_threads() {
     assert!(changed.exit_success);
     assert_eq!(changed.success, 1);
     assert_eq!(changed.skipped, 199);
+}
+
+/// `RSCONSTRUCT_THREADS` that is not a number fails the build and names the
+/// value; it used to be ignored, leaving the config's count in force.
+#[test]
+fn a_malformed_threads_variable_fails_the_build() {
+    let temp_dir = setup_test_project();
+    let project_path = temp_dir.path();
+    fs::write(project_path.join("tera.templates/a.txt.tera"), "a").unwrap();
+
+    let bad = run_rsconstruct_with_env(project_path, &["build"], &[("RSCONSTRUCT_THREADS", "abc")]);
+    assert!(!bad.status.success());
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("RSCONSTRUCT_THREADS=abc is not a thread count"),
+        "{stderr}"
+    );
+
+    let good = run_rsconstruct_with_env(project_path, &["build"], &[("RSCONSTRUCT_THREADS", "2")]);
+    assert!(good.status.success());
+    assert!(
+        String::from_utf8_lossy(&good.stdout)
+            .contains("[rsconstruct] threads: 2 build, 2 classify")
+    );
 }
 
 #[test]

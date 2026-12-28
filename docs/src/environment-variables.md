@@ -54,7 +54,7 @@ RSConstruct inherits the full parent environment for subprocess execution. This 
 The exceptions are:
 
 - `NO_COLOR` — RSConstruct respects this standard env var to disable colored output, which is a display concern and does not affect build output.
-- `RSCONSTRUCT_THREADS` — Sets the number of parallel jobs (equivalent to `-j`). Priority: CLI `-j` flag > `RSCONSTRUCT_THREADS` env var > `[build] parallel` config. This is a performance tuning concern and does not affect build correctness or output.
+- `RSCONSTRUCT_THREADS` — Sets the number of parallel jobs (equivalent to `-j`). Priority: CLI `-j` flag > `RSCONSTRUCT_THREADS` env var > `[build] parallel` config. A value that is not a non-negative integer fails the build, even when `-j` overrides it. This is a performance tuning concern and does not affect build correctness or output.
 - `RSCONSTRUCT_TOOL_STORE` — Where the machine-wide tool store lives (default `$XDG_CACHE_HOME/rsconstruct/tools`, else `~/.cache/rsconstruct/tools`); see [Tool Caches](tool-caches.md#the-tool-store). It decides only where a tool version is installed before being linked into the project, never which version: that is rsconstruct.lock's. Set it where tools are baked into an image and a job may run there with another `$HOME`.
 - `RSCONSTRUCT_DOWNLOAD_CACHE` — Where the machine-wide cache of downloaded release assets lives (default `$XDG_CACHE_HOME/rsconstruct/downloads`, else `~/.cache/rsconstruct/downloads`); see [Tool Caches](tool-caches.md#the-download-cache). Like the store, it decides only where an asset is kept, never which one: every cached copy is checked against rsconstruct.lock's hash.
 
